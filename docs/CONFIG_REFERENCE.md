@@ -451,8 +451,9 @@ For best results, organize your media like this:
 
 ## Environment Variables
 
-Some settings can be overridden via environment variables:
+> **Note**: Environment variable overrides are planned but not yet implemented. Use CLI flags instead (`--config`, `--log-level`).
 
+Planned:
 - `WHATSON_CONFIG` - Path to config file
 - `WHATSON_LOG_LEVEL` - Logging level
 - `WHATSON_DB_PATH` - Database path

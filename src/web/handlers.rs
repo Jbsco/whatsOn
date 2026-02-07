@@ -31,7 +31,6 @@ struct ChannelInfo {
 struct GuideTemplate {
     title: String,
     channels: Vec<ChannelInfo>,
-    hours: Vec<String>,
 }
 
 /// Channel view page template
@@ -89,15 +88,9 @@ pub async fn tv_guide(State(state): State<AppState>) -> impl IntoResponse {
         })
         .collect();
     
-    // Generate time slots for display (e.g., next 12 hours in 30-min blocks)
-    let hours: Vec<String> = (0..24)
-        .map(|h| format!("{:02}:00", h))
-        .collect();
-    
     let template = GuideTemplate {
         title: "TV Guide - whatsOn".to_string(),
         channels,
-        hours,
     };
     
     Html(template.render().unwrap_or_else(|_| "Template error".to_string()))

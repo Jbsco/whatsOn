@@ -85,9 +85,10 @@ The landing page showing:
 
 Classic TV guide grid displaying:
 - All configured channels
-- Time slots (24-hour view)
-- Current and upcoming programs
-- Click any program to tune to that channel
+- Time slots (default 4-hour view; press `T` to cycle 4h → 8h → 24h)
+- Proportional schedule blocks with current-time indicator
+- PIP video frame and status panels in upper section
+- Click a channel to select it and see info in the status panel
 
 The guide auto-refreshes every 60 seconds to show current programming.
 
@@ -198,7 +199,7 @@ const ws = new WebSocket('ws://localhost:8080/ws');
 }
 ```
 
-**Channel Updates** (when media changes):
+**Channel Updates** (when media changes — not yet implemented):
 ```json
 {
   "type": "channel_update",
@@ -208,7 +209,7 @@ const ws = new WebSocket('ws://localhost:8080/ws');
 }
 ```
 
-**Schedule Updates** (when schedule regenerates):
+**Schedule Updates** (when schedule regenerates — not yet implemented):
 ```json
 {
   "type": "schedule_update",
@@ -216,6 +217,8 @@ const ws = new WebSocket('ws://localhost:8080/ws');
   "blocks": [...]
 }
 ```
+
+> **Note**: Currently only `time_update` messages are sent. The `channel_update` and `schedule_update` message types are defined but the WebSocket handler does not yet subscribe to `SharedAppState` broadcasts.
 
 ## NAS Deployment
 

@@ -25,18 +25,24 @@ body {
     flex-direction: column;
 }
 
+/* When on guide page, lock viewport */
+body:has(main.guide) {
+    overflow: hidden;
+}
+
 header {
     background-color: var(--bg-card);
-    padding: 1rem 2rem;
+    padding: 0.5rem 1rem;
     border-bottom: 1px solid var(--border);
     display: flex;
     justify-content: space-between;
     align-items: center;
+    flex-shrink: 0;
 }
 
 header h1 {
     color: var(--accent);
-    font-size: 1.5rem;
+    font-size: 1.25rem;
 }
 
 nav {
@@ -66,6 +72,18 @@ main {
     width: 100%;
 }
 
+/* Guide page: override main to be full viewport */
+main.guide {
+    max-width: none;
+    padding: 0;
+    margin: 0;
+    width: 100vw;
+    height: calc(100vh - 41px); /* subtract header */
+    display: grid;
+    grid-template-rows: auto 1fr;
+    overflow: hidden;
+}
+
 footer {
     background-color: var(--bg-card);
     padding: 1rem;
@@ -74,7 +92,440 @@ footer {
     border-top: 1px solid var(--border);
 }
 
-/* Home Page */
+/* ========================================
+   TV Guide — Upper Section (PIP + Status)
+   ======================================== */
+
+.guide-upper {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 0;
+    height: 28vh;
+    min-height: 180px;
+    border-bottom: 1px solid var(--border);
+}
+
+.pip-frame {
+    background-color: var(--bg-card);
+    display: flex;
+    flex-direction: column;
+    border-right: 1px solid var(--border);
+    overflow: hidden;
+}
+
+.pip-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 0.25rem 0.5rem;
+    background-color: var(--bg-hover);
+    border-bottom: 1px solid var(--border);
+    font-size: 0.8rem;
+}
+
+.pip-label {
+    color: var(--accent);
+    font-weight: bold;
+    text-transform: uppercase;
+    font-size: 0.7rem;
+    letter-spacing: 0.05em;
+}
+
+.channel-indicator {
+    color: var(--text-secondary);
+}
+
+.pip-video-container {
+    flex: 1;
+    position: relative;
+    background-color: #000;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.pip-video-container video {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    display: block;
+}
+
+.pip-placeholder {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background-color: #111;
+}
+
+.placeholder-text {
+    color: var(--text-secondary);
+    font-size: 0.9rem;
+}
+
+.pip-controls {
+    display: flex;
+    gap: 0.25rem;
+    padding: 0.25rem 0.5rem;
+    background-color: var(--bg-hover);
+    border-top: 1px solid var(--border);
+}
+
+.btn-small {
+    padding: 0.2rem 0.5rem;
+    font-size: 0.75rem;
+    background-color: var(--bg-card);
+    color: var(--text-secondary);
+    border: 1px solid var(--border);
+    border-radius: 3px;
+    cursor: pointer;
+}
+
+.btn-small:hover {
+    color: var(--text-primary);
+    background-color: var(--bg-hover);
+}
+
+/* Status Frame */
+.status-frame {
+    background-color: var(--bg-card);
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    grid-template-rows: 1fr 1fr;
+    gap: 0;
+    overflow: hidden;
+}
+
+.status-section {
+    padding: 0.5rem 0.75rem;
+    border-bottom: 1px solid var(--border);
+    border-right: 1px solid var(--border);
+    overflow: hidden;
+}
+
+.status-section:nth-child(2n) {
+    border-right: none;
+}
+
+.status-section:nth-child(n+3) {
+    border-bottom: none;
+}
+
+.status-section h3 {
+    font-size: 0.65rem;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--accent);
+    margin-bottom: 0.25rem;
+}
+
+.time-section .time-display {
+    font-family: 'Courier New', monospace;
+    font-size: 1.8rem;
+    font-weight: bold;
+    color: var(--text-primary);
+    line-height: 1.1;
+}
+
+.time-section .date-display {
+    font-size: 0.75rem;
+    color: var(--text-secondary);
+}
+
+.weather-display {
+    display: flex;
+    align-items: baseline;
+    gap: 0.5rem;
+}
+
+.weather-temp {
+    font-size: 1.4rem;
+    font-weight: bold;
+    font-family: 'Courier New', monospace;
+}
+
+.weather-desc {
+    font-size: 0.75rem;
+    color: var(--text-secondary);
+}
+
+.channel-status .current-channel {
+    font-weight: bold;
+    font-size: 0.85rem;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.channel-status .current-show {
+    font-size: 0.75rem;
+    color: var(--text-secondary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.show-progress {
+    margin-top: 0.25rem;
+}
+
+.progress-bar {
+    height: 3px;
+    background-color: var(--border);
+    border-radius: 2px;
+    overflow: hidden;
+}
+
+.progress-fill {
+    height: 100%;
+    background-color: var(--accent);
+    transition: width 0.5s;
+}
+
+.progress-time {
+    font-size: 0.65rem;
+    color: var(--text-secondary);
+    font-family: 'Courier New', monospace;
+}
+
+.system-status .status-item {
+    display: flex;
+    justify-content: space-between;
+    font-size: 0.75rem;
+    margin-bottom: 0.15rem;
+}
+
+.system-status .status-label {
+    color: var(--text-secondary);
+}
+
+.system-status .status-value {
+    color: var(--success);
+    font-weight: bold;
+}
+
+/* ========================================
+   TV Guide — Lower Section (Schedule Grid)
+   ======================================== */
+
+.guide-lower {
+    flex: 1;
+    overflow-y: auto;
+    overflow-x: hidden;
+    position: relative;
+}
+
+.guide-container {
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+}
+
+.guide-grid {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    background-color: var(--bg-card);
+    overflow: hidden;
+}
+
+.guide-header {
+    display: flex;
+    background-color: var(--bg-hover);
+    border-bottom: 2px solid var(--border);
+    flex-shrink: 0;
+}
+
+.guide-header .channel-col {
+    min-width: 120px;
+    width: 120px;
+    padding: 0.4rem 0.5rem;
+    font-weight: bold;
+    font-size: 0.8rem;
+    border-right: 1px solid var(--border);
+    color: var(--text-secondary);
+}
+
+.guide-header .time-cols {
+    flex: 1;
+    display: flex;
+}
+
+.time-col {
+    flex: 1;
+    text-align: center;
+    padding: 0.4rem 0.25rem;
+    font-size: 0.7rem;
+    font-family: 'Courier New', monospace;
+    color: var(--text-secondary);
+    border-right: 1px solid var(--border);
+}
+
+.time-col:last-child {
+    border-right: none;
+}
+
+.guide-body {
+    flex: 1;
+    overflow-y: auto;
+}
+
+.guide-row {
+    display: flex;
+    border-bottom: 1px solid var(--border);
+    min-height: 48px;
+}
+
+.guide-row:last-child {
+    border-bottom: none;
+}
+
+.channel-info {
+    min-width: 120px;
+    width: 120px;
+    padding: 0.4rem 0.5rem;
+    background-color: var(--bg-hover);
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    cursor: pointer;
+    border-right: 1px solid var(--border);
+    transition: background-color 0.15s;
+    flex-shrink: 0;
+}
+
+.channel-info:hover {
+    background-color: var(--accent);
+}
+
+.channel-name {
+    font-weight: bold;
+    font-size: 0.8rem;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.channel-number {
+    font-size: 0.7rem;
+    color: var(--text-secondary);
+}
+
+.channel-info:hover .channel-number {
+    color: var(--text-primary);
+}
+
+.schedule-blocks {
+    flex: 1;
+    display: flex;
+    gap: 0;
+    overflow: hidden;
+    position: relative;
+}
+
+.schedule-block {
+    flex: none;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    padding: 0.25rem 0.5rem;
+    display: flex;
+    align-items: center;
+    font-size: 0.8rem;
+    border-right: 1px solid var(--border);
+    background-color: var(--bg-card);
+    cursor: default;
+    transition: background-color 0.15s;
+}
+
+.schedule-block:hover {
+    background-color: var(--bg-hover);
+}
+
+.schedule-block.current {
+    background-color: var(--accent);
+    color: #fff;
+}
+
+.schedule-block.current:hover {
+    background-color: #d63a54;
+}
+
+.schedule-block .block-title {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.schedule-block .block-time {
+    font-size: 0.65rem;
+    font-family: 'Courier New', monospace;
+    color: var(--text-secondary);
+    margin-right: 0.4rem;
+    flex-shrink: 0;
+}
+
+.schedule-block.current .block-time {
+    color: rgba(255,255,255,0.7);
+}
+
+.loading {
+    color: var(--text-secondary);
+    font-style: italic;
+    padding: 0.5rem;
+    font-size: 0.8rem;
+}
+
+/* Current time indicator */
+.time-indicator {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 2px;
+    background-color: var(--accent);
+    z-index: 10;
+    pointer-events: none;
+}
+
+.time-indicator::before {
+    content: '';
+    position: absolute;
+    top: -3px;
+    left: -3px;
+    width: 8px;
+    height: 8px;
+    background-color: var(--accent);
+    border-radius: 50%;
+}
+
+/* Timeline scale indicator */
+.timeline-scale-indicator {
+    position: fixed;
+    bottom: 0.75rem;
+    right: 0.75rem;
+    background-color: var(--bg-card);
+    color: var(--text-secondary);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    padding: 0.25rem 0.5rem;
+    font-size: 0.75rem;
+    font-family: 'Courier New', monospace;
+    z-index: 100;
+    cursor: pointer;
+    user-select: none;
+}
+
+.timeline-scale-indicator:hover {
+    color: var(--text-primary);
+    border-color: var(--accent);
+}
+
+/* ========================================
+   Home Page
+   ======================================== */
+
 .welcome {
     text-align: center;
     margin-bottom: 3rem;
@@ -142,7 +593,10 @@ footer {
     justify-content: center;
 }
 
-/* Buttons */
+/* ========================================
+   Buttons
+   ======================================== */
+
 .btn {
     padding: 0.75rem 1.5rem;
     border: none;
@@ -173,95 +627,10 @@ footer {
     background-color: var(--border);
 }
 
-/* TV Guide */
-.guide h2 {
-    margin-bottom: 1.5rem;
-}
+/* ========================================
+   Player
+   ======================================== */
 
-.guide-controls {
-    display: flex;
-    justify-content: center;
-    align-items: center;
-    gap: 2rem;
-    margin-bottom: 2rem;
-}
-
-.current-time {
-    font-size: 1.2rem;
-    font-weight: bold;
-    color: var(--accent);
-}
-
-.guide-grid {
-    background-color: var(--bg-card);
-    border-radius: 8px;
-    overflow: hidden;
-    border: 1px solid var(--border);
-}
-
-.guide-header {
-    display: grid;
-    grid-template-columns: 150px repeat(24, 1fr);
-    background-color: var(--bg-hover);
-    padding: 0.75rem;
-    font-weight: bold;
-    border-bottom: 1px solid var(--border);
-}
-
-.guide-row {
-    display: grid;
-    grid-template-columns: 150px 1fr;
-    border-bottom: 1px solid var(--border);
-}
-
-.guide-row:last-child {
-    border-bottom: none;
-}
-
-.channel-info {
-    padding: 1rem;
-    background-color: var(--bg-hover);
-    display: flex;
-    flex-direction: column;
-    justify-content: center;
-}
-
-.channel-name {
-    font-weight: bold;
-    margin-bottom: 0.25rem;
-}
-
-.channel-number {
-    font-size: 0.85rem;
-    color: var(--text-secondary);
-}
-
-.schedule-blocks {
-    padding: 1rem;
-    display: flex;
-    gap: 0.5rem;
-    overflow-x: auto;
-}
-
-.schedule-block {
-    background-color: var(--bg-hover);
-    padding: 0.5rem 1rem;
-    border-radius: 4px;
-    white-space: nowrap;
-    min-width: 100px;
-    text-align: center;
-}
-
-.schedule-block.current {
-    background-color: var(--accent);
-}
-
-.loading {
-    color: var(--text-secondary);
-    font-style: italic;
-}
-
-/* Player */
 .player-main {
     display: grid;
     grid-template-columns: 2fr 1fr;
@@ -337,7 +706,10 @@ footer {
     font-weight: bold;
 }
 
-/* Channel View */
+/* ========================================
+   Channel View
+   ======================================== */
+
 .channel-header {
     margin-bottom: 2rem;
 }
@@ -420,7 +792,10 @@ footer {
     font-weight: bold;
 }
 
-/* Config */
+/* ========================================
+   Config
+   ======================================== */
+
 .config h2 {
     margin-bottom: 2rem;
 }
@@ -482,37 +857,62 @@ footer {
     margin-bottom: 0.5rem;
 }
 
-/* Responsive */
+/* ========================================
+   Responsive
+   ======================================== */
+
 @media (max-width: 1024px) {
     .player-main {
         grid-template-columns: 1fr;
-    }
-    
-    .guide-header,
-    .guide-row {
-        grid-template-columns: 100px repeat(12, 1fr);
     }
 }
 
 @media (max-width: 768px) {
     header {
         flex-direction: column;
-        gap: 1rem;
+        gap: 0.5rem;
     }
-    
+
     nav {
         flex-wrap: wrap;
         justify-content: center;
     }
-    
+
     main {
         padding: 1rem;
     }
-    
+
+    /* Guide responsive: stack PIP above status */
+    .guide-upper {
+        grid-template-columns: 1fr;
+        height: auto;
+        min-height: auto;
+    }
+
+    .pip-frame {
+        border-right: none;
+        border-bottom: 1px solid var(--border);
+        height: 30vh;
+    }
+
+    .status-frame {
+        height: auto;
+    }
+
+    .channel-info {
+        min-width: 80px;
+        width: 80px;
+    }
+
+    .guide-header .channel-col {
+        min-width: 80px;
+        width: 80px;
+    }
+
     .channel-grid {
         grid-template-columns: 1fr;
     }
-    
+
     .action-buttons {
         flex-direction: column;
     }

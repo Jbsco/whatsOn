@@ -7,7 +7,7 @@ use crate::core::{
     media::MediaItem,
     types::{BlockId, ChannelId, Weekday},
 };
-use chrono::{DateTime, Datelike, Duration, NaiveTime, TimeZone, Utc};
+use chrono::{DateTime, Datelike, Duration, TimeZone, Utc};
 
 /// A schedule block representing a time slot
 #[derive(Debug, Clone)]
@@ -126,15 +126,15 @@ impl ScheduleGenerator {
                 self.find_media_by_show(channel, show_name)
             }
             ScheduleTemplate::Marathon { .. } => {
-                // Sequential episodes of same show
-                self.find_next_episode(channel)
+                let slot_index = self.calculate_slot_index(channel, time);
+                self.find_next_episode(channel, slot_index)
             }
             ScheduleTemplate::Movies {
                 min_duration,
                 max_duration,
             } => {
-                // Find a movie that fits within constraints
-                self.find_movie(channel, *min_duration, *max_duration)
+                let slot_index = self.calculate_slot_index(channel, time);
+                self.find_movie(channel, *min_duration, *max_duration, slot_index)
             }
         }
     }
@@ -150,12 +150,24 @@ impl ScheduleGenerator {
         (seconds_since_midnight / block_secs) as usize
     }
 
-    /// Find media for a specific show
-    fn find_media_by_show(&self, channel: &Channel, show_name: &str) -> crate::Result<MediaItem> {
-        // Search media library for episodes of this show
-        let episodes: Vec<_> = self
-            .media_library
+    /// Filter media library to items whose path starts with one of the channel's media_sources paths
+    fn channel_media(&self, channel: &Channel) -> Vec<&MediaItem> {
+        self.media_library
             .iter()
+            .filter(|m| {
+                channel.media_sources.iter().any(|src| {
+                    m.path.starts_with(&src.path)
+                })
+            })
+            .collect()
+    }
+
+    /// Find media for a specific show, filtered by channel source paths
+    fn find_media_by_show(&self, channel: &Channel, show_name: &str) -> crate::Result<MediaItem> {
+        let channel_items = self.channel_media(channel);
+
+        let episodes: Vec<_> = channel_items
+            .into_iter()
             .filter(|m| {
                 m.path
                     .to_string_lossy()
@@ -173,42 +185,57 @@ impl ScheduleGenerator {
             return Err(crate::WhatsOnError::MediaNotFound(show_name.into()));
         }
 
-        // TODO: Implement episode tracking (not just first episode)
         Ok(episodes[0].clone())
     }
 
-    /// Find next episode for marathon mode
-    fn find_next_episode(&self, channel: &Channel) -> crate::Result<MediaItem> {
-        // TODO: Implement episode progression tracking
-        self.media_library
-            .first()
-            .cloned()
-            .ok_or_else(|| crate::WhatsOnError::MediaNotFound("No media available".into()))
+    /// Find next episode for marathon mode, filtered by channel source paths
+    fn find_next_episode(&self, channel: &Channel, slot_index: usize) -> crate::Result<MediaItem> {
+        let candidates = self.channel_media(channel);
+
+        if candidates.is_empty() {
+            return Err(crate::WhatsOnError::MediaNotFound(
+                format!("No media for channel {}", channel.name),
+            ));
+        }
+
+        // Deterministic rotation based on slot index
+        let idx = slot_index % candidates.len();
+        Ok(candidates[idx].clone())
     }
 
-    /// Find a movie within duration constraints
+    /// Find a movie within duration constraints, filtered by channel source paths
     fn find_movie(
         &self,
         channel: &Channel,
         min_duration: Duration,
         max_duration: Duration,
+        slot_index: usize,
     ) -> crate::Result<MediaItem> {
-        let candidates: Vec<_> = self
-            .media_library
-            .iter()
+        let channel_items = self.channel_media(channel);
+
+        let candidates: Vec<_> = channel_items
+            .into_iter()
             .filter(|m| m.duration >= min_duration && m.duration <= max_duration)
             .collect();
 
         if candidates.is_empty() {
-            return Err(crate::WhatsOnError::MediaNotFound(format!(
-                "No movies between {}s and {}s",
-                min_duration.num_seconds(),
-                max_duration.num_seconds()
-            )));
+            // Fallback: if no items match duration constraints, use any channel media
+            let fallback = self.channel_media(channel);
+            if fallback.is_empty() {
+                return Err(crate::WhatsOnError::MediaNotFound(format!(
+                    "No movies between {}m and {}m for channel {}",
+                    min_duration.num_minutes(),
+                    max_duration.num_minutes(),
+                    channel.name
+                )));
+            }
+            let idx = slot_index % fallback.len();
+            return Ok(fallback[idx].clone());
         }
 
-        // TODO: Implement selection strategy (not just first)
-        Ok(candidates[0].clone())
+        // Rotate through candidates based on slot index
+        let idx = slot_index % candidates.len();
+        Ok(candidates[idx].clone())
     }
 }
 

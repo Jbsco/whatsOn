@@ -152,9 +152,10 @@ The application uses tokio for async operations:
 
 ## Testing Strategy
 
-1. **Unit Tests**: Each module has inline tests
-2. **Integration Tests**: Separate tests/ directory
-3. **Fixtures**: Test data in tests/fixtures/
+1. **Unit Tests**: Inline `#[cfg(test)]` blocks in key modules (demo, generator, shared_state, core types). Coverage is minimal — most modules lack tests.
+2. **Integration Tests**: `tests/` directory exists but is not yet populated
+3. **Fixtures**: `tests/fixtures/` directory exists but is not yet populated
+4. **Demo Mode**: Serves as an informal integration test (`cargo run -- --demo`)
 
 ## Future Extensions
 

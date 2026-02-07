@@ -8,13 +8,12 @@ whatsOn is a TV scheduler application that emulates the classic TV guide channel
 
 ## Features
 
-- **Multiple Channel Types**: Serialized shows, marathons, movies, music, and specialty channels
+- **Multiple Channel Types**: Serialized shows, marathons, and movies with configurable time blocks
 - **Smart Scheduling**: Time-based blocks with intelligent gap filling and commercial insertion
 - **Commercial Management**: Configurable strategies (random, weighted, themed, sequential)
-- **Music Channels**: Scheduled audio pools with visual accompaniment (static images, visualizers, or videos)
-- **Weather Channel Mode**: Looping clips with background music (VCR Classique or custom tracks)
-- **Cross-Platform**: Works on Windows, macOS, and Linux
-- **Modern Architecture**: Built with Rust for performance and reliability
+- **Flexible Configuration**: Any channel type can be used for music, weather, or specialty content via standard templates
+- **Cross-Platform**: Built with Rust (tested on Linux; macOS and Windows should work but are untested)
+- **Modern Architecture**: Async runtime, type-safe domain models, SQLite persistence
 
 ## Quick Start
 
@@ -47,6 +46,25 @@ whatsOn is a TV scheduler application that emulates the classic TV guide channel
    ```bash
    ./target/release/whatson
    ```
+
+## Known Issues & Roadmap
+
+**Current Status**: Phase 2 (Player Backend) — TV Guide layout overhaul complete, video playback next.
+
+See [ISSUES.md](.agents/ISSUES.md) for detailed issue tracking and [ROADMAP.md](.agents/ROADMAP.md) for development phases.
+
+### Recently Addressed (February 2026)
+
+- TV Guide layout: Full-viewport CSS grid with PIP video frame + status panels
+- Schedule blocks: Proportional edge-to-edge rendering based on timeline scale
+- Demo data: Channel-specific media filtering (Weather shows weather, Cult Cinema shows movies)
+- Timeline navigation: Hotkey-based scale toggle (T key: 4h/8h/24h) replacing button bar
+
+### Remaining
+
+- Actual video playback (player backend not yet integrated)
+- Media streaming endpoints (placeholder only)
+- WebSocket real-time schedule push
 
 ## Web Interface (NEW!)
 
@@ -314,27 +332,38 @@ This project uses a modular architecture:
 - **Core Domain**: Type-safe models for channels, media, and scheduling
 - **Indexer**: Media scanning and metadata extraction via FFmpeg
 - **Schedule Engine**: Time-based schedule generation and gap resolution
+- **Web Interface**: Axum-based server with HTML/CSS/JS frontend
+- **Shared State**: Broadcast-based state coordination for web + future GUI
 - **UI** (coming in Phase 4): Iced-based GUI with TV guide view
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for details.
 
 ## Development
 
+**Current Phase**: Phase 2 — Player Backend (TV Guide layout overhaul complete, video playback next)
+
 ### Project Structure
 
 ```
 whatsOn/
 ├── src/
-│   ├── core/          # Domain models and logic
-│   ├── indexer/       # Media scanning and database
+│   ├── core/             # Domain models and logic
+│   ├── indexer/          # Media scanning and database
 │   ├── schedule_engine/  # Schedule generation
-│   ├── utils/         # Utilities
-│   ├── lib.rs         # Library root
-│   └── main.rs        # CLI entry point
-├── config/            # Configuration files
-├── migrations/        # Database schema
-├── docs/              # Documentation
-└── archive/legacy-v1/ # Original C++ implementation
+│   ├── web/              # Axum web server, handlers, API, WebSocket
+│   ├── shared_state.rs   # Shared state for web + GUI coordination
+│   ├── demo.rs           # Demo mode with mock data
+│   ├── utils/            # Utilities
+│   ├── lib.rs            # Library root
+│   └── main.rs           # CLI entry point
+├── templates/            # Askama HTML templates
+├── static/
+│   ├── css/style.css     # Dark TV theme, full-viewport guide layout
+│   └── js/               # Vanilla JS modules (guide, player, etc.)
+├── config/               # Configuration files
+├── .agents/              # Development planning documents
+├── docs/                 # Documentation
+└── archive/legacy-v1/    # Original C++ implementation
 ```
 
 ### Running Tests

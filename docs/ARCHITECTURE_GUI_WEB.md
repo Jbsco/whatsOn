@@ -193,16 +193,18 @@ fn update(&mut self, message: Message) {
 - No GUI window
 - Access from any device
 
-### Option 2: GUI Only (Future)
+### Option 2: Web Disabled (Future — for GUI only)
 
 ```bash
 ./target/release/whatson --web-port 0
 ```
 - No web server
-- Native GUI window opens
-- Desktop experience only
+- (Future) Native GUI window opens
+- Currently this just runs headless with no UI
 
-### Option 3: Both Interfaces
+### Option 3: Both Interfaces (Future)
+
+> **Note**: The `--gui` flag does not exist yet. This is the planned design for Phase 4.
 
 ```bash
 ./target/release/whatson --web-port 8080 --gui
