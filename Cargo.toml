@@ -35,6 +35,7 @@ clap = { version = "4.4", features = ["derive"] }
 
 # Database
 sqlx = { version = "0.7", features = ["runtime-tokio", "sqlite", "migrate", "chrono"] }
+libsqlite3-sys = { version = "0.27", features = ["bundled"] }
 
 # Logging
 tracing = "0.1"

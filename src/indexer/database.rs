@@ -19,12 +19,31 @@ pub struct MediaDatabase {
 impl MediaDatabase {
     /// Initialize database connection
     pub async fn new<P: AsRef<Path>>(path: P) -> crate::Result<Self> {
-        let path_str = path.as_ref().to_string_lossy();
+        // Ensure parent directory exists
+        let path_ref = path.as_ref();
+        if let Some(parent) = path_ref.parent() {
+            tokio::fs::create_dir_all(parent).await?;
+        }
+        
+        let path_str = path_ref.to_string_lossy();
         let connection_string = format!("sqlite:{}", path_str);
         
         let pool = SqlitePoolOptions::new()
             .max_connections(5)
             .connect(&connection_string)
+            .await?;
+        
+        let db = Self { pool };
+        db.init_schema().await?;
+        
+        Ok(db)
+    }
+    
+    /// Initialize in-memory database (for demo/testing)
+    pub async fn new_in_memory() -> crate::Result<Self> {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(5)
+            .connect("sqlite::memory:")
             .await?;
         
         let db = Self { pool };

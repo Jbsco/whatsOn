@@ -113,3 +113,6 @@ core.*
 *.pid
 *.seed
 *.pid.lock
+
+# Agents directory (planning docs - preserve locally but don't commit)
+.agents/

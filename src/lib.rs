@@ -4,6 +4,7 @@
  ******************************************************************************/
 
 pub mod core;
+pub mod demo;
 pub mod indexer;
 pub mod schedule_engine;
 pub mod shared_state;
@@ -11,6 +12,7 @@ pub mod utils;
 pub mod web;
 
 pub use core::*;
+pub use demo::*;
 pub use indexer::*;
 pub use schedule_engine::*;
 pub use shared_state::*;

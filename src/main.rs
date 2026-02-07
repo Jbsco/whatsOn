@@ -34,6 +34,10 @@ struct Cli {
     /// Start web server on specified port (0 to disable)
     #[arg(long, default_value = "8080")]
     web_port: u16,
+    
+    /// Run in demo mode with mock data (no config needed)
+    #[arg(long)]
+    demo: bool,
 }
 
 #[tokio::main]
@@ -45,36 +49,57 @@ async fn main() -> anyhow::Result<()> {
     
     info!("whatsOn v2.0 starting up...");
     
-    // Determine config path
-    let config_path = cli.config.unwrap_or_else(|| {
-        PathBuf::from("config/channels.yaml")
-    });
-    
-    // Load configuration
-    let config = if config_path.exists() {
-        info!("Loading configuration from {:?}", config_path);
-        AppConfig::load(&config_path).await?
-    } else {
-        warn!("No configuration file found at {:?}", config_path);
-        warn!("Creating default configuration...");
-        create_default_config(&config_path).await?;
-        AppConfig::load(&config_path).await?
-    };
-    
-    info!("Loaded {} channels", config.channels.len());
-    
-    // Initialize database
-    let db = MediaDatabase::new(&config.app.database_path).await?;
-    info!("Database initialized at {:?}", config.app.database_path);
-    
-    // Check FFmpeg availability
-    if whatson::utils::ffmpeg::check_ffmpeg_available() {
-        if let Some(version) = whatson::utils::ffmpeg::get_ffmpeg_version() {
-            info!("FFmpeg available: {}", version);
+    // Handle demo mode
+    let (config, db) = if cli.demo {
+        info!("🎬 Running in DEMO mode with mock data");
+        info!("    Web interface will show sample channels");
+        info!("    No configuration or media files needed!");
+        
+        let config = whatson::demo::create_demo_config();
+        
+        // For demo mode, use in-memory database (simpler, no file permission issues)
+        let db = MediaDatabase::new_in_memory().await?;
+        
+        // Insert demo media
+        for media in whatson::demo::create_demo_media() {
+            db.upsert_media(&media).await?;
         }
+        
+        (config, db)
     } else {
-        warn!("FFmpeg/ffprobe not found in PATH. Media metadata extraction will fail.");
-    }
+        // Normal mode with config file
+        let config_path = cli.config.unwrap_or_else(|| {
+            PathBuf::from("config/channels.yaml")
+        });
+        
+        // Load configuration
+        let config = if config_path.exists() {
+            info!("Loading configuration from {:?}", config_path);
+            AppConfig::load(&config_path).await?
+        } else {
+            warn!("No configuration file found at {:?}", config_path);
+            warn!("Creating default configuration...");
+            create_default_config(&config_path).await?;
+            AppConfig::load(&config_path).await?
+        };
+        
+        info!("Loaded {} channels", config.channels.len());
+        
+        // Initialize database
+        let db = MediaDatabase::new(&config.app.database_path).await?;
+        info!("Database initialized at {:?}", config.app.database_path);
+        
+        // Check FFmpeg availability
+        if whatson::utils::ffmpeg::check_ffmpeg_available() {
+            if let Some(version) = whatson::utils::ffmpeg::get_ffmpeg_version() {
+                info!("FFmpeg available: {}", version);
+            }
+        } else {
+            warn!("FFmpeg/ffprobe not found in PATH. Media metadata extraction will fail.");
+        }
+        
+        (config, db)
+    };
     
     if cli.index_only {
         info!("Running in index-only mode...");
