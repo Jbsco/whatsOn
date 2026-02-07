@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{{ title }}</title>
+    <link rel="stylesheet" href="/static/css/style.css">
+</head>
+<body>
+    <header>
+        <h1>whatsOn</h1>
+        <nav>
+            <a href="/">Home</a>
+            <a href="/guide">TV Guide</a>
+            <a href="/player">Player</a>
+            <a href="/config">Config</a>
+        </nav>
+    </header>
+    
+    <main class="home">
+        <section class="welcome">
+            <h2>Welcome to whatsOn</h2>
+            <p>Your personal TV scheduler. Browse channels, view the TV guide, or start watching.</p>
+        </section>
+        
+        <section class="channels">
+            <h3>Available Channels</h3>
+            <div class="channel-grid">
+                {% for channel in channels %}
+                <div class="channel-card" onclick="location.href='/channel/{{ channel.id }}'">
+                    <h4>{{ channel.name }}</h4>
+                    <span class="channel-id">{{ channel.id }}</span>
+                </div>
+                {% endfor %}
+            </div>
+        </section>
+        
+        <section class="quick-actions">
+            <h3>Quick Actions</h3>
+            <div class="action-buttons">
+                <a href="/guide" class="btn btn-primary">View TV Guide</a>
+                <a href="/player" class="btn btn-secondary">Open Player</a>
+            </div>
+        </section>
+    </main>
+    
+    <footer>
+        <p>whatsOn v2.0 - TV Scheduler</p>
+    </footer>
+    
+    <script src="/static/js/main.js"></script>
+</body>
+</html>

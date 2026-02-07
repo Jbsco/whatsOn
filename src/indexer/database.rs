@@ -11,6 +11,7 @@ use sqlx::{sqlite::SqlitePoolOptions, Pool, Sqlite};
 use std::path::Path;
 
 /// Database connection manager
+#[derive(Clone)]
 pub struct MediaDatabase {
     pool: Pool<Sqlite>,
 }

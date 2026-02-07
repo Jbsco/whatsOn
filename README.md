@@ -48,6 +48,82 @@ whatsOn is a TV scheduler application that emulates the classic TV guide channel
    ./target/release/whatson
    ```
 
+## Web Interface (NEW!)
+
+whatsOn now includes a built-in web interface for accessing your TV scheduler from any device on your local network. Perfect for NAS deployments!
+
+### Starting the Web Server
+
+```bash
+# Start with web server on default port 8080
+./target/release/whatson
+
+# Start on a custom port
+./target/release/whatson --web-port 3000
+
+# Disable web server
+./target/release/whatson --web-port 0
+```
+
+### Accessing the Interface
+
+Once running, open your web browser and navigate to:
+- **Local**: http://localhost:8080
+- **Network**: http://<your-ip>:8080 (e.g., http://192.168.1.100:8080)
+
+### Web Interface Features
+
+- **TV Guide** (`/guide`): Classic grid-style TV guide showing all channels and upcoming programs
+- **Channel Viewer** (`/channel/<id>`): Watch individual channels with video player
+- **Player** (`/player`): Full-screen player with channel selection and controls
+- **Configuration** (`/config`): Web-based configuration management
+- **Real-time Updates**: WebSocket connection for live schedule updates
+
+### NAS Deployment
+
+Deploy on your NAS or media server:
+
+```bash
+# Example systemd service for Linux/NAS
+[Unit]
+Description=whatsOn TV Scheduler
+After=network.target
+
+[Service]
+Type=simple
+User=media
+WorkingDirectory=/opt/whatson
+ExecStart=/opt/whatson/whatson --web-port 8080
+Restart=always
+
+[Install]
+WantedBy=multi-user.target
+```
+
+**Docker support coming soon!**
+
+### Network Storage
+
+Media can be stored on network drives or external storage:
+
+```yaml
+# config/channels.yaml
+channels:
+  - id: "nas-anime"
+    name: "NAS Anime"
+    media_sources:
+      - path: "/mnt/nas/media/anime"  # Network mount
+        recursive: true
+      - path: "/media/external/anime"  # External drive
+        recursive: true
+```
+
+Supported storage:
+- Local drives (HDD, SSD, external USB)
+- Network mounts (NFS, SMB/CIFS, SSHFS)
+- NAS devices (Synology, QNAP, TrueNAS, etc.)
+- Cloud storage mounts (rclone, etc.)
+
 ## Channel Examples
 
 ### Classic Anime (80s)

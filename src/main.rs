@@ -30,6 +30,10 @@ struct Cli {
     /// Log level (trace, debug, info, warn, error)
     #[arg(short, long, default_value = "info")]
     log_level: String,
+    
+    /// Start web server on specified port (0 to disable)
+    #[arg(long, default_value = "8080")]
+    web_port: u16,
 }
 
 #[tokio::main]
@@ -85,17 +89,29 @@ async fn main() -> anyhow::Result<()> {
         return Ok(());
     }
     
+    // Start web server if enabled
+    let web_handle = if cli.web_port != 0 {
+        info!("Starting web server on port {}...", cli.web_port);
+        let web_config = config.clone();
+        let web_db = db.clone();
+        Some(whatson::web::spawn_server(web_config, web_db, cli.web_port).await?)
+    } else {
+        info!("Web server disabled.");
+        None
+    };
+    
     // Main application loop
     info!("Starting TV scheduler...");
-    
-    // TODO: Start schedule engine
-    // TODO: Start GUI (Phase 4)
-    
     info!("whatsOn is running. Press Ctrl+C to exit.");
     
-    // Keep alive for now
+    // Wait for shutdown signal
     tokio::signal::ctrl_c().await?;
     info!("Shutting down...");
+    
+    // Stop web server if running
+    if let Some(handle) = web_handle {
+        handle.abort();
+    }
     
     db.close().await;
     Ok(())

@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{{ title }}</title>
+    <link rel="stylesheet" href="/static/css/style.css">
+</head>
+<body>
+    <header>
+        <h1>whatsOn</h1>
+        <nav>
+            <a href="/">Home</a>
+            <a href="/guide">TV Guide</a>
+            <a href="/player">Player</a>
+            <a href="/config">Config</a>
+        </nav>
+    </header>
+    
+    <main class="channel">
+        <div class="channel-header">
+            <h2>{{ channel_name }}</h2>
+            <span class="channel-id">{{ channel_id }}</span>
+        </div>
+        
+        <div class="player-container">
+            <div class="video-wrapper">
+                <video id="channel-player" controls autoplay>
+                    <source src="/api/stream/{{ channel_id }}" type="video/mp4">
+                    Your browser does not support the video tag.
+                </video>
+                <div class="now-playing" id="now-playing">
+                    <span class="label">Now Playing:</span>
+                    <span class="title" id="current-title">Loading...</span>
+                </div>
+            </div>
+        </div>
+        
+        <div class="channel-schedule">
+            <h3>Up Next</h3>
+            <div class="schedule-list" id="schedule-list">
+                <!-- Populated by JS -->
+            </div>
+        </div>
+    </main>
+    
+    <footer>
+        <p>whatsOn v2.0 - TV Scheduler</p>
+    </footer>
+    
+    <script src="/static/js/channel.js"></script>
+</body>
+</html>

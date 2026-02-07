@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{{ title }}</title>
+    <link rel="stylesheet" href="/static/css/style.css">
+</head>
+<body>
+    <header>
+        <h1>whatsOn</h1>
+        <nav>
+            <a href="/">Home</a>
+            <a href="/guide" class="active">TV Guide</a>
+            <a href="/player">Player</a>
+            <a href="/config">Config</a>
+        </nav>
+    </header>
+    
+    <main class="guide">
+        <h2>TV Guide</h2>
+        
+        <div class="guide-controls">
+            <button class="btn" onclick="changeHours(-4)">← 4 Hours</button>
+            <span class="current-time" id="current-time">Loading...</span>
+            <button class="btn" onclick="changeHours(4)">4 Hours →</button>
+        </div>
+        
+        <div class="guide-grid" id="guide-grid">
+            <div class="guide-header">
+                <div class="channel-col">Channel</div>
+                {% for hour in hours %}
+                <div class="time-col">{{ hour }}</div>
+                {% endfor %}
+            </div>
+            
+            {% for channel in channels %}
+            <div class="guide-row" data-channel="{{ channel.id }}">
+                <div class="channel-info">
+                    <span class="channel-name">{{ channel.name }}</span>
+                    <span class="channel-number">{{ loop.index }}</span>
+                </div>
+                <div class="schedule-blocks" id="schedule-{{ channel.id }}">
+                    <!-- Schedule blocks loaded via JS -->
+                    <div class="loading">Loading...</div>
+                </div>
+            </div>
+            {% endfor %}
+        </div>
+    </main>
+    
+    <footer>
+        <p>whatsOn v2.0 - TV Scheduler</p>
+    </footer>
+    
+    <script src="/static/js/guide.js"></script>
+</body>
+</html>

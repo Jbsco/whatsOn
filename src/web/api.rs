@@ -1,0 +1,161 @@
+/*******************************************************************************
+ *  API Handlers - REST API endpoints
+ ******************************************************************************/
+
+use axum::{
+    extract::{Path, State},
+    Json,
+};
+use chrono::Utc;
+use serde::Serialize;
+
+use crate::web::AppState;
+use crate::core::types::ChannelId;
+use crate::schedule_engine::generator::ScheduleGenerator;
+
+/// Channel list response
+#[derive(Serialize)]
+pub struct ChannelListResponse {
+    pub channels: Vec<ChannelApiInfo>,
+}
+
+#[derive(Serialize)]
+pub struct ChannelApiInfo {
+    pub id: String,
+    pub name: String,
+    pub schedule_type: String,
+    pub block_duration: i64,
+}
+
+/// Schedule response
+#[derive(Serialize)]
+pub struct ScheduleResponse {
+    pub channel_id: String,
+    pub channel_name: String,
+    pub blocks: Vec<BlockApiInfo>,
+}
+
+#[derive(Serialize)]
+pub struct BlockApiInfo {
+    pub id: String,
+    pub start_time: String,
+    pub end_time: String,
+    pub duration_minutes: i64,
+    pub media_title: String,
+    pub media_duration: i64,
+}
+
+/// Current media response
+#[derive(Serialize)]
+pub struct CurrentMediaResponse {
+    pub channel_id: String,
+    pub current_time: String,
+    pub media: Option<MediaApiInfo>,
+}
+
+#[derive(Serialize)]
+pub struct MediaApiInfo {
+    pub id: String,
+    pub title: String,
+    pub path: String,
+    pub duration: i64,
+    pub media_type: String,
+}
+
+/// List all channels API
+pub async fn list_channels(State(state): State<AppState>) -> Json<ChannelListResponse> {
+    let channels: Vec<ChannelApiInfo> = state
+        .config
+        .channels
+        .iter()
+        .map(|c| ChannelApiInfo {
+            id: c.id.0.clone(),
+            name: c.name.clone(),
+            schedule_type: format!("{:?}", c.template),
+            block_duration: c.block_duration().num_minutes(),
+        })
+        .collect();
+    
+    Json(ChannelListResponse { channels })
+}
+
+/// Get schedule for a channel API
+pub async fn get_schedule(
+    State(state): State<AppState>,
+    Path(channel_id): Path<String>,
+) -> Result<Json<ScheduleResponse>, String> {
+    let channel = state
+        .config
+        .channels
+        .iter()
+        .find(|c| c.id.0 == channel_id)
+        .ok_or("Channel not found")?;
+    
+    let media = state.db.get_all_media().await.map_err(|e| e.to_string())?;
+    
+    let generator = ScheduleGenerator::new(state.config.channels.clone(), media);
+    let start = Utc::now();
+    
+    let blocks = generator
+        .generate_day_schedule(&ChannelId::new(&channel_id), start)
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .map(|b| BlockApiInfo {
+            id: b.id.0,
+            start_time: b.start_time.to_rfc3339(),
+            end_time: b.end_time.to_rfc3339(),
+            duration_minutes: (b.end_time - b.start_time).num_minutes(),
+            media_title: b.primary_media.display_name(),
+            media_duration: b.primary_media.duration.num_minutes(),
+        })
+        .collect();
+    
+    Ok(Json(ScheduleResponse {
+        channel_id: channel.id.0.clone(),
+        channel_name: channel.name.clone(),
+        blocks,
+    }))
+}
+
+/// Get currently playing media for a channel
+pub async fn get_current_media(
+    State(state): State<AppState>,
+    Path(channel_id): Path<String>,
+) -> Result<Json<CurrentMediaResponse>, String> {
+    let channel = state
+        .config
+        .channels
+        .iter()
+        .find(|c| c.id.0 == channel_id)
+        .ok_or("Channel not found")?;
+    
+    // For now, return mock data. In full implementation, this would query the active player
+    Ok(Json(CurrentMediaResponse {
+        channel_id: channel.id.0.clone(),
+        current_time: Utc::now().to_rfc3339(),
+        media: None, // Would be populated from player state
+    }))
+}
+
+/// Get media info by ID
+pub async fn get_media_info(
+    State(state): State<AppState>,
+    Path(media_id): Path<String>,
+) -> Result<Json<MediaApiInfo>, String> {
+    use crate::core::types::MediaId;
+    
+    let media = state
+        .db
+        .get_media(&MediaId::new(&media_id))
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or("Media not found")?;
+    
+    Ok(Json(MediaApiInfo {
+        id: media.id.0.clone(),
+        title: media.display_name(),
+        path: media.path.to_string_lossy().to_string(),
+        duration: media.duration.num_seconds(),
+        media_type: format!("{:?}", media.media_type),
+    }))
+}

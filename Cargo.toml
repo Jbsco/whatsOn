@@ -58,6 +58,15 @@ rand = "0.8"
 # Executable discovery
 which = "6.0"
 
+# Web server
+axum = { version = "0.7", features = ["ws", "multipart"] }
+tower = { version = "0.4", features = ["full"] }
+tower-http = { version = "0.5", features = ["fs", "cors", "trace"] }
+askama = "0.12"
+askama_axum = "0.4"
+serde_json = "1.0"
+futures = "0.3"
+
 [dev-dependencies]
 tempfile = "3.8"
 pretty_assertions = "1.4"
