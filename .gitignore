@@ -1,0 +1,115 @@
+# Rust/Cargo
+/target/
+**/*.rs.bk
+Cargo.lock
+*.rlib
+*.rmeta
+
+# IDE and editors
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.DS_Store
+*.sublime-*
+.project
+.classpath
+.settings/
+
+# OS generated files
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+desktop.ini
+
+# SQLite database files
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# whatsOn specific
+/config/channels.yaml.user
+/config/*.local.yaml
+whatson.db
+*.db
+wO_config
+wO_swap
+
+# Logs
+*.log
+logs/
+
+# Media files (don't commit actual media)
+*.mp4
+*.mkv
+*.avi
+*.mov
+*.webm
+*.mp3
+*.flac
+*.ogg
+*.m4a
+*.wav
+
+# Temporary files
+tmp/
+temp/
+*.tmp
+*.temp
+.cache/
+
+# FFmpeg/ffprobe temp files
+ffprobe-*.txt
+ffmpeg-*.log
+
+# Test outputs
+test_output/
+test-results/
+coverage/
+*.profraw
+*.profdata
+
+# Environment files
+.env
+.env.local
+.env.*.local
+
+# Build artifacts
+/build/
+dist/
+out/
+
+# Package files
+*.tar.gz
+*.zip
+*.7z
+
+# Documentation build
+doc/_build/
+site/
+
+# Node modules (if using any JS tools)
+node_modules/
+
+# Backup files
+*.bak
+*.backup
+*~
+
+# Core dumps
+core
+core.*
+*.core
+
+# Misc
+*.pid
+*.seed
+*.pid.lock

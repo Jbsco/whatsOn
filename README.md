@@ -1,104 +1,333 @@
-CSCI112 Semester Project - Jacob Seman
+# whatsOn v2.0
 
-Television Broadcast Schedule Emulator
+TV Scheduler - Television broadcast station emulator
 
-The program should emulate a television broadcast station scheduler. In this scope, the functionality that matters is
-the ability to use a program to produce a "channel" wherein video files are scheduled categorically and in alignment with
-a typical broadcast schedule. The end user can expect to run the program and select a channel based on a description,
-after which an embedded (or thereabouts) media player is evoked and a video file (and/or playlist of upcoming video files)
-is queued based on time of day relative to the program's "schedule".
+## Overview
 
-This will require accurate system timekeeping, time scheduling, hooks and arguments to control a media player or generate
-a playlist, a method for reading various media file metadata (length, type, etc), as well as a way to read a filesystem
-organized in a specific way. It would be beneficial to interpret various formats and syntax of filenames, or disregard
-filenames and utilize a type of metadata that is present for all media in the system.
+whatsOn is a TV scheduler application that emulates the classic TV guide channel experience. It creates scheduled "channels" from your local media library, filling gaps with commercials and interstitials intelligently. Think of it as having your own private TV station that plays exactly what you want, when you want it.
 
-    ex. m:\media\
-                \shows\
-                      \show1\
-                            \show1-ep1.mov
-                            \show1-ep2.mov
-                            \...
-                      \show2\
-                            \show2-ep1.mov
-                            \show2-ep2.mov
-                            \...
-                \movies\
-                        \movie1.mov
-                        \movie2.mov
-                        \...
-                \commercials\
-                        \comm1.mov
-                        \...
-                \music videos\
-                        \mv1.mov
-                        \mv2.mov
-                        \...
+## Features
 
-Requirements and expectations:
+- **Multiple Channel Types**: Serialized shows, marathons, movies, music, and specialty channels
+- **Smart Scheduling**: Time-based blocks with intelligent gap filling and commercial insertion
+- **Commercial Management**: Configurable strategies (random, weighted, themed, sequential)
+- **Music Channels**: Scheduled audio pools with visual accompaniment (static images, visualizers, or videos)
+- **Weather Channel Mode**: Looping clips with background music (VCR Classique or custom tracks)
+- **Cross-Platform**: Works on Windows, macOS, and Linux
+- **Modern Architecture**: Built with Rust for performance and reliability
 
-    Set start time on the clock at 15 min increments
-        typically 00 or 30, but also allow for 15 and 45 to accommodate shorter shows
+## Quick Start
 
-    Fill schedule with 24 hour block rotation
-        Each show has a set time block to fill
-        Each day the episode number increases
-        Cycles back to 1 after reaching maximum
+1. **Install dependencies**:
+   ```bash
+   # macOS
+   brew install ffmpeg
 
-    Stretch: Could have a pool of shorter videos to fill gaps between when the
-    episode ends and when the next show starts
-        i.e. commercial, music videos, etc
-        ex: finishes at 9:25 am, play a music video, collection of old commercials,
-        or other interstitial material to fill the space
-        This media could be selected randomly or from a themed pool of media files
-        in a subdirectory
+   # Ubuntu/Debian
+   sudo apt-get install ffmpeg libsqlite3-dev
 
-Deliverables:
-    A program that can be instructed to interpret files present in a specified filesystem directory
+   # Windows
+   # Download from https://ffmpeg.org/download.html
+   ```
 
-    Functionality that correctly and consistently schedules media to play during a specified time block
+2. **Build the project**:
+   ```bash
+   cargo build --release
+   ```
 
-    Functionality that fills time gaps between scheduled media with "filler" media
+3. **Configure channels**:
+   Edit `config/channels.yaml` to define your channels.
 
-    Functionality that approximates multiple channels with unique regularly scheduled media
+4. **Index your media**:
+   ```bash
+   ./target/release/whatson --index-only
+   ```
 
+5. **Run the scheduler**:
+   ```bash
+   ./target/release/whatson
+   ```
 
-A reduced scope functionality is currently implemented:
+## Channel Examples
 
-    The executable is able to run from any location in a bash terminal on a windows system
+### Classic Anime (80s)
+Serialized channel with classic anime in 30-minute blocks:
+```yaml
+channels:
+  - id: "80s-anime"
+    name: "Classic Anime Hour"
+    template:
+      serialized:
+        block_duration: "30m"
+        schedule:
+          monday: ["urusei-yatsura", "lupin-iii"]
+          tuesday: ["ranma-1-2", "maison-ikkoku"]
+          wednesday: ["city-hunter", "fist-of-north-star"]
+          thursday: ["kimagure-orange-road", "touch"]
+          friday: ["bubblegum-crisis", "gunbuster"]
+          saturday: ["project-a-ko", "dirty-pair"]
+          sunday: ["macross", "patlabor"]
+    commercials:
+      strategy: "themed"
+      pools:
+        - path: "/media/commercials/anime-80s"
+          tags: ["anime", "vintage", "japanese"]
+```
 
-    If no configuration file exists, prompt the user for the media player executable path and media "root" folder and store
-    this information
+### 90s Anime Block
+```yaml
+  - id: "90s-anime"
+    name: "90s Anime Block"
+    template:
+      serialized:
+        block_duration: "30m"
+        schedule:
+          monday: ["sailor-moon", "dragon-ball"]
+          tuesday: ["neon-genesis-evangelion", "serial-experiments-lain"]
+          wednesday: ["cowboy-bebop", "trigun"]
+          thursday: ["berserk", "gundam-wing"]
+          friday: ["slayers", "tenchi-muyo"]
+          saturday: ["ghost-in-shell-ova", "macross-plus"]
+          sunday: ["perfect-blue", "memories"]
+```
 
-    Load the configuration file and scan the subfolder/file structure of the media root folder
-        Ignore files that are not playable by the media player (check file extension)
-    
-        Scan all subdirectories for media files as well
+### OVA Collection
+Marathon of OVA series:
+```yaml
+  - id: "ova-marathon"
+    name: "OVA Collection"
+    template:
+      marathon:
+        block_duration: "45m"
+    media_sources:
+      - path: "/media/anime/ovas"
+        recursive: true
+```
 
-    Prompt the user for a directory to begin playback from (i.e. shows/series/seasons)
-        As playback progresses through episodes, log the directory position and file position and save this to the
-        configuration file
-    
-        If position data does not exist, start from the first file and create a new entry for the saved position
-    
-        If position data is stored in the config file, then resume at that position
-    
-        If position data progresses to the end of a directory, reset the program position to zero and remove the config
-        file entry
+### British Comedy
+Serialized channel with British comedy series:
+```yaml
+  - id: "brit-comedy"
+    name: "British Comedy Hour"
+    template:
+      serialized:
+        block_duration: "30m"
+        schedule:
+          monday: ["the-it-crowd", "peep-show"]
+          tuesday: ["black-books", "spaced"]
+          wednesday: ["garth-marenghi", "look-around-you"]
+          thursday: ["mighty-boosh", "nathan-barley"]
+          friday: ["brass-eye", "jam"]
+          saturday: ["blackadder", "fawlty-towers"]
+          sunday: ["monty-python", "the-young-ones"]
+```
 
-    Upon exiting the media player, if elapsed time is less than half of the length of the media, retain that position and
-    exit to the program menu prompt
+### Music Channel (Animal Crossing Style)
+Scheduled music that updates every 30 minutes, with static visuals:
+```yaml
+  - id: "ac-music"
+    name: "AC Music Radio"
+    template:
+      serialized:
+        block_duration: "30m"
+        schedule:
+          monday:
+            - "06:00-gc-1h-loop"
+            - "07:00-gc-1h-loop"
+            - "08:00-ww-1h-loop"
+            # ... continues through the day
+          tuesday:
+            - "06:00-cf-1h-loop"
+            - "07:00-cf-1h-loop"
+            # ... continues
+    media_sources:
+      - path: "/media/music/animal-crossing"
+        patterns: ["*.mp3", "*.flac", "*.ogg"]
+    # Visual accompaniment could be:
+    # - Static image (clock, weather, villagers)
+    # - Video file (gameplay loop, weather channel style)
+    # - Generated visualizer
+```
 
-    Running the program with the argument -v (for "verbose") will output all terminal messages - this allows one to view the
-    various shell script c_string accumulations that the program is calling to the system, as well as view each and every
-    subdirectory and media file found in the media root directory
+### Weather Channel (with VCR Classique)
+Looping weather clips with background music:
+```yaml
+  - id: "weather-vibes"
+    name: "Weather Channel"
+    template:
+      marathon:
+        block_duration: "15m"
+    media_sources:
+      - path: "/media/weather-clips"
+        patterns: ["*.mp4", "*.mkv"]
+    commercials:
+      strategy: "sequential"
+      pools:
+        - path: "/media/music/vcr-classique"
+          # Background music plays during weather clips
+          # Could also be: smooth-jazz, lofi, ambient, vaporwave
+    timing:
+      strictness: "relaxed"
+      allow_clip: true
+```
 
-This reduced scope functionality is sufficient for a use-case where an end-user has some amount of archival video files
-organized in a folder hierarchy similar to the structure shown above. The user would be able to run the program, input the
-required executable path and media root path, and select a subfolder to begin playing the contents sequentially.
+### Mystery Cult Classics
+```yaml
+  - id: "cult-movies"
+    name: "Cult Cinema"
+    template:
+      movies:
+        min_duration: "85m"
+        max_duration: "120m"
+    media_sources:
+      - path: "/media/movies/cult"
+    commercials:
+      strategy: "random"
+      pools:
+        - path: "/media/commercials/horror-host"
+        - path: "/media/commercials/drive-in"
+```
 
-This solves a specific problem when trying to approximate the same functionality with existing media-player programs that
-are already able to automatically advance to the next file in a folder, as well as save the last played file to resume upon
-reopening the player. This "player only" approximation is not capable of saving a position across different subdirectories
-(shows), meaning that a user's position in a certain subdirectory will be lost if another subdirectory is played from. This
-program alleviates that slight irritation by tying the progress in a subdirectory to the directory itself.
+### Goncharov (1973)
+The legendary lost Scorsese film:
+```yaml
+  - id: "goncharov-channel"
+    name: "Goncharov 24/7"
+    template:
+      marathon:
+        block_duration: "145m"  # Exact runtime of Goncharov
+    media_sources:
+      - path: "/media/movies/goncharov-1973"
+    commercials:
+      strategy: "themed"
+      pools:
+        - path: "/media/commercials/70s-italy"
+          tags: ["italian", "gangster", "vintage"]
+```
+
+## Configuration
+
+See [docs/CONFIG_REFERENCE.md](docs/CONFIG_REFERENCE.md) for full configuration options.
+
+Basic example:
+
+```yaml
+channels:
+  - id: "anime-classics"
+    name: "Anime Classics"
+    template:
+      serialized:
+        block_duration: "30m"
+        schedule:
+          monday: ["urusei-yatsura", "lupin-iii"]
+          tuesday: ["ranma-1-2", "maison-ikkoku"]
+    media_sources:
+      - path: "/path/to/anime"
+        recursive: true
+    commercials:
+      strategy: "random"
+      pools:
+        - path: "/path/to/commercials"
+          weight: 1.0
+```
+
+## Architecture
+
+This project uses a modular architecture:
+
+- **Core Domain**: Type-safe models for channels, media, and scheduling
+- **Indexer**: Media scanning and metadata extraction via FFmpeg
+- **Schedule Engine**: Time-based schedule generation and gap resolution
+- **UI** (coming in Phase 4): Iced-based GUI with TV guide view
+
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for details.
+
+## Development
+
+### Project Structure
+
+```
+whatsOn/
+├── src/
+│   ├── core/          # Domain models and logic
+│   ├── indexer/       # Media scanning and database
+│   ├── schedule_engine/  # Schedule generation
+│   ├── utils/         # Utilities
+│   ├── lib.rs         # Library root
+│   └── main.rs        # CLI entry point
+├── config/            # Configuration files
+├── migrations/        # Database schema
+├── docs/              # Documentation
+└── archive/legacy-v1/ # Original C++ implementation
+```
+
+### Running Tests
+
+```bash
+cargo test
+```
+
+### Development Mode
+
+```bash
+# Run with debug logging
+cargo run -- --log-level debug
+
+# Index media only
+cargo run -- --index-only
+
+# Show schedule for channel
+cargo run -- --show-schedule anime-classics
+```
+
+## License
+
+MIT License - See LICENSE file for details.
+
+## History
+
+This is a complete rewrite of the original C++ implementation (v1.1) from 2022.
+The new version features:
+- Cross-platform support
+- SQLite persistence
+- YAML configuration
+- Async runtime
+- Type-safe domain models
+
+## Media Organization Tips
+
+Organize your media like this for best results:
+
+```
+/media/
+├── anime/
+│   ├── 80s-classics/
+│   │   ├── urusei-yatsura/
+│   │   ├── lupin-iii/
+│   │   └── ranma-1-2/
+│   ├── 90s-classics/
+│   │   ├── sailor-moon/
+│   │   └── evangelion/
+│   └── ovas/
+├── movies/
+│   ├── cult/
+│   ├── goncharov-1973/
+│   └── classics/
+├── tv/
+│   ├── british/
+│   │   ├── it-crowd/
+│   │   └── mighty-boosh/
+│   └── american/
+├── music/
+│   ├── animal-crossing/
+│   ├── vcr-classique/
+│   └── smooth-jazz/
+├── commercials/
+│   ├── vintage/
+│   ├── anime-80s/
+│   └── horror-host/
+└── weather-clips/
+    ├── daytime/
+    ├── nighttime/
+    └── severe/
+```

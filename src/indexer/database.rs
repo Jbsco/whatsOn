@@ -1,0 +1,278 @@
+/*******************************************************************************
+ *  Database - SQLite persistence for media index
+ ******************************************************************************/
+
+use crate::core::{
+    media::{MediaItem, MediaMetadata},
+    types::{MediaId, MediaType},
+};
+use chrono::{DateTime, Utc};
+use sqlx::{sqlite::SqlitePoolOptions, Pool, Sqlite};
+use std::path::Path;
+
+/// Database connection manager
+pub struct MediaDatabase {
+    pool: Pool<Sqlite>,
+}
+
+impl MediaDatabase {
+    /// Initialize database connection
+    pub async fn new<P: AsRef<Path>>(path: P) -> crate::Result<Self> {
+        let path_str = path.as_ref().to_string_lossy();
+        let connection_string = format!("sqlite:{}", path_str);
+        
+        let pool = SqlitePoolOptions::new()
+            .max_connections(5)
+            .connect(&connection_string)
+            .await?;
+        
+        let db = Self { pool };
+        db.init_schema().await?;
+        
+        Ok(db)
+    }
+    
+    /// Initialize database schema
+    async fn init_schema(&self) -> crate::Result<()> {
+        sqlx::query(
+            r#"
+            CREATE TABLE IF NOT EXISTS media_items (
+                id TEXT PRIMARY KEY,
+                path TEXT UNIQUE NOT NULL,
+                duration_ms INTEGER NOT NULL,
+                media_type TEXT NOT NULL,
+                title TEXT,
+                episode_number INTEGER,
+                season_number INTEGER,
+                description TEXT,
+                codec TEXT,
+                resolution_width INTEGER,
+                resolution_height INTEGER,
+                frame_rate REAL,
+                bitrate INTEGER,
+                tags TEXT,
+                last_played TEXT,
+                play_count INTEGER DEFAULT 0,
+                indexed_at TEXT NOT NULL
+            );
+            
+            CREATE INDEX IF NOT EXISTS idx_media_type ON media_items(media_type);
+            CREATE INDEX IF NOT EXISTS idx_path ON media_items(path);
+            "#
+        )
+        .execute(&self.pool)
+        .await?;
+        
+        Ok(())
+    }
+    
+    /// Insert or update media item
+    pub async fn upsert_media(&self, item: &MediaItem) -> crate::Result<()> {
+        let resolution = item.metadata.resolution;
+        
+        sqlx::query(
+            r#"
+            INSERT INTO media_items (
+                id, path, duration_ms, media_type, title, episode_number, season_number,
+                description, codec, resolution_width, resolution_height, frame_rate, bitrate,
+                tags, last_played, play_count, indexed_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
+            ON CONFLICT(path) DO UPDATE SET
+                duration_ms = excluded.duration_ms,
+                title = excluded.title,
+                episode_number = excluded.episode_number,
+                season_number = excluded.season_number,
+                description = excluded.description,
+                codec = excluded.codec,
+                resolution_width = excluded.resolution_width,
+                resolution_height = excluded.resolution_height,
+                frame_rate = excluded.frame_rate,
+                bitrate = excluded.bitrate,
+                tags = excluded.tags,
+                indexed_at = excluded.indexed_at
+            "#
+        )
+        .bind(&item.id.0)
+        .bind(item.path.to_string_lossy().as_ref())
+        .bind(item.duration.num_milliseconds())
+        .bind(format!("{:?}", item.media_type))
+        .bind(&item.metadata.title)
+        .bind(item.metadata.episode_number)
+        .bind(item.metadata.season_number)
+        .bind(&item.metadata.description)
+        .bind(&item.metadata.codec)
+        .bind(resolution.map(|r| r.0 as i32))
+        .bind(resolution.map(|r| r.1 as i32))
+        .bind(item.metadata.frame_rate)
+        .bind(item.metadata.bitrate.map(|b| b as i64))
+        .bind(item.tags.join(","))
+        .bind(item.last_played.map(|t| t.to_rfc3339()))
+        .bind(item.play_count as i32)
+        .bind(Utc::now().to_rfc3339())
+        .execute(&self.pool)
+        .await?;
+        
+        Ok(())
+    }
+    
+    /// Get media by ID
+    pub async fn get_media(&self, id: &MediaId) -> crate::Result<Option<MediaItem>> {
+        let row = sqlx::query_as::<_, MediaRow>(
+            "SELECT * FROM media_items WHERE id = ?1"
+        )
+        .bind(&id.0)
+        .fetch_optional(&self.pool)
+        .await?;
+        
+        Ok(row.map(|r| r.into()))
+    }
+    
+    /// Get media by path
+    pub async fn get_by_path(&self, path: &Path) -> crate::Result<Option<MediaItem>> {
+        let row = sqlx::query_as::<_, MediaRow>(
+            "SELECT * FROM media_items WHERE path = ?1"
+        )
+        .bind(path.to_string_lossy().as_ref())
+        .fetch_optional(&self.pool)
+        .await?;
+        
+        Ok(row.map(|r| r.into()))
+    }
+    
+    /// Get all media items
+    pub async fn get_all_media(&self) -> crate::Result<Vec<MediaItem>> {
+        let rows = sqlx::query_as::<_, MediaRow>(
+            "SELECT * FROM media_items ORDER BY path"
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        
+        Ok(rows.into_iter().map(|r| r.into()).collect())
+    }
+    
+    /// Get media by type
+    pub async fn get_by_type(&self, media_type: MediaType) -> crate::Result<Vec<MediaItem>> {
+        let rows = sqlx::query_as::<_, MediaRow>(
+            "SELECT * FROM media_items WHERE media_type = ?1"
+        )
+        .bind(format!("{:?}", media_type))
+        .fetch_all(&self.pool)
+        .await?;
+        
+        Ok(rows.into_iter().map(|r| r.into()).collect())
+    }
+    
+    /// Update play statistics
+    pub async fn mark_played(&self, id: &MediaId) -> crate::Result<()> {
+        sqlx::query(
+            "UPDATE media_items SET last_played = ?1, play_count = play_count + 1 WHERE id = ?2"
+        )
+        .bind(Utc::now().to_rfc3339())
+        .bind(&id.0)
+        .execute(&self.pool)
+        .await?;
+        
+        Ok(())
+    }
+    
+    /// Delete media by ID
+    pub async fn delete_media(&self, id: &MediaId) -> crate::Result<()> {
+        sqlx::query("DELETE FROM media_items WHERE id = ?1")
+            .bind(&id.0)
+            .execute(&self.pool)
+            .await?;
+        
+        Ok(())
+    }
+    
+    /// Get count of media items
+    pub async fn count(&self) -> crate::Result<i64> {
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM media_items")
+            .fetch_one(&self.pool)
+            .await?;
+        
+        Ok(count)
+    }
+    
+    /// Close database connection
+    pub async fn close(&self) {
+        self.pool.close().await;
+    }
+}
+
+/// Database row representation
+#[derive(sqlx::FromRow)]
+struct MediaRow {
+    id: String,
+    path: String,
+    duration_ms: i64,
+    media_type: String,
+    title: Option<String>,
+    episode_number: Option<i32>,
+    season_number: Option<i32>,
+    description: Option<String>,
+    codec: Option<String>,
+    resolution_width: Option<i32>,
+    resolution_height: Option<i32>,
+    frame_rate: Option<f64>,
+    bitrate: Option<i64>,
+    tags: Option<String>,
+    last_played: Option<String>,
+    play_count: i32,
+    #[allow(dead_code)]
+    indexed_at: String,
+}
+
+impl From<MediaRow> for MediaItem {
+    fn from(row: MediaRow) -> Self {
+        use chrono::Duration;
+        
+        let metadata = MediaMetadata {
+            title: row.title,
+            episode_number: row.episode_number.map(|n| n as u32),
+            season_number: row.season_number.map(|n| n as u32),
+            description: row.description,
+            codec: row.codec,
+            resolution: match (row.resolution_width, row.resolution_height) {
+                (Some(w), Some(h)) => Some((w as u32, h as u32)),
+                _ => None,
+            },
+            frame_rate: row.frame_rate,
+            bitrate: row.bitrate.map(|b| b as u64),
+        };
+        
+        let tags = row.tags
+            .map(|t| t.split(',').map(|s| s.to_string()).collect())
+            .unwrap_or_default();
+        
+        let last_played = row.last_played
+            .and_then(|s| DateTime::parse_from_rfc3339(&s).ok())
+            .map(|dt| dt.with_timezone(&Utc));
+        
+        Self {
+            id: MediaId::new(row.id),
+            path: PathBuf::from(row.path),
+            duration: Duration::milliseconds(row.duration_ms),
+            media_type: parse_media_type(&row.media_type),
+            metadata,
+            tags,
+            last_played,
+            play_count: row.play_count as u32,
+        }
+    }
+}
+
+fn parse_media_type(s: &str) -> MediaType {
+    match s {
+        "Video" => MediaType::Video,
+        "Audio" => MediaType::Audio,
+        "Commercial" => MediaType::Commercial,
+        "Filler" => MediaType::Filler,
+        "MusicVideo" => MediaType::MusicVideo,
+        "Movie" => MediaType::Movie,
+        "Episode" => MediaType::Episode,
+        _ => MediaType::Video,
+    }
+}
+
+use std::path::PathBuf;

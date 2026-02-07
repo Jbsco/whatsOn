@@ -1,0 +1,63 @@
+[package]
+name = "whatson"
+version = "2.0.0"
+edition = "2021"
+authors = ["Jacob Seman"]
+description = "TV Scheduler - Television broadcast station emulator"
+license = "MIT"
+repository = "https://github.com/Jbsco/WhatsOn"
+
+[[bin]]
+name = "whatson"
+path = "src/main.rs"
+
+[lib]
+name = "whatson"
+path = "src/lib.rs"
+
+[dependencies]
+# Async runtime
+tokio = { version = "1.35", features = ["full"] }
+
+# Serialization
+serde = { version = "1.0", features = ["derive"] }
+serde_yaml = "0.9"
+
+# Time handling
+chrono = { version = "0.4", features = ["serde"] }
+
+# Error handling
+thiserror = "1.0"
+anyhow = "1.0"
+
+# CLI parsing
+clap = { version = "4.4", features = ["derive"] }
+
+# Database
+sqlx = { version = "0.7", features = ["runtime-tokio", "sqlite", "migrate", "chrono"] }
+
+# Logging
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+
+# FFmpeg metadata extraction
+ffprobe = "0.4"
+
+# File system operations
+walkdir = "2.4"
+
+# Configuration
+dirs = "5.0"
+
+# UUID generation
+uuid = { version = "1.6", features = ["v4", "serde"] }
+
+# Random selection
+rand = "0.8"
+
+# Executable discovery
+which = "6.0"
+
+[dev-dependencies]
+tempfile = "3.8"
+pretty_assertions = "1.4"
