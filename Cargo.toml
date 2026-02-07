@@ -68,6 +68,17 @@ askama_axum = "0.4"
 serde_json = "1.0"
 futures = "0.3"
 
+[lints.rust]
+unused_imports = "deny"
+unused_variables = "warn"
+unused_mut = "warn"
+dead_code = "warn"
+
+[lints.clippy]
+derivable_impls = "warn"
+assign_op_pattern = "warn"
+large_enum_variant = "warn"
+
 [dev-dependencies]
 tempfile = "3.8"
 pretty_assertions = "1.4"

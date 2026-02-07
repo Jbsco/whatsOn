@@ -12,12 +12,9 @@ pub fn check_ffmpeg_available() -> bool {
 /// Get FFmpeg version
 pub fn get_ffmpeg_version() -> Option<String> {
     use std::process::Command;
-    
-    let output = Command::new("ffmpeg")
-        .args(["-version"])
-        .output()
-        .ok()?;
-    
+
+    let output = Command::new("ffmpeg").args(["-version"]).output().ok()?;
+
     let stdout = String::from_utf8(output.stdout).ok()?;
     stdout.lines().next().map(|s| s.to_string())
 }

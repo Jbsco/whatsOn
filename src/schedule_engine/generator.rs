@@ -155,9 +155,10 @@ impl ScheduleGenerator {
         self.media_library
             .iter()
             .filter(|m| {
-                channel.media_sources.iter().any(|src| {
-                    m.path.starts_with(&src.path)
-                })
+                channel
+                    .media_sources
+                    .iter()
+                    .any(|src| m.path.starts_with(&src.path))
             })
             .collect()
     }
@@ -193,9 +194,10 @@ impl ScheduleGenerator {
         let candidates = self.channel_media(channel);
 
         if candidates.is_empty() {
-            return Err(crate::WhatsOnError::MediaNotFound(
-                format!("No media for channel {}", channel.name),
-            ));
+            return Err(crate::WhatsOnError::MediaNotFound(format!(
+                "No media for channel {}",
+                channel.name
+            )));
         }
 
         // Deterministic rotation based on slot index

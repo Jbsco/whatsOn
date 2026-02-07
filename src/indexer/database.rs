@@ -24,34 +24,34 @@ impl MediaDatabase {
         if let Some(parent) = path_ref.parent() {
             tokio::fs::create_dir_all(parent).await?;
         }
-        
+
         let path_str = path_ref.to_string_lossy();
         let connection_string = format!("sqlite:{}", path_str);
-        
+
         let pool = SqlitePoolOptions::new()
             .max_connections(5)
             .connect(&connection_string)
             .await?;
-        
+
         let db = Self { pool };
         db.init_schema().await?;
-        
+
         Ok(db)
     }
-    
+
     /// Initialize in-memory database (for demo/testing)
     pub async fn new_in_memory() -> crate::Result<Self> {
         let pool = SqlitePoolOptions::new()
             .max_connections(5)
             .connect("sqlite::memory:")
             .await?;
-        
+
         let db = Self { pool };
         db.init_schema().await?;
-        
+
         Ok(db)
     }
-    
+
     /// Initialize database schema
     async fn init_schema(&self) -> crate::Result<()> {
         sqlx::query(
@@ -78,18 +78,18 @@ impl MediaDatabase {
             
             CREATE INDEX IF NOT EXISTS idx_media_type ON media_items(media_type);
             CREATE INDEX IF NOT EXISTS idx_path ON media_items(path);
-            "#
+            "#,
         )
         .execute(&self.pool)
         .await?;
-        
+
         Ok(())
     }
-    
+
     /// Insert or update media item
     pub async fn upsert_media(&self, item: &MediaItem) -> crate::Result<()> {
         let resolution = item.metadata.resolution;
-        
+
         sqlx::query(
             r#"
             INSERT INTO media_items (
@@ -110,7 +110,7 @@ impl MediaDatabase {
                 bitrate = excluded.bitrate,
                 tags = excluded.tags,
                 indexed_at = excluded.indexed_at
-            "#
+            "#,
         )
         .bind(&item.id.0)
         .bind(item.path.to_string_lossy().as_ref())
@@ -131,89 +131,81 @@ impl MediaDatabase {
         .bind(Utc::now().to_rfc3339())
         .execute(&self.pool)
         .await?;
-        
+
         Ok(())
     }
-    
+
     /// Get media by ID
     pub async fn get_media(&self, id: &MediaId) -> crate::Result<Option<MediaItem>> {
-        let row = sqlx::query_as::<_, MediaRow>(
-            "SELECT * FROM media_items WHERE id = ?1"
-        )
-        .bind(&id.0)
-        .fetch_optional(&self.pool)
-        .await?;
-        
+        let row = sqlx::query_as::<_, MediaRow>("SELECT * FROM media_items WHERE id = ?1")
+            .bind(&id.0)
+            .fetch_optional(&self.pool)
+            .await?;
+
         Ok(row.map(|r| r.into()))
     }
-    
+
     /// Get media by path
     pub async fn get_by_path(&self, path: &Path) -> crate::Result<Option<MediaItem>> {
-        let row = sqlx::query_as::<_, MediaRow>(
-            "SELECT * FROM media_items WHERE path = ?1"
-        )
-        .bind(path.to_string_lossy().as_ref())
-        .fetch_optional(&self.pool)
-        .await?;
-        
+        let row = sqlx::query_as::<_, MediaRow>("SELECT * FROM media_items WHERE path = ?1")
+            .bind(path.to_string_lossy().as_ref())
+            .fetch_optional(&self.pool)
+            .await?;
+
         Ok(row.map(|r| r.into()))
     }
-    
+
     /// Get all media items
     pub async fn get_all_media(&self) -> crate::Result<Vec<MediaItem>> {
-        let rows = sqlx::query_as::<_, MediaRow>(
-            "SELECT * FROM media_items ORDER BY path"
-        )
-        .fetch_all(&self.pool)
-        .await?;
-        
+        let rows = sqlx::query_as::<_, MediaRow>("SELECT * FROM media_items ORDER BY path")
+            .fetch_all(&self.pool)
+            .await?;
+
         Ok(rows.into_iter().map(|r| r.into()).collect())
     }
-    
+
     /// Get media by type
     pub async fn get_by_type(&self, media_type: MediaType) -> crate::Result<Vec<MediaItem>> {
-        let rows = sqlx::query_as::<_, MediaRow>(
-            "SELECT * FROM media_items WHERE media_type = ?1"
-        )
-        .bind(format!("{:?}", media_type))
-        .fetch_all(&self.pool)
-        .await?;
-        
+        let rows = sqlx::query_as::<_, MediaRow>("SELECT * FROM media_items WHERE media_type = ?1")
+            .bind(format!("{:?}", media_type))
+            .fetch_all(&self.pool)
+            .await?;
+
         Ok(rows.into_iter().map(|r| r.into()).collect())
     }
-    
+
     /// Update play statistics
     pub async fn mark_played(&self, id: &MediaId) -> crate::Result<()> {
         sqlx::query(
-            "UPDATE media_items SET last_played = ?1, play_count = play_count + 1 WHERE id = ?2"
+            "UPDATE media_items SET last_played = ?1, play_count = play_count + 1 WHERE id = ?2",
         )
         .bind(Utc::now().to_rfc3339())
         .bind(&id.0)
         .execute(&self.pool)
         .await?;
-        
+
         Ok(())
     }
-    
+
     /// Delete media by ID
     pub async fn delete_media(&self, id: &MediaId) -> crate::Result<()> {
         sqlx::query("DELETE FROM media_items WHERE id = ?1")
             .bind(&id.0)
             .execute(&self.pool)
             .await?;
-        
+
         Ok(())
     }
-    
+
     /// Get count of media items
     pub async fn count(&self) -> crate::Result<i64> {
         let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM media_items")
             .fetch_one(&self.pool)
             .await?;
-        
+
         Ok(count)
     }
-    
+
     /// Close database connection
     pub async fn close(&self) {
         self.pool.close().await;
@@ -246,7 +238,7 @@ struct MediaRow {
 impl From<MediaRow> for MediaItem {
     fn from(row: MediaRow) -> Self {
         use chrono::Duration;
-        
+
         let metadata = MediaMetadata {
             title: row.title,
             episode_number: row.episode_number.map(|n| n as u32),
@@ -260,15 +252,17 @@ impl From<MediaRow> for MediaItem {
             frame_rate: row.frame_rate,
             bitrate: row.bitrate.map(|b| b as u64),
         };
-        
-        let tags = row.tags
+
+        let tags = row
+            .tags
             .map(|t| t.split(',').map(|s| s.to_string()).collect())
             .unwrap_or_default();
-        
-        let last_played = row.last_played
+
+        let last_played = row
+            .last_played
             .and_then(|s| DateTime::parse_from_rfc3339(&s).ok())
             .map(|dt| dt.with_timezone(&Utc));
-        
+
         Self {
             id: MediaId::new(row.id),
             path: PathBuf::from(row.path),

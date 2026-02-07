@@ -2,8 +2,8 @@
  *  Web Handlers - Page handlers for web interface
  ******************************************************************************/
 
-use askama_axum::Template;
 use askama_axum::IntoResponse;
+use askama_axum::Template;
 use axum::{
     extract::{Path, State},
     response::Html,
@@ -67,13 +67,17 @@ pub async fn index(State(state): State<AppState>) -> impl IntoResponse {
             name: c.name.clone(),
         })
         .collect();
-    
+
     let template = IndexTemplate {
         title: "whatsOn - TV Scheduler".to_string(),
         channels,
     };
-    
-    Html(template.render().unwrap_or_else(|_| "Template error".to_string()))
+
+    Html(
+        template
+            .render()
+            .unwrap_or_else(|_| "Template error".to_string()),
+    )
 }
 
 /// TV Guide page handler
@@ -87,13 +91,17 @@ pub async fn tv_guide(State(state): State<AppState>) -> impl IntoResponse {
             name: c.name.clone(),
         })
         .collect();
-    
+
     let template = GuideTemplate {
         title: "TV Guide - whatsOn".to_string(),
         channels,
     };
-    
-    Html(template.render().unwrap_or_else(|_| "Template error".to_string()))
+
+    Html(
+        template
+            .render()
+            .unwrap_or_else(|_| "Template error".to_string()),
+    )
 }
 
 /// Channel view handler
@@ -101,12 +109,8 @@ pub async fn channel_view(
     State(state): State<AppState>,
     Path(channel_id): Path<String>,
 ) -> impl IntoResponse {
-    let channel = state
-        .config
-        .channels
-        .iter()
-        .find(|c| c.id.0 == channel_id);
-    
+    let channel = state.config.channels.iter().find(|c| c.id.0 == channel_id);
+
     match channel {
         Some(ch) => {
             let template = ChannelTemplate {
@@ -114,7 +118,11 @@ pub async fn channel_view(
                 channel_id: ch.id.0.clone(),
                 channel_name: ch.name.clone(),
             };
-            Html(template.render().unwrap_or_else(|_| "Template error".to_string()))
+            Html(
+                template
+                    .render()
+                    .unwrap_or_else(|_| "Template error".to_string()),
+            )
         }
         None => Html("Channel not found".to_string()),
     }
@@ -125,8 +133,12 @@ pub async fn player_view() -> impl IntoResponse {
     let template = PlayerTemplate {
         title: "Player - whatsOn".to_string(),
     };
-    
-    Html(template.render().unwrap_or_else(|_| "Template error".to_string()))
+
+    Html(
+        template
+            .render()
+            .unwrap_or_else(|_| "Template error".to_string()),
+    )
 }
 
 /// Configuration view handler
@@ -134,6 +146,10 @@ pub async fn config_view() -> impl IntoResponse {
     let template = ConfigTemplate {
         title: "Configuration - whatsOn".to_string(),
     };
-    
-    Html(template.render().unwrap_or_else(|_| "Template error".to_string()))
+
+    Html(
+        template
+            .render()
+            .unwrap_or_else(|_| "Template error".to_string()),
+    )
 }

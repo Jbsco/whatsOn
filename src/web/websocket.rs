@@ -13,26 +13,27 @@ use serde_json;
 
 use crate::web::AppState;
 
-/// WebSocket message types
+/// WebSocket message types — planned for future WebSocket state broadcasting
 #[derive(Serialize)]
 #[serde(tag = "type")]
+#[allow(dead_code)]
 enum WsMessage {
     #[serde(rename = "time_update")]
     TimeUpdate { timestamp: String },
-    
+
     #[serde(rename = "channel_update")]
     ChannelUpdate {
         channel_id: String,
         media_title: String,
         position: i64,
     },
-    
+
     #[serde(rename = "schedule_update")]
     ScheduleUpdate {
         channel_id: String,
         blocks: Vec<ScheduleBlockMsg>,
     },
-    
+
     #[serde(rename = "error")]
     Error { message: String },
 }
@@ -46,29 +47,26 @@ struct ScheduleBlockMsg {
 }
 
 /// WebSocket upgrade handler
-pub async fn ws_handler(
-    ws: WebSocketUpgrade,
-    State(state): State<AppState>,
-) -> impl IntoResponse {
+pub async fn ws_handler(ws: WebSocketUpgrade, State(state): State<AppState>) -> impl IntoResponse {
     ws.on_upgrade(move |socket| handle_socket(socket, state))
 }
 
 /// Handle WebSocket connection
 async fn handle_socket(socket: WebSocket, state: AppState) {
     let (mut sender, mut receiver) = socket.split();
-    
+
     // Send initial connection message
     let welcome = WsMessage::TimeUpdate {
         timestamp: chrono::Utc::now().to_rfc3339(),
     };
-    
+
     if let Ok(msg) = serde_json::to_string(&welcome) {
         let _ = sender.send(Message::Text(msg)).await;
     }
-    
+
     // Handle incoming messages and send periodic updates
     let mut interval = tokio::time::interval(tokio::time::Duration::from_secs(30));
-    
+
     loop {
         tokio::select! {
             // Receive messages from client
@@ -77,13 +75,13 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                     handle_client_message(&text, &mut sender, &state).await;
                 }
             }
-            
+
             // Send periodic time updates
             _ = interval.tick() => {
                 let update = WsMessage::TimeUpdate {
                     timestamp: chrono::Utc::now().to_rfc3339(),
                 };
-                
+
                 if let Ok(msg) = serde_json::to_string(&update) {
                     if sender.send(Message::Text(msg)).await.is_err() {
                         break; // Client disconnected

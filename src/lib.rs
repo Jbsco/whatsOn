@@ -25,28 +25,28 @@ use thiserror::Error;
 pub enum WhatsOnError {
     #[error("Configuration error: {0}")]
     Config(String),
-    
+
     #[error("Media indexing error: {0}")]
     Indexing(String),
-    
+
     #[error("Schedule generation error: {0}")]
     Scheduling(String),
-    
+
     #[error("Database error: {0}")]
     Database(#[from] sqlx::Error),
-    
+
     #[error("IO error: {0}")]
     Io(#[from] std::io::Error),
-    
+
     #[error("FFmpeg error: {0}")]
     FFmpeg(String),
-    
+
     #[error("Parse error: {0}")]
     Parse(String),
-    
+
     #[error("Channel not found: {0}")]
     ChannelNotFound(String),
-    
+
     #[error("Media not found: {0}")]
     MediaNotFound(String),
 }

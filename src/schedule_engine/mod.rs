@@ -3,9 +3,9 @@
  ******************************************************************************/
 
 pub mod generator;
-pub mod resolver;
 pub mod player;
+pub mod resolver;
 
 pub use generator::*;
-pub use resolver::*;
 pub use player::*;
+pub use resolver::*;

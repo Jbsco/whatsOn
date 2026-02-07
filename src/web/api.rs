@@ -9,9 +9,9 @@ use axum::{
 use chrono::Utc;
 use serde::Serialize;
 
-use crate::web::AppState;
 use crate::core::types::ChannelId;
 use crate::schedule_engine::generator::ScheduleGenerator;
+use crate::web::AppState;
 
 /// Channel list response
 #[derive(Serialize)]
@@ -75,7 +75,7 @@ pub async fn list_channels(State(state): State<AppState>) -> Json<ChannelListRes
             block_duration: c.block_duration().num_minutes(),
         })
         .collect();
-    
+
     Json(ChannelListResponse { channels })
 }
 
@@ -90,12 +90,12 @@ pub async fn get_schedule(
         .iter()
         .find(|c| c.id.0 == channel_id)
         .ok_or("Channel not found")?;
-    
+
     let media = state.db.get_all_media().await.map_err(|e| e.to_string())?;
-    
+
     let generator = ScheduleGenerator::new(state.config.channels.clone(), media);
     let start = Utc::now();
-    
+
     let blocks = generator
         .generate_day_schedule(&ChannelId::new(&channel_id), start)
         .map_err(|e| e.to_string())?
@@ -109,7 +109,7 @@ pub async fn get_schedule(
             media_duration: b.primary_media.duration.num_minutes(),
         })
         .collect();
-    
+
     Ok(Json(ScheduleResponse {
         channel_id: channel.id.0.clone(),
         channel_name: channel.name.clone(),
@@ -128,7 +128,7 @@ pub async fn get_current_media(
         .iter()
         .find(|c| c.id.0 == channel_id)
         .ok_or("Channel not found")?;
-    
+
     // For now, return mock data. In full implementation, this would query the active player
     Ok(Json(CurrentMediaResponse {
         channel_id: channel.id.0.clone(),
@@ -143,14 +143,14 @@ pub async fn get_media_info(
     Path(media_id): Path<String>,
 ) -> Result<Json<MediaApiInfo>, String> {
     use crate::core::types::MediaId;
-    
+
     let media = state
         .db
         .get_media(&MediaId::new(&media_id))
         .await
         .map_err(|e| e.to_string())?
         .ok_or("Media not found")?;
-    
+
     Ok(Json(MediaApiInfo {
         id: media.id.0.clone(),
         title: media.display_name(),
