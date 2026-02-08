@@ -252,6 +252,17 @@ pub async fn stream_channel(
         });
     }
 
+    // Reap the ffmpeg child process to prevent zombies.
+    // When the client disconnects, the ReaderStream drops stdout, ffmpeg gets
+    // SIGPIPE on its next write, and child.wait() completes.
+    let child_pid = child.id();
+    tokio::spawn(async move {
+        match child.wait().await {
+            Ok(s) => tracing::debug!("ffmpeg pid {} exited: {}", child_pid.unwrap_or(0), s),
+            Err(e) => tracing::warn!("ffmpeg wait error: {}", e),
+        }
+    });
+
     let stream = ReaderStream::new(stdout);
 
     Ok(Response::builder()

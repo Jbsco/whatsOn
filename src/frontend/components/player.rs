@@ -58,12 +58,14 @@ pub fn VideoPlayer(
                 },
                 onerror: move |_| {
                     has_error.set(true);
-                    // Retry after 5 seconds (block may have transitioned)
-                    spawn(async move {
-                        platform::sleep_secs(5).await;
-                        has_error.set(false);
-                        retry_count.set(retry_count() + 1);
-                    });
+                    // Retry after 5 seconds (block may have transitioned), cap at 20
+                    if retry_count() < 20 {
+                        spawn(async move {
+                            platform::sleep_secs(5).await;
+                            has_error.set(false);
+                            retry_count.set(retry_count() + 1);
+                        });
+                    }
                 },
                 onplaying: move |_| {
                     has_error.set(false);

@@ -6,6 +6,7 @@ use crate::schedule_engine::generator::{ScheduleBlock, ScheduleGenerator};
 use crate::shared_state::{ChannelPlaybackState, SharedAppState, StateUpdate};
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use std::collections::HashMap;
+use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
 /// The schedule executor drives playback state by tracking which schedule block
@@ -138,8 +139,8 @@ impl ScheduleExecutor {
     }
 
     /// Main executor loop: sleep until the earliest block end_time, then
-    /// advance channels that transitioned.
-    pub async fn run(mut self) {
+    /// advance channels that transitioned. Exits when `cancel` is triggered.
+    pub async fn run(mut self, cancel: CancellationToken) {
         info!("Schedule executor running");
 
         loop {
@@ -159,24 +160,33 @@ impl ScheduleExecutor {
                 }
             }
 
-            let sleep_until = match earliest_end {
-                Some(end) => end,
+            let sleep_duration = match earliest_end {
+                Some(end) => {
+                    let wait = end.signed_duration_since(Utc::now());
+                    if wait > Duration::zero() {
+                        let wait_ms = wait.num_milliseconds().max(0) as u64;
+                        debug!(
+                            "Sleeping {}s until next block transition",
+                            wait_ms / 1000
+                        );
+                        tokio::time::Duration::from_millis(wait_ms)
+                    } else {
+                        tokio::time::Duration::ZERO
+                    }
+                }
                 None => {
                     debug!("No active blocks, sleeping 30s");
-                    tokio::time::sleep(tokio::time::Duration::from_secs(30)).await;
-                    continue;
+                    tokio::time::Duration::from_secs(30)
                 }
             };
 
-            // Sleep until next transition
-            let wait = sleep_until.signed_duration_since(Utc::now());
-            if wait > Duration::zero() {
-                let wait_ms = wait.num_milliseconds().max(0) as u64;
-                debug!(
-                    "Sleeping {}s until next block transition",
-                    wait_ms / 1000
-                );
-                tokio::time::sleep(tokio::time::Duration::from_millis(wait_ms)).await;
+            // Sleep until next transition or cancellation
+            tokio::select! {
+                _ = cancel.cancelled() => {
+                    info!("Schedule executor shutting down");
+                    return;
+                }
+                _ = tokio::time::sleep(sleep_duration) => {}
             }
 
             // Advance channels whose blocks have ended

@@ -158,13 +158,12 @@ pub fn Guide() -> Element {
     let mut refresh_counter = use_signal(|| 0u32);
 
     // Auto-refresh schedules every 60 seconds
-    use_effect(move || {
-        spawn(async move {
-            loop {
-                platform::sleep_secs(60).await;
-                refresh_counter.set(refresh_counter() + 1);
-            }
-        });
+    // use_future is lifecycle-aware: cancelled when the component unmounts
+    use_future(move || async move {
+        loop {
+            platform::sleep_secs(60).await;
+            refresh_counter.set(refresh_counter() + 1);
+        }
     });
 
     // Fetch schedules for ALL channels
@@ -337,13 +336,12 @@ pub fn Channel(id: String) -> Element {
     let mut refresh_counter = use_signal(|| 0u32);
 
     // Auto-refresh playback state every 15 seconds
-    use_effect(move || {
-        spawn(async move {
-            loop {
-                platform::sleep_secs(15).await;
-                refresh_counter.set(refresh_counter() + 1);
-            }
-        });
+    // use_future is lifecycle-aware: cancelled when the component unmounts
+    use_future(move || async move {
+        loop {
+            platform::sleep_secs(15).await;
+            refresh_counter.set(refresh_counter() + 1);
+        }
     });
 
     // Fetch channel info and schedule

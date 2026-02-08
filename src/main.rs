@@ -5,6 +5,7 @@
 
 use clap::Parser;
 use std::path::PathBuf;
+use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 use whatson::core::config::AppConfig;
 use whatson::indexer::database::MediaDatabase;
@@ -107,13 +108,15 @@ async fn main() -> anyhow::Result<()> {
         None
     };
 
-    // Start schedule executor
+    // Start schedule executor with cancellation support
+    let cancel = CancellationToken::new();
     let executor_handle = {
         let executor_state = state.clone();
+        let cancel_clone = cancel.clone();
         tokio::spawn(async move {
             let mut executor = ScheduleExecutor::new(executor_state);
             executor.initialize().await;
-            executor.run().await;
+            executor.run(cancel_clone).await;
         })
     };
 
@@ -125,8 +128,9 @@ async fn main() -> anyhow::Result<()> {
     tokio::signal::ctrl_c().await?;
     info!("Shutting down...");
 
-    // Stop executor and web server
-    executor_handle.abort();
+    // Stop executor gracefully, then abort web server
+    cancel.cancel();
+    let _ = executor_handle.await;
     if let Some(handle) = web_handle {
         handle.abort();
     }
