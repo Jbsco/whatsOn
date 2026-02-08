@@ -3,7 +3,7 @@
 ## Phase 1: Foundation — COMPLETE
 
 Core domain models, media indexing (FFmpeg + SQLite), schedule generation
-engine, YAML configuration, CLI, and demo mode.
+engine, YAML configuration, and CLI.
 
 ## Phase 2: Player Backend — COMPLETE
 
@@ -11,14 +11,13 @@ Working video playback via web streaming and native player.
 
 | Task | Status | Description |
 |------|--------|-------------|
-| 2.1 Web Interface | Complete | Axum server, HTML/CSS/JS frontend, TV Guide, REST API, WebSocket |
+| 2.1 Web Interface | Complete | Axum server, REST API, WebSocket |
 | 2.2 Shared State | Complete | SharedAppState, broadcast channels, thread-safe playback state |
 | 2.3 Schedule Executor | Complete | Long-running tokio task maintaining "now playing" per channel. Deterministic: config + wall clock = current block + offset |
-| 2.4 Demo Test Card | Complete | SMPTE color bars test card in demo mode with live program info overlay |
-| 2.5 Web Media Streaming | Complete | ffmpeg transmux (MKV/AVI/etc. → fMP4, `-c copy`), live offset seeking, `GET /api/stream/:channel_id` |
+| 2.5 Web Media Streaming | Complete | ffmpeg transmux/transcode, live offset seeking, `GET /api/stream/:channel_id` |
 | 2.6 WebSocket Broadcasting | Complete | Executor state transitions, channel subscriptions, auto-reconnect with backoff |
-| 2.7 Native Player Backend | Complete | MPV IPC backend + PlayerBackend trait, feature-gated (`--features native-player`). Not yet wired to executor or CLI — groundwork for Phase 3 desktop target |
-| 2.8 Testing and Polish | Complete | 39 tests, 0 warnings, lint enforcement |
+| 2.7 Native Player Backend | Complete | MPV IPC backend + PlayerBackend trait, feature-gated (`--features native-player`) |
+| 2.8 Testing and Polish | Complete | 36 tests, 0 warnings, lint enforcement |
 
 ### Deployment Strategy
 
@@ -26,21 +25,24 @@ Working video playback via web streaming and native player.
   All viewers of a channel see the same content. Clients tune in independently.
 - **Deterministic scheduling**: Config + wall clock = current position.
   Server restart resumes immediately. No state file needed.
-- **Web path**: HTTP pages, WebSocket for live updates, `/api/stream/:channel_id`
-  for video (ffmpeg transmux to fragmented MP4, no re-encoding).
+- **Web path**: Dioxus WASM app, REST API, `/api/stream/:channel_id`
+  for video (ffmpeg transmux/transcode to fragmented MP4).
 - **Native path**: Reads files from disk directly. Feature-gated. Independent of web.
 - **Coexistence**: Both paths observe the executor. Neither owns playback.
 
-## Phase 3: Frontend Rewrite (Dioxus)
+## Phase 3: Frontend Rewrite (Dioxus) — COMPLETE
 
-Replace vanilla JS + Askama templates with Dioxus for both web (WASM) and
-native desktop from a single Rust codebase.
+Replaced Askama templates + vanilla JS with Dioxus 0.7 for both web (WASM)
+and native desktop from a single Rust codebase.
 
-- Shared types with backend (no JS, no template engine)
-- TV Guide, channel viewer, player, and config components
-- WebSocket integration via Dioxus signals
-- Desktop target with embedded video (replaces need for separate native GUI)
-- Migration: Askama templates replaced incrementally, JS files removed
+- Single Rust codebase — no JavaScript in the project
+- TV Guide, channel viewer, and player components
+- Dioxus desktop app with embedded Axum server + executor
+- WASM build via `dx build --platform web --bin whatson-web`
+- Automatic codec detection: transmux for compatible media, transcode for
+  10-bit video and non-AAC audio
+- Video error retry with "Please stand by" overlay
+- SPA routing: Axum serves index.html for all unmatched paths
 
 ## Phase 4: Extended Features
 

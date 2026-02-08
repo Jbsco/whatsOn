@@ -9,7 +9,8 @@ whatsOn v2.0 is built with a modular, layered architecture designed for reliabil
 ```
 ┌─────────────────────────────────────────────────────────────┐
 │                     Client Layer                            │
-│  Web (Axum + templates + JS)  |  Native (Dioxus, Phase 3)  │
+│  Dioxus Web (WASM)           |  Dioxus Desktop (Native)     │
+│  (reqwest → REST API)        |  (reqwest → localhost API)   │
 ├─────────────────────────────────────────────────────────────┤
 │                    Web / API Layer                          │
 │   (Axum routes, REST API, WebSocket, HTTP streaming)        │
@@ -80,7 +81,7 @@ The indexer discovers and catalogs media files:
    - Recursive and non-recursive modes
 
 2. **Metadata Extraction** (`metadata.rs`)
-   - FFmpeg/ffprobe integration via ffprobe-rs
+   - FFmpeg/ffprobe integration
    - Duration, codec, resolution extraction
    - Tag reading
 
@@ -94,9 +95,10 @@ The indexer discovers and catalogs media files:
 ### Schedule Generation
 
 1. **Generator** (`generator.rs`)
-   - Creates 24-hour schedules from templates
+   - Creates 24-hour schedules from midnight
    - Handles different channel types
    - Episode progression tracking
+   - Channel media source path filtering
 
 2. **Resolver** (`resolver.rs`)
    - Gap detection and analysis
@@ -108,11 +110,54 @@ The indexer discovers and catalogs media files:
    - Position tracking
    - Pause/resume handling
 
-4. **Executor** (`executor.rs`) — Phase 2.3
+4. **Executor** (`executor.rs`)
    - Long-running tokio task, one per server
    - Maintains "now playing" per channel deterministically
    - Broadcasts StateUpdate on block transitions
+   - Day-keyed schedule caching (regenerates on date rollover)
    - Foundation for streaming, WebSocket, and native player
+
+## Dioxus Frontend
+
+### Architecture
+
+Single Rust codebase compiling to WASM (web) and native desktop:
+
+- **No dioxus-fullstack** — frontend uses `reqwest` to call REST API
+- **CSS via `include_str!`** — styles embedded in binary
+- **Client-side routing** — Dioxus router handles all page navigation
+- **Cross-platform sleep** — `platform::sleep_secs()` (tokio vs gloo-timers)
+- **API base URL** — `web_sys::window().location().origin()` for WASM
+
+### Module Structure
+
+```
+src/frontend/
+├── mod.rs          # Route enum, App component
+├── api.rs          # REST API client (reqwest)
+├── platform.rs     # Cross-platform utilities
+├── styles.rs       # CSS embedding
+└── components/
+    ├── layout.rs   # App shell (Header, content, Footer)
+    ├── guide.rs    # TV Guide page (PIP + status + grid)
+    ├── channel.rs  # Channel viewer page
+    ├── player.rs   # VideoPlayer + PipPlayer
+    ├── status.rs   # Status panels
+    └── ...
+```
+
+### Build Targets
+
+- `dx build --platform web --bin whatson-web` — WASM web app
+- `cargo run --bin whatson-desktop --features desktop` — native desktop
+
+The desktop binary embeds an Axum server + ScheduleExecutor as background
+tokio tasks, then launches the Dioxus desktop window.
+
+### WASM Compatibility
+
+Server-only modules guarded with `#[cfg(not(target_arch = "wasm32"))]`:
+- `indexer`, `schedule_engine`, `shared_state`, `utils`, `web`, `player`
 
 ## Configuration
 
@@ -147,41 +192,48 @@ pub enum WhatsOnError {
 }
 ```
 
-This provides:
-- Clear error categorization
-- Proper error propagation
-- Context for debugging
-
 ## Async Runtime
 
 The application uses tokio for async operations:
 - Database I/O
 - File system operations
-- Future extensibility for network operations
+- Web server and streaming
+- Schedule executor
 
 ## Testing Strategy
 
-1. **Unit Tests**: Inline `#[cfg(test)]` blocks in key modules (demo, generator, shared_state, core types). Coverage is minimal — most modules lack tests.
-2. **Integration Tests**: `tests/` directory exists but is not yet populated
-3. **Fixtures**: `tests/fixtures/` directory exists but is not yet populated
-4. **Demo Mode**: Serves as an informal integration test (`cargo run -- --demo`)
+1. **Unit Tests**: Inline `#[cfg(test)]` blocks in key modules (generator, executor, shared_state, core types, streaming, websocket)
+2. **Test count**: 36 tests, 0 warnings
+3. **Lint enforcement**: `unused_imports = "deny"` in `Cargo.toml`
 
-## Future Extensions
+## Media Streaming
+
+### Codec Detection
+
+At stream time, `probe_transcode_needs()` uses ffprobe to check:
+- **Video pixel format**: 10-bit (yuv420p10le) → needs re-encoding
+- **Audio codec**: non-AAC/MP3/Opus → needs transcoding
+
+### Stream Modes
+
+- **Copy mode**: 8-bit H.264 + AAC → `-c copy` (fast, no re-encoding)
+- **Transcode mode**: 10-bit video → libx264 yuv420p; non-AAC → AAC 192k
+- **204 No Content**: returned when media has ended within a block
+
+## Phase Summary
 
 ### Phase 2: Player Backend — COMPLETE
 - Schedule executor (deterministic "now playing" per channel)
-- Web media streaming via ffmpeg transmux (any container → fragmented MP4, `-c copy`)
+- Web media streaming via ffmpeg (transmux + selective transcode)
 - WebSocket state broadcasting with channel subscriptions
-- Native player backend: `PlayerBackend` trait + MPV IPC implementation
-  (feature-gated, not yet wired to executor — groundwork for Phase 3 desktop)
-- Per-channel `audio_language` / `subtitle_language` config (native player
-  only; web track selection deferred to Phase 4 pending ffprobe integration)
-- 39 tests, 0 warnings
+- Native player backend: `PlayerBackend` trait + MPV IPC (feature-gated)
+- 36 tests, 0 warnings
 
-### Phase 3: Frontend Rewrite (Dioxus)
+### Phase 3: Frontend Rewrite (Dioxus) — COMPLETE
 - Single Rust codebase for web (WASM) and desktop (native)
-- Replaces Askama templates and vanilla JS
-- Shared types with backend
+- Replaced Askama templates and vanilla JS entirely
+- Automatic codec detection and selective transcoding
+- Video error retry with graceful fallback
 
 ### Phase 4: Extended Features
 - EPG data integration
