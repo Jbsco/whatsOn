@@ -20,6 +20,8 @@ channels:
     name: "Display Name"        # Required: Human-readable name
     template:                   # Required: Schedule template
     media_sources:              # Required: Where to find media
+    audio_language: "jpn"       # Optional: Preferred audio language (ISO 639-2/3)
+    subtitle_language: "eng"    # Optional: Preferred subtitle language (ISO 639-2/3)
     commercials:                # Optional: Commercial configuration
     timing:                     # Optional: Timing settings
 ```
@@ -197,6 +199,29 @@ channels:
     # - Episode artwork
     # - Generated waveform visualizer
 ```
+
+### Audio and Subtitle Language
+
+Per-channel audio and subtitle track preferences. Uses ISO 639-2/3
+language codes (e.g., `jpn`, `eng`, `fre`, `ger`).
+
+```yaml
+channels:
+  - id: "anime-jp"
+    name: "Anime (Japanese)"
+    audio_language: "jpn"       # Select Japanese audio track
+    subtitle_language: "eng"    # Select English subtitle track
+    # ...
+```
+
+**Default behavior** (no fields set): first audio track, no subtitles.
+
+Gracefully ignored if the media lacks the specified track — e.g., AVI
+files with hardcoded subtitles, or files with only one audio track.
+
+> **Note**: Currently used by the native MPV player backend only. Web
+> streaming always uses the first audio track and does not embed
+> subtitles. Web track selection requires ffprobe integration (Phase 4).
 
 ### Media Sources
 

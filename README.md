@@ -59,7 +59,8 @@ See [ROADMAP.md](ROADMAP.md) for the full development plan.
 - Web media streaming via ffmpeg transmux (MKV/AVI/etc. → fragmented MP4, no re-encoding)
 - WebSocket broadcasts state updates on block transitions
 - Demo mode with SMPTE test cards and live program info
-- Native player backend (MPV, feature-gated with `--features native-player`)
+- Per-channel `audio_language` / `subtitle_language` config (native player only for now)
+- Native player backend: `PlayerBackend` trait + MPV IPC (feature-gated, not yet wired to CLI)
 
 ### Up Next (Phase 3)
 

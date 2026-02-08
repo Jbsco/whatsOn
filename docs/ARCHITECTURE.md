@@ -172,7 +172,10 @@ The application uses tokio for async operations:
 - Schedule executor (deterministic "now playing" per channel)
 - Web media streaming via ffmpeg transmux (any container → fragmented MP4, `-c copy`)
 - WebSocket state broadcasting with channel subscriptions
-- Native player backend (MPV, feature-gated)
+- Native player backend: `PlayerBackend` trait + MPV IPC implementation
+  (feature-gated, not yet wired to executor — groundwork for Phase 3 desktop)
+- Per-channel `audio_language` / `subtitle_language` config (native player
+  only; web track selection deferred to Phase 4 pending ffprobe integration)
 - 39 tests, 0 warnings
 
 ### Phase 3: Frontend Rewrite (Dioxus)

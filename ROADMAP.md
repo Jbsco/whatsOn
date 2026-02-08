@@ -17,7 +17,7 @@ Working video playback via web streaming and native player.
 | 2.4 Demo Test Card | Complete | SMPTE color bars test card in demo mode with live program info overlay |
 | 2.5 Web Media Streaming | Complete | ffmpeg transmux (MKV/AVI/etc. → fMP4, `-c copy`), live offset seeking, `GET /api/stream/:channel_id` |
 | 2.6 WebSocket Broadcasting | Complete | Executor state transitions, channel subscriptions, auto-reconnect with backoff |
-| 2.7 Native Player Backend | Complete | MPV-based player, reads files from disk, feature-gated (`--features native-player`) |
+| 2.7 Native Player Backend | Complete | MPV IPC backend + PlayerBackend trait, feature-gated (`--features native-player`). Not yet wired to executor or CLI — groundwork for Phase 3 desktop target |
 | 2.8 Testing and Polish | Complete | 39 tests, 0 warnings, lint enforcement |
 
 ### Deployment Strategy
@@ -48,6 +48,11 @@ native desktop from a single Rust codebase.
 - **Dynamic Schedule Updates**: Hot-reload config, file watcher, client notification
 - **Commercial Configuration**: Directory-based pool selection, repetition
   avoidance, timing controls, ability to disable per-channel
+- **Web Audio/Subtitle Track Selection**: Use ffprobe to resolve
+  `audio_language` and `subtitle_language` config fields to track indices,
+  then pass to ffmpeg via `-map 0:a:N`. Subtitle extraction to WebVTT
+  served via a dedicated endpoint. Config fields already exist on Channel;
+  currently used by native MPV player only.
 - **Frame-Accurate Stream Seeking**: Re-encode only the initial GOP (from
   preceding keyframe to exact target frame), then copy mode for the remainder.
   Eliminates the current ~2-10s keyframe-snapping imprecision in web streaming

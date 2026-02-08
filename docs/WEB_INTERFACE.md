@@ -186,9 +186,12 @@ file (MKV, AVI, etc.) is remuxed to fragmented MP4 on the fly using
 
 Returns 404 in demo mode (no real files to stream).
 
-**Known limitation**: With `-c copy`, seeking snaps to the nearest
-keyframe (~2-10s depending on source encoding). Frame-accurate seeking
-is planned for Phase 4.
+**Known limitations**:
+- With `-c copy`, seeking snaps to the nearest keyframe (~2-10s depending
+  on source encoding). Frame-accurate seeking is planned for Phase 4.
+- Always uses the first audio track. Per-channel `audio_language` and
+  `subtitle_language` config is available but only used by the native MPV
+  player. Web track selection requires ffprobe integration (Phase 4).
 
 ### Get Media Info
 ```
