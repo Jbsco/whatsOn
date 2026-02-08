@@ -4,7 +4,7 @@ TV Scheduler - Television broadcast station emulator
 
 ## Overview
 
-whatsOn is a TV scheduler application that emulates the classic TV guide channel experience. It creates scheduled "channels" from your local media library, filling gaps with commercials and interstitials intelligently. Think of it as having your own private TV station that plays exactly what you want, when you want it.
+whatsOn is a TV scheduler application that emulates the classic TV guide channel experience. It creates scheduled "channels" from your local media library, filling gaps with commercials and interstitial media that you control and configure. Think of it as having your own private TV station that serves up your favorite shows, configurable to match your schedule.
 
 ## Features
 
@@ -12,7 +12,7 @@ whatsOn is a TV scheduler application that emulates the classic TV guide channel
 - **Smart Scheduling**: Time-based blocks with intelligent gap filling and commercial insertion
 - **Commercial Management**: Configurable strategies (random, weighted, themed, sequential)
 - **Flexible Configuration**: Any channel type can be used for music, weather, or specialty content via standard templates
-- **Cross-Platform**: Built with Rust (tested on Linux; macOS and Windows should work but are untested)
+- **Cross-Platform**: Built with Rust (tested on Linux; cross-platform in-progress)
 - **Modern Architecture**: Async runtime, type-safe domain models, SQLite persistence
 
 ## Quick Start
@@ -76,7 +76,7 @@ cargo run -- --demo
 
 Then open http://localhost:8080 to see 5 demo channels with SMPTE test cards
 showing live program info. The schedule executor runs all channels deterministically
-— the TV Guide shows what's playing now across all channels.
+— the Channel Guide shows what's playing now across all channels.
 
 ## Web Interface
 
@@ -424,7 +424,7 @@ MIT License - See LICENSE file for details.
 
 ## History
 
-This is a complete rewrite of the original C++ implementation (v1.1) from 2022.
+This is a complete rewrite of an original C++ implementation (v1.1) from 2022.
 The new version features:
 - Cross-platform support
 - SQLite persistence
