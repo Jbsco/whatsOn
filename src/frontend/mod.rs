@@ -1,17 +1,38 @@
-//! Simplified Dioxus Frontend for whatsOn
-//!
+//! Dioxus Frontend for whatsOn
+//! 
 //! Phase 3: Single Rust codebase for web (WASM) and desktop (native)
+//! Replaces Askama templates and vanilla JS
 
 use dioxus::prelude::*;
+use std::path::PathBuf;
 
+pub mod components;
 pub mod types;
+pub mod styles;
 
-use types::{ChannelInfo, TimelineScale};
+use components::*;
+use types::{ChannelInfo, TimelineScale, ScheduleBlockInfo};
+use chrono::{Utc, Duration};
+
+/// Global configuration state
+#[derive(Clone, Debug, Default)]
+pub struct AppConfig {
+    pub config_path: Option<PathBuf>,
+    pub web_port: u16,
+    pub demo_mode: bool,
+}
+
+/// Global signals for app state
+pub static CONFIG: GlobalSignal<AppConfig> = Signal::global(|| AppConfig::default());
 
 /// Main App component with routing
 #[component]
 pub fn App() -> Element {
     rsx! {
+        // Inject CSS inline to ensure it works in both web and desktop
+        style {
+            dangerous_inner_html: styles::CSS_STYLES
+        }
         Router::<Route> {}
     }
 }
@@ -31,14 +52,22 @@ pub enum Route {
     Config {},
 }
 
-/// Launch the Dioxus application
-pub fn launch_app() {
+/// Launch the Dioxus application with configuration
+pub fn launch_app_with_config(_config: AppConfig) {
+    // In the future, set the global config before launching
+    // For now, CONFIG is initialized with defaults in the GlobalSignal
     dioxus::launch(App);
 }
 
-/// Home page component showing channel grid
+/// Launch the Dioxus application (legacy API)
+pub fn launch_app() {
+    launch_app_with_config(AppConfig::default());
+}
+
+/// Home page - matches existing HTML structure
 #[component]
 pub fn Home() -> Element {
+    // Demo channels
     let channels = vec![
         ChannelInfo {
             id: "80s-anime".to_string(),
@@ -58,52 +87,53 @@ pub fn Home() -> Element {
             media_type: "serialized".to_string(),
             is_live: true,
         },
+        ChannelInfo {
+            id: "weather-vibes".to_string(),
+            name: "Weather Channel".to_string(),
+            media_type: "marathon".to_string(),
+            is_live: true,
+        },
+        ChannelInfo {
+            id: "cult-movies".to_string(),
+            name: "Cult Cinema".to_string(),
+            media_type: "movies".to_string(),
+            is_live: true,
+        },
     ];
-
+    
     rsx! {
-        div {
-            class: "home-container",
-
-            header {
-                class: "app-header",
-                h1 { "whatsOn" }
-                p { "Your Personal TV Station" }
-            }
-
-            div {
-                class: "quick-actions",
-                Link {
-                    to: Route::Guide {},
-                    class: "action-btn",
-                    "Channel Guide"
+        Layout {
+            main {
+                class: "home",
+                
+                section {
+                    class: "welcome",
+                    h2 { "Welcome to whatsOn" }
+                    p { "Your personal TV scheduler. Browse channels, view the Channel Guide, or start watching." }
                 }
-            }
-
-            div {
-                class: "channel-grid",
-                h2 { "Channels" }
-
-                div {
-                    class: "channels-list",
-                    for channel in channels {
+                
+                section {
+                    class: "channels",
+                    h3 { "Available Channels" }
+                    ChannelGrid {
+                        channels: channels
+                    }
+                }
+                
+                section {
+                    class: "quick-actions",
+                    h3 { "Quick Actions" }
+                    div {
+                        class: "action-buttons",
                         Link {
-                            to: Route::Channel { id: channel.id.clone() },
-                            class: "channel-card",
-
-                            div {
-                                class: "channel-info",
-                                h3 { "{channel.name}" }
-                                span {
-                                    class: "channel-type",
-                                    "{channel.media_type}"
-                                }
-                                if channel.is_live {
-                                    span {
-                                        class: "live-badge",
-                                        "LIVE"
-                                    }
-                                }
-                            }
+                            to: Route::Guide {},
+                            class: "btn btn-primary",
+                            "View Channel Guide"
+                        }
+                        Link {
+                            to: Route::Player {},
+                            class: "btn btn-secondary",
+                            "Open Player"
                         }
                     }
                 }
@@ -112,73 +142,171 @@ pub fn Home() -> Element {
     }
 }
 
-/// Channel Guide page component
+/// Channel Guide page - matches existing HTML structure
 #[component]
 pub fn Guide() -> Element {
-    let _timeline_scale = use_signal(|| TimelineScale::FourHours);
-
+    let scale = use_signal(|| TimelineScale::FourHours);
+    let mut selected_channel = use_signal(|| Option::<String>::None);
+    
+    // Demo channels
+    let channels = vec![
+        ChannelInfo {
+            id: "80s-anime".to_string(),
+            name: "Classic Anime".to_string(),
+            media_type: "serialized".to_string(),
+            is_live: true,
+        },
+        ChannelInfo {
+            id: "90s-anime".to_string(),
+            name: "90s Anime".to_string(),
+            media_type: "serialized".to_string(),
+            is_live: true,
+        },
+        ChannelInfo {
+            id: "brit-comedy".to_string(),
+            name: "British Comedy".to_string(),
+            media_type: "serialized".to_string(),
+            is_live: true,
+        },
+    ];
+    
+    // Demo schedule blocks
+    let now = Utc::now();
+    let blocks = vec![
+        ScheduleBlockInfo {
+            id: "block-1".to_string(),
+            channel_id: "80s-anime".to_string(),
+            title: "Urusei Yatsura".to_string(),
+            start_time: now,
+            end_time: now + Duration::minutes(30),
+            duration_seconds: 1800,
+            media_type: "episode".to_string(),
+        },
+        ScheduleBlockInfo {
+            id: "block-2".to_string(),
+            channel_id: "90s-anime".to_string(),
+            title: "Sailor Moon".to_string(),
+            start_time: now,
+            end_time: now + Duration::minutes(30),
+            duration_seconds: 1800,
+            media_type: "episode".to_string(),
+        },
+        ScheduleBlockInfo {
+            id: "block-3".to_string(),
+            channel_id: "brit-comedy".to_string(),
+            title: "IT Crowd".to_string(),
+            start_time: now,
+            end_time: now + Duration::minutes(30),
+            duration_seconds: 1800,
+            media_type: "episode".to_string(),
+        },
+    ];
+    
     rsx! {
-        div {
-            class: "guide-container",
-
-            header {
-                class: "page-header",
-                Link {
-                    to: Route::Home {},
-                    class: "back-btn",
-                    "Back"
+        Layout {
+            main {
+                class: "guide",
+                
+                // Upper Section: PIP + Status
+                section {
+                    class: "guide-upper",
+                    
+                    PipPlayer {
+                        channel_id: selected_channel.read().clone(),
+                        channel_name: selected_channel.read().as_ref().map(|id| {
+                            channels.iter()
+                                .find(|c| c.id == *id)
+                                .map(|c| c.name.clone())
+                                .unwrap_or_else(|| id.clone())
+                        }),
+                        is_demo: true,
+                    }
+                    
+                    StatusFrame {
+                        channel_count: channels.len(),
+                        selected_channel: selected_channel.read().as_ref().map(|id| {
+                            channels.iter()
+                                .find(|c| c.id == *id)
+                                .map(|c| c.name.clone())
+                                .unwrap_or_else(|| id.clone())
+                        }),
+                        current_show: Some("Demo Program".to_string()),
+                        progress: Some(25.0),
+                        time_info: Some("7:30 / 30:00".to_string()),
+                    }
                 }
-                h1 { "Channel Guide" }
-            }
-
-            div {
-                class: "guide-content",
-                p { "Channel Guide coming soon with Dioxus!" }
-                p { "This will show the proportional schedule grid." }
+                
+                // Lower Section: Schedule Grid
+                section {
+                    class: "guide-lower",
+                    GuideGrid {
+                        channels: channels,
+                        blocks: blocks,
+                        scale: scale.read().clone(),
+                        selected_channel: selected_channel.read().clone(),
+                        on_channel_select: move |id: String| selected_channel.set(Some(id)),
+                    }
+                }
             }
         }
     }
 }
 
-/// Channel page component
+/// Individual channel page
 #[component]
 pub fn Channel(id: String) -> Element {
+    // Find channel info (in real app, fetch from API)
+    let channel_name = match id.as_str() {
+        "80s-anime" => "Classic Anime Hour",
+        "90s-anime" => "90s Anime Block",
+        "brit-comedy" => "British Comedy Hour",
+        "weather-vibes" => "Weather Channel",
+        "cult-movies" => "Cult Cinema",
+        _ => "Unknown Channel",
+    };
+    
     rsx! {
-        div {
-            class: "channel-page",
-
-            header {
-                class: "page-header",
-                Link {
-                    to: Route::Home {},
-                    class: "back-btn",
-                    "Back"
-                }
-                h1 { "Channel: {id}" }
-            }
-
-            div {
-                class: "player-container",
-
-                // Demo test card
+        Layout {
+            main {
+                class: "channel",
+                
                 div {
-                    class: "test-card",
-
-                    div {
-                        class: "color-bars",
-                        div { class: "bar white" }
-                        div { class: "bar yellow" }
-                        div { class: "bar cyan" }
-                        div { class: "bar green" }
-                        div { class: "bar magenta" }
-                        div { class: "bar red" }
-                        div { class: "bar blue" }
+                    class: "channel-header",
+                    h2 { "{channel_name}" }
+                    span {
+                        class: "channel-id",
+                        "{id}"
                     }
-
+                }
+                
+                div {
+                    class: "player-container",
                     div {
-                        class: "test-card-overlay",
-                        p { "Channel: {id}" }
-                        p { "DEMO MODE" }
+                        class: "video-wrapper",
+                        TestCard {
+                            channel_name: channel_name.to_string(),
+                            program_name: Some("Now Playing".to_string()),
+                        }
+                    }
+                    div {
+                        class: "now-playing-bar",
+                        span {
+                            class: "label",
+                            "Now Playing:"
+                        }
+                        span {
+                            class: "title",
+                            "Demo Program"
+                        }
+                    }
+                }
+                
+                div {
+                    class: "channel-schedule",
+                    h3 { "Up Next" }
+                    div {
+                        class: "schedule-list",
+                        p { "Schedule coming soon..." }
                     }
                 }
             }
@@ -192,32 +320,21 @@ pub fn Player() -> Element {
     rsx! {
         div {
             class: "player-page fullscreen",
-
+            
             div {
                 class: "fullscreen-player",
-
+                
+                TestCard {
+                    channel_name: "Fullscreen Player".to_string(),
+                    program_name: Some("Demo Mode".to_string()),
+                }
+                
                 div {
-                    class: "fullscreen-test-card",
-
-                    div {
-                        class: "smpte-bars",
-                        div { class: "bar", style: "background: #ffffff;" }
-                        div { class: "bar", style: "background: #ffff00;" }
-                        div { class: "bar", style: "background: #00ffff;" }
-                        div { class: "bar", style: "background: #00ff00;" }
-                        div { class: "bar", style: "background: #ff00ff;" }
-                        div { class: "bar", style: "background: #ff0000;" }
-                        div { class: "bar", style: "background: #0000ff;" }
-                        div { class: "bar", style: "background: #000000;" }
-                    }
-
-                    div {
-                        class: "player-overlay",
-                        Link {
-                            to: Route::Home {},
-                            class: "close-btn",
-                            "Exit"
-                        }
+                    class: "player-overlay",
+                    Link {
+                        to: Route::Home {},
+                        class: "close-btn",
+                        "Exit"
                     }
                 }
             }
@@ -229,22 +346,15 @@ pub fn Player() -> Element {
 #[component]
 pub fn Config() -> Element {
     rsx! {
-        div {
-            class: "config-page",
-
-            header {
-                class: "page-header",
-                Link {
-                    to: Route::Home {},
-                    class: "back-btn",
-                    "Back"
+        Layout {
+            main {
+                class: "config",
+                
+                section {
+                    class: "welcome",
+                    h2 { "Configuration" }
+                    p { "Configuration panel coming soon with Dioxus!" }
                 }
-                h1 { "Configuration" }
-            }
-
-            div {
-                class: "config-content",
-                p { "Configuration panel coming soon!" }
             }
         }
     }
