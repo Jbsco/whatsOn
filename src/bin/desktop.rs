@@ -6,6 +6,7 @@
  ******************************************************************************/
 
 use std::path::PathBuf;
+use tokio_util::sync::CancellationToken;
 use whatson::frontend::{launch_app_with_config, AppConfig};
 
 #[tokio::main]
@@ -39,9 +40,13 @@ async fn main() {
         web_port,
     };
 
+    // Cancellation token for graceful executor shutdown
+    let cancel = CancellationToken::new();
+    let cancel_clone = cancel.clone();
+
     // Start web server in background task
     let web_handle = tokio::spawn(async move {
-        if let Err(e) = start_web_server(config_path, web_port).await {
+        if let Err(e) = start_web_server(config_path, web_port, cancel_clone).await {
             eprintln!("Web server error: {}", e);
         }
     });
@@ -49,7 +54,8 @@ async fn main() {
     // Launch the Dioxus desktop app
     launch_app_with_config(frontend_config);
 
-    // Shutdown web server when desktop closes
+    // Shutdown: cancel executor, then abort web server
+    cancel.cancel();
     web_handle.abort();
 }
 
@@ -57,6 +63,7 @@ async fn main() {
 async fn start_web_server(
     config_path: Option<PathBuf>,
     web_port: u16,
+    cancel: CancellationToken,
 ) -> anyhow::Result<()> {
     use whatson::core::config::AppConfig as CoreConfig;
     use whatson::indexer::database::MediaDatabase;
@@ -98,7 +105,7 @@ async fn start_web_server(
     tokio::spawn(async move {
         let mut executor = ScheduleExecutor::new(executor_state);
         executor.initialize().await;
-        executor.run().await;
+        executor.run(cancel).await;
     });
 
     println!("Starting web server on port {}...", web_port);
