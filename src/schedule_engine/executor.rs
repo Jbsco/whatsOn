@@ -62,10 +62,10 @@ impl ScheduleExecutor {
             let day_start = now.date_naive().and_hms_opt(0, 0, 0).unwrap();
             let start = Utc.from_local_datetime(&day_start).unwrap();
 
-            let blocks = generator.generate_day_schedule(
-                &crate::core::types::ChannelId::new(channel_id),
-                start,
-            )?;
+            let ch_id = crate::core::types::ChannelId::new(channel_id);
+            let tomorrow_start = start + Duration::hours(24);
+            let mut blocks = generator.generate_day_schedule(&ch_id, start)?;
+            blocks.extend(generator.generate_day_schedule(&ch_id, tomorrow_start)?);
 
             info!(
                 "Generated {} schedule blocks for channel '{}' on {}",
