@@ -12,6 +12,8 @@ whatsOn is a TV scheduler application that emulates the classic TV guide channel
 - **Smart Scheduling**: Time-based blocks with intelligent gap filling and commercial insertion
 - **Commercial Management**: Configurable strategies (random, weighted, themed, sequential)
 - **Flexible Configuration**: Any channel type can be used for music, weather, or specialty content via standard templates
+- **Dioxus Frontend**: Single Rust codebase for web (WASM) and desktop (native) — no JavaScript
+- **Smart Streaming**: Automatic codec detection — transmux for compatible media, transcode only when needed
 - **Cross-Platform**: Built with Rust (tested on Linux; cross-platform in-progress)
 - **Modern Architecture**: Async runtime, type-safe domain models, SQLite persistence
 
@@ -25,8 +27,12 @@ whatsOn is a TV scheduler application that emulates the classic TV guide channel
    # Ubuntu/Debian
    sudo apt-get install ffmpeg libsqlite3-dev
 
-   # Windows
-   # Download from https://ffmpeg.org/download.html
+   # Arch/Manjaro
+   sudo pacman -S ffmpeg
+
+   # Also needed for WASM build:
+   rustup target add wasm32-unknown-unknown
+   cargo install dioxus-cli
    ```
 
 2. **Build the project**:
@@ -34,65 +40,64 @@ whatsOn is a TV scheduler application that emulates the classic TV guide channel
    cargo build --release
    ```
 
-3. **Configure channels**:
-   Edit `config/channels.yaml` to define your channels.
-
-4. **Index your media**:
+3. **Build the web frontend** (WASM):
    ```bash
-   ./target/release/whatson --index-only
+   dx build --platform web --bin whatson-web
    ```
+
+4. **Configure channels**:
+   Edit `config/channels.yaml` to define your channels.
 
 5. **Run the scheduler**:
    ```bash
-   ./target/release/whatson
+   ./target/release/whatson --config config/channels.yaml
    ```
+
+6. **Open in browser**: http://localhost:3000
 
 ## Project Status
 
-**Phase 2: Player Backend** — COMPLETE
+**Phase 3: Dioxus Frontend** — COMPLETE
 
-See [ROADMAP.md](ROADMAP.md) for the full development plan.
+See [.agents/ROADMAP.md](.agents/ROADMAP.md) for the full development plan.
 
 ### What's Working
 
 - Schedule executor runs all channels deterministically (config + wall clock = current block)
-- Web media streaming via ffmpeg transmux (MKV/AVI/etc. → fragmented MP4, no re-encoding)
-- WebSocket broadcasts state updates on block transitions
-- Demo mode with SMPTE test cards and live program info
+- Dioxus web app (WASM) with TV guide, channel viewer, and player pages
+- Dioxus desktop app with same component tree
+- Web media streaming via ffmpeg with automatic codec detection:
+  - **Copy mode**: 8-bit H.264 + AAC/MP3/Opus → fast transmux, no re-encoding
+  - **Transcode mode**: 10-bit video → H.264; non-AAC audio → AAC
+- Video error retry with "Please stand by" overlay
 - Per-channel `audio_language` / `subtitle_language` config (native player only for now)
-- Native player backend: `PlayerBackend` trait + MPV IPC (feature-gated, not yet wired to CLI)
+- Native player backend: `PlayerBackend` trait + MPV IPC (feature-gated)
 
-### Up Next (Phase 3)
+### Up Next (Phase 4)
 
-- Dioxus frontend rewrite (web WASM + native desktop from single Rust codebase)
-
-## Demo Mode
-
-Try whatsOn immediately without any media files or configuration:
-
-```bash
-cargo run -- --demo
-```
-
-Then open http://localhost:3000 to see 5 demo channels with SMPTE test cards
-showing live program info. The schedule executor runs all channels deterministically
-— the Channel Guide shows what's playing now across all channels.
+- EPG data import (XMLTV)
+- Dynamic schedule updates (config hot-reload)
+- Frame-accurate stream seeking
 
 ## Web Interface
 
 whatsOn includes a built-in web interface for accessing your TV scheduler from any device on your local network. Perfect for NAS deployments!
 
-### Starting the Web Server
+### Starting the Server
 
 ```bash
-# Start with web server on default port 3000
-./target/release/whatson
+# Start with config file (required)
+./target/release/whatson --config config/channels.yaml
 
 # Start on a custom port
-./target/release/whatson --web-port 3000
+./target/release/whatson --config config/channels.yaml --web-port 8080
+```
 
-# Disable web server
-./target/release/whatson --web-port 0
+### Desktop App
+
+```bash
+# Run the native desktop app (also starts web server in background)
+cargo run --bin whatson-desktop --features desktop --release -- --config config/channels.yaml --web-port 3000
 ```
 
 ### Accessing the Interface
@@ -104,11 +109,10 @@ Once running, open your web browser and navigate to:
 ### Web Interface Features
 
 - **TV Guide** (`/guide`): Full-viewport grid-style TV guide with proportional schedule blocks, PIP preview, timeline scale toggle (T key: 4h/8h/24h)
-- **Channel Viewer** (`/channel/<id>`): Watch individual channels with video streaming (or test card in demo mode)
+- **Channel Viewer** (`/channel/<id>`): Watch individual channels with video streaming
 - **Player** (`/player`): Full-screen player with channel selection and controls
-- **Configuration** (`/config`): Web-based configuration management
 - **Real-time Updates**: WebSocket with channel subscriptions and exponential backoff reconnect
-- **Media Streaming**: `GET /api/stream/:channel_id` — ffmpeg transmux to fragmented MP4 with live offset seeking
+- **Media Streaming**: `GET /api/stream/:channel_id` — ffmpeg transmux/transcode to fragmented MP4 with live offset seeking
 
 ### NAS Deployment
 
@@ -124,7 +128,7 @@ After=network.target
 Type=simple
 User=media
 WorkingDirectory=/opt/whatson
-ExecStart=/opt/whatson/whatson --web-port 3000
+ExecStart=/opt/whatson/whatson --config /opt/whatson/config/channels.yaml --web-port 3000
 Restart=always
 
 [Install]
@@ -198,19 +202,6 @@ channels:
           sunday: ["perfect-blue", "memories"]
 ```
 
-### OVA Collection
-Marathon of OVA series:
-```yaml
-  - id: "ova-marathon"
-    name: "OVA Collection"
-    template:
-      marathon:
-        block_duration: "45m"
-    media_sources:
-      - path: "/media/anime/ovas"
-        recursive: true
-```
-
 ### British Comedy
 Serialized channel with British comedy series:
 ```yaml
@@ -229,56 +220,7 @@ Serialized channel with British comedy series:
           sunday: ["monty-python", "the-young-ones"]
 ```
 
-### Music Channel (Animal Crossing Style)
-Scheduled music that updates every 30 minutes, with static visuals:
-```yaml
-  - id: "ac-music"
-    name: "AC Music Radio"
-    template:
-      serialized:
-        block_duration: "30m"
-        schedule:
-          monday:
-            - "06:00-gc-1h-loop"
-            - "07:00-gc-1h-loop"
-            - "08:00-ww-1h-loop"
-            # ... continues through the day
-          tuesday:
-            - "06:00-cf-1h-loop"
-            - "07:00-cf-1h-loop"
-            # ... continues
-    media_sources:
-      - path: "/media/music/animal-crossing"
-        patterns: ["*.mp3", "*.flac", "*.ogg"]
-    # Visual accompaniment could be:
-    # - Static image (clock, weather, villagers)
-    # - Video file (gameplay loop, weather channel style)
-    # - Generated visualizer
-```
-
-### Weather Channel (with VCR Classique)
-Looping weather clips with background music:
-```yaml
-  - id: "weather-vibes"
-    name: "Weather Channel"
-    template:
-      marathon:
-        block_duration: "15m"
-    media_sources:
-      - path: "/media/weather-clips"
-        patterns: ["*.mp4", "*.mkv"]
-    commercials:
-      strategy: "sequential"
-      pools:
-        - path: "/media/music/vcr-classique"
-          # Background music plays during weather clips
-          # Could also be: smooth-jazz, lofi, ambient, vaporwave
-    timing:
-      strictness: "relaxed"
-      allow_clip: true
-```
-
-### Mystery Cult Classics
+### Cult Cinema
 ```yaml
   - id: "cult-movies"
     name: "Cult Cinema"
@@ -345,17 +287,18 @@ This project uses a modular architecture:
 - **Core Domain**: Type-safe models for channels, media, and scheduling
 - **Indexer**: Media scanning and metadata extraction via FFmpeg
 - **Schedule Engine**: Time-based schedule generation and gap resolution
-- **Web Interface**: Axum-based server with HTML/CSS/JS frontend
-- **Shared State**: Broadcast-based state coordination for all interfaces
 - **Schedule Executor**: Deterministic background task tracking current block per channel
+- **Web Server**: Axum-based API + WASM static file serving
+- **Streaming**: ffmpeg transmux/transcode with automatic codec detection
+- **Shared State**: Broadcast-based state coordination for all interfaces
+- **Dioxus Frontend**: Web (WASM) + native desktop from single Rust codebase
 - **Native Player**: MPV backend via JSON IPC (feature-gated)
-- **Dioxus Frontend** (Phase 3): Web (WASM) + native desktop from single Rust codebase
 
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for details.
+See [.agents/ARCHITECTURE.md](.agents/ARCHITECTURE.md) for details.
 
 ## Development
 
-**Current Phase**: Phase 3 — Dioxus Frontend Rewrite (Phase 2 complete)
+**Current Phase**: Phase 4 — Extended Features (Phase 3 complete)
 
 ### Project Structure
 
@@ -370,23 +313,29 @@ whatsOn/
 │   │   ├── player.rs         # Playback state management
 │   │   └── resolver.rs       # Gap resolution
 │   ├── web/
-│   │   ├── mod.rs            # Router and server setup
+│   │   ├── mod.rs            # Router + WASM dist serving
 │   │   ├── api.rs            # REST API endpoints
-│   │   ├── handlers.rs       # Page handlers (Askama)
-│   │   ├── streaming.rs      # HTTP media streaming
+│   │   ├── handlers.rs       # Fallback HTML handler
+│   │   ├── streaming.rs      # ffmpeg transmux/transcode
 │   │   └── websocket.rs      # WebSocket with broadcast
+│   ├── frontend/
+│   │   ├── mod.rs            # Routes, App component
+│   │   ├── api.rs            # REST API client (reqwest)
+│   │   ├── platform.rs       # Cross-platform utilities
+│   │   ├── styles.rs         # CSS embedding
+│   │   └── components/       # Dioxus UI components
 │   ├── player/               # Native player (feature-gated)
 │   │   ├── backend.rs        # PlayerBackend trait
 │   │   └── mpv.rs            # MPV IPC implementation
+│   ├── bin/
+│   │   ├── web.rs            # WASM entry point
+│   │   └── desktop.rs        # Desktop entry point
 │   ├── shared_state.rs       # Shared state with broadcast
-│   ├── demo.rs               # Demo mode with mock data
 │   ├── utils/                # Utilities
 │   ├── lib.rs                # Library root
-│   └── main.rs               # CLI entry point
-├── templates/                # Askama HTML templates
-├── static/
-│   ├── css/style.css         # Dark TV theme, test card styles
-│   └── js/                   # JS modules (guide, channel, main)
+│   └── main.rs               # Server CLI entry point
+├── assets/css/dioxus.css     # Frontend styles
+├── Dioxus.toml               # dx CLI config
 ├── config/                   # Configuration files
 ├── docs/                     # Documentation
 ├── .agents/                  # Development planning docs
@@ -396,26 +345,35 @@ whatsOn/
 ### Running Tests
 
 ```bash
-cargo test                                    # 39 tests
+cargo test                                    # 36 tests
 cargo clippy --tests                          # Zero warnings enforced
 cargo build --features native-player          # Build with MPV support
 cargo clippy --tests --features native-player # Verify feature-gated code
 ```
 
+### Building the Web App
+
+```bash
+# Build WASM frontend (required for web interface)
+dx build --platform web --bin whatson-web
+
+# WASM dist output at: target/dx/whatson-web/debug/web/public/
+```
+
 ### Development Mode
 
 ```bash
-# Run in demo mode (no config or media needed)
-cargo run -- --demo
+# Run with config file
+cargo run -- --config config/channels.yaml
 
 # Run with debug logging
-cargo run -- --log-level debug
+cargo run -- --config config/channels.yaml --log-level debug
+
+# Run desktop app
+cargo run --bin whatson-desktop --features desktop -- --config config/channels.yaml --web-port 3000
 
 # Index media only
-cargo run -- --index-only
-
-# Show schedule for channel
-cargo run -- --show-schedule anime-classics
+cargo run -- --config config/channels.yaml --index-only
 ```
 
 ## License
@@ -431,6 +389,7 @@ The new version features:
 - YAML configuration
 - Async runtime
 - Type-safe domain models
+- Dioxus web + desktop frontend
 
 ## Media Organization Tips
 
@@ -449,23 +408,13 @@ Organize your media like this for best results:
 │   └── ovas/
 ├── movies/
 │   ├── cult/
-│   ├── goncharov-1973/
 │   └── classics/
 ├── tv/
-│   ├── british/
-│   │   ├── it-crowd/
-│   │   └── mighty-boosh/
-│   └── american/
-├── music/
-│   ├── animal-crossing/
-│   ├── vcr-classique/
-│   └── smooth-jazz/
+│   └── british/
+│       ├── it-crowd/
+│       └── mighty-boosh/
 ├── commercials/
 │   ├── vintage/
-│   ├── anime-80s/
-│   └── horror-host/
+│   └── anime-80s/
 └── weather-clips/
-    ├── daytime/
-    ├── nighttime/
-    └── severe/
 ```

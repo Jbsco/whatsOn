@@ -184,7 +184,7 @@ pub async fn stream_channel(
 
     let mut args: Vec<&str> = vec![
         "-nostdin",
-        "-loglevel", "warning",
+        "-loglevel", "error",    // suppress warnings (subtitle probe, fragment estimates)
         "-ss", &offset_str,
         "-i", file_str.as_ref(),
         "-map", "0:v:0",
@@ -233,6 +233,7 @@ pub async fn stream_channel(
         .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?;
 
     // Log ffmpeg stderr in background for diagnostics
+    // "Broken pipe" is expected when the client disconnects (channel switch, page nav)
     if let Some(stderr) = child.stderr.take() {
         let ch_id = channel_id.clone();
         tokio::spawn(async move {
@@ -240,7 +241,13 @@ pub async fn stream_channel(
             let mut buf = String::new();
             let mut reader = tokio::io::BufReader::new(stderr);
             if reader.read_to_string(&mut buf).await.is_ok() && !buf.is_empty() {
-                warn!("ffmpeg stderr [{}]: {}", ch_id, buf.trim());
+                let trimmed = buf.trim();
+                // Broken pipe is normal when the client disconnects mid-stream
+                if trimmed.contains("Broken pipe") && !trimmed.contains("Error opening") {
+                    tracing::debug!("ffmpeg pipe closed [{}] (client disconnected)", ch_id);
+                } else {
+                    warn!("ffmpeg stderr [{}]: {}", ch_id, trimmed);
+                }
             }
         });
     }
