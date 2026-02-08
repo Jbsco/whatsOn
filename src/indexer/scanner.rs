@@ -17,9 +17,19 @@ pub struct DiscoveredFile {
 pub struct MediaScanner;
 
 impl MediaScanner {
-    /// Scan a media source and return all matching files
+    /// Scan a media source and return all matching files.
+    /// If the source path is a file (not a directory), return it directly.
     pub fn scan_source(source: &MediaSource) -> crate::Result<Vec<DiscoveredFile>> {
         let mut files = Vec::new();
+
+        // Support individual file paths in addition to directories
+        if source.path.is_file() {
+            files.push(DiscoveredFile {
+                path: source.path.clone(),
+                relative_to: source.path.parent().unwrap_or(&source.path).to_path_buf(),
+            });
+            return Ok(files);
+        }
 
         if source.recursive {
             // Recursive scan using walkdir
