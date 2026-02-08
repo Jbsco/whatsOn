@@ -116,16 +116,16 @@ pub async fn stream_channel(
     );
 
     // Spawn ffmpeg: transmux to fragmented MP4 from the current offset
-    // -ss before -i: fast input seeking (starts on nearest keyframe, so
-    //   A/V are in sync from the first frame). Subsecond precision helps
-    //   ffmpeg pick the closest keyframe. Accuracy is limited to keyframe
-    //   intervals (~2-10s depending on source encoding). Frame-accurate
-    //   seeking would require re-encoding the initial GOP (future work).
+    // -ss before -i: fast input seeking (keyframe-accurate, subsecond precision)
     // -c copy: no re-encoding (source is h264+aac, browser-native)
-    // -map: select only first video + audio (skip subtitles that break MP4)
+    // -map: first video + first audio (skip subtitles that break MP4)
     // -avoid_negative_ts make_zero: normalize timestamps after seek
     // -movflags: fragmented MP4 for streaming (no moov atom at end)
-    // -f mp4 pipe:1: output to stdout
+    //
+    // Note: audio_language and subtitle_language config fields are used by
+    // the native player backend (MPV). Web streaming always uses the first
+    // audio track. Language-based track selection in ffmpeg requires ffprobe
+    // integration to resolve track indices reliably (future work).
     let offset_str = format!("{:.3}", offset);
     let file_str = file_path.to_string_lossy();
     let mut child = Command::new("ffmpeg")

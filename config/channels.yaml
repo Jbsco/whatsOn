@@ -1,10 +1,18 @@
 # Example whatsOn configuration
 # Copy this file to config/channels.yaml and customize for your setup
+#
+# Audio/subtitle track selection (optional, per-channel):
+#   audio_language: "jpn"      # ISO 639-2/3 language code for preferred audio track
+#   subtitle_language: "eng"   # ISO 639-2/3 language code for subtitle track
+#   Default: first audio track, no subtitles.
+#   Gracefully ignored if the media lacks the specified track.
 
 channels:
   # Classic 80s Anime - Serialized channel
   - id: "80s-anime"
     name: "Classic Anime Hour"
+    audio_language: "jpn"
+    subtitle_language: "eng"
     template:
       serialized:
         block_duration: "30m"
@@ -40,6 +48,8 @@ channels:
   # 90s Anime Block
   - id: "90s-anime"
     name: "90s Anime Block"
+    audio_language: "jpn"
+    subtitle_language: "eng"
     template:
       serialized:
         block_duration: "30m"
@@ -66,6 +76,8 @@ channels:
   # OVA Collection - Marathon mode
   - id: "ova-marathon"
     name: "OVA Collection"
+    audio_language: "jpn"
+    subtitle_language: "eng"
     template:
       marathon:
         block_duration: "45m"

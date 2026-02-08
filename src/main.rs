@@ -175,6 +175,8 @@ async fn create_default_config(path: &PathBuf) -> anyhow::Result<()> {
         media_sources: vec![],
         commercial_config: CommercialConfig::default(),
         timing: TimingConfig::default(),
+        audio_language: None,
+        subtitle_language: None,
     };
 
     let config = ConfigBuilder::new().add_channel(default_channel).build();

@@ -75,6 +75,8 @@ fn create_80s_anime_channel() -> Channel {
             ..Default::default()
         },
         timing: TimingConfig::default(),
+        audio_language: None,
+        subtitle_language: None,
     }
 }
 
@@ -124,6 +126,8 @@ fn create_90s_anime_channel() -> Channel {
         media_sources: vec![MediaSource::new(PathBuf::from("/demo/anime/90s"))],
         commercial_config: CommercialConfig::default(),
         timing: TimingConfig::default(),
+        audio_language: None,
+        subtitle_language: None,
     }
 }
 
@@ -170,6 +174,8 @@ fn create_british_comedy_channel() -> Channel {
         media_sources: vec![MediaSource::new(PathBuf::from("/demo/tv/british"))],
         commercial_config: CommercialConfig::default(),
         timing: TimingConfig::default(),
+        audio_language: None,
+        subtitle_language: None,
     }
 }
 
@@ -194,6 +200,8 @@ fn create_weather_channel() -> Channel {
             ..Default::default()
         },
         timing: TimingConfig::default(),
+        audio_language: None,
+        subtitle_language: None,
     }
 }
 
@@ -209,6 +217,8 @@ fn create_movie_channel() -> Channel {
         media_sources: vec![MediaSource::new(PathBuf::from("/demo/movies/cult"))],
         commercial_config: CommercialConfig::default(),
         timing: TimingConfig::default(),
+        audio_language: None,
+        subtitle_language: None,
     }
 }
 
