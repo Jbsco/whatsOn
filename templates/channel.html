@@ -43,15 +43,15 @@
                     </div>
                 </div>
                 {% else %}
-                <video id="channel-player" controls autoplay>
-                    <source src="/api/stream/{{ channel_id }}" type="video/mp4">
-                    Your browser does not support the video tag.
-                </video>
-                {% endif %}
-                <div class="now-playing" id="now-playing">
-                    <span class="label">Now Playing:</span>
-                    <span class="title" id="current-title">Loading...</span>
+                <video id="channel-player" controls></video>
+                <div class="tune-in-overlay" id="tune-in-overlay">
+                    <button class="tune-in-btn" id="tune-in-btn">Tune In</button>
                 </div>
+                {% endif %}
+            </div>
+            <div class="now-playing-bar" id="now-playing">
+                <span class="label">Now Playing:</span>
+                <span class="title" id="current-title">Loading...</span>
             </div>
         </div>
 

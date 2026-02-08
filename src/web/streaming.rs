@@ -1,16 +1,24 @@
 /*******************************************************************************
- *  Streaming - HTTP media streaming with range request support
+ *  Streaming - HTTP media streaming via ffmpeg transmux
+ *
+ *  Transmuxes any container (MKV, AVI, etc.) to fragmented MP4 on the fly
+ *  using `ffmpeg -c copy`. No re-encoding — just repackages the container
+ *  into a format browsers play natively. Seeks to the executor's current
+ *  offset via `-ss` so clients receive the live position immediately.
  ******************************************************************************/
 
 use axum::{
     body::Body,
     extract::{Path, State},
-    http::{header, HeaderMap, StatusCode},
+    http::{header, StatusCode},
     response::Response,
 };
+use chrono::Utc;
 use std::path::Path as FilePath;
-use tokio::io::{AsyncReadExt, AsyncSeekExt};
+use std::process::Stdio;
+use tokio::process::Command;
 use tokio_util::io::ReaderStream;
+use tracing::{info, warn};
 
 use crate::web::AppState;
 
@@ -55,11 +63,14 @@ pub fn parse_range(range_header: &str, file_size: u64) -> Option<(u64, u64)> {
     Some((start, end))
 }
 
-/// Stream media file for a channel
+/// Stream media file for a channel via ffmpeg transmux.
+///
+/// Spawns ffmpeg to remux the source file into fragmented MP4, seeking to the
+/// current playback offset. The browser receives a standard MP4 stream that
+/// plays natively without codec issues.
 pub async fn stream_channel(
     State(state): State<AppState>,
     Path(channel_id): Path<String>,
-    headers: HeaderMap,
 ) -> Result<Response, StatusCode> {
     // Demo mode has no real files to stream
     if state.is_demo {
@@ -75,58 +86,83 @@ pub async fn stream_channel(
     let block = playback.current_block.ok_or(StatusCode::NOT_FOUND)?;
     let file_path = &block.primary_media.path;
 
-    // Open file and get metadata
-    let file = tokio::fs::File::open(file_path)
-        .await
-        .map_err(|_| StatusCode::NOT_FOUND)?;
-
-    let metadata = file
-        .metadata()
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-
-    let file_size = metadata.len();
-    let content_type = mime_from_path(file_path);
-
-    // Check for Range header
-    if let Some(range_value) = headers.get(header::RANGE) {
-        let range_str = range_value.to_str().map_err(|_| StatusCode::BAD_REQUEST)?;
-
-        if let Some((start, end)) = parse_range(range_str, file_size) {
-            let content_length = end - start + 1;
-
-            // Seek to start position
-            let mut file = file;
-            file.seek(std::io::SeekFrom::Start(start))
-                .await
-                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-
-            let stream = ReaderStream::new(file.take(content_length));
-
-            return Ok(Response::builder()
-                .status(StatusCode::PARTIAL_CONTENT)
-                .header(header::CONTENT_TYPE, content_type)
-                .header(header::CONTENT_LENGTH, content_length)
-                .header(header::ACCEPT_RANGES, "bytes")
-                .header(
-                    header::CONTENT_RANGE,
-                    format!("bytes {}-{}/{}", start, end, file_size),
-                )
-                .body(Body::from_stream(stream))
-                .unwrap());
-        } else {
-            return Err(StatusCode::RANGE_NOT_SATISFIABLE);
-        }
+    // Verify file exists
+    if !file_path.exists() {
+        return Err(StatusCode::NOT_FOUND);
     }
 
-    // No Range header — serve full file
-    let stream = ReaderStream::new(file);
+    // Calculate offset into the current block, clamped to media duration
+    let now = Utc::now();
+    let block_offset = now
+        .signed_duration_since(block.start_time)
+        .num_seconds()
+        .max(0);
+    let media_duration = block.primary_media.duration.num_seconds();
+    let offset_secs = if media_duration > 0 {
+        block_offset.min(media_duration.saturating_sub(1))
+    } else {
+        block_offset
+    };
+
+    info!(
+        "Streaming '{}' for channel '{}': block_offset={}s, media_duration={}s, seek={}s",
+        block.primary_media.display_name(),
+        channel_id,
+        block_offset,
+        media_duration,
+        offset_secs
+    );
+
+    // Spawn ffmpeg: transmux to fragmented MP4 from the current offset
+    // -ss before -i: fast input seeking (keyframe-accurate)
+    // -c copy: no re-encoding (source is h264+aac, browser-native)
+    // -map: select only first video + audio (skip subtitles that break MP4)
+    // -avoid_negative_ts make_zero: normalize timestamps after seek
+    // -movflags: fragmented MP4 for streaming (no moov atom at end)
+    // -f mp4 pipe:1: output to stdout
+    let offset_str = offset_secs.to_string();
+    let file_str = file_path.to_string_lossy();
+    let mut child = Command::new("ffmpeg")
+        .args([
+            "-nostdin",
+            "-loglevel",
+            "warning",
+            "-ss",
+            &offset_str,
+            "-i",
+            file_str.as_ref(),
+            "-map",
+            "0:v:0",
+            "-map",
+            "0:a:0",
+            "-c",
+            "copy",
+            "-avoid_negative_ts",
+            "make_zero",
+            "-movflags",
+            "frag_keyframe+empty_moov+default_base_moof",
+            "-f",
+            "mp4",
+            "pipe:1",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| {
+            warn!("Failed to spawn ffmpeg: {}", e);
+            StatusCode::INTERNAL_SERVER_ERROR
+        })?;
+
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    let stream = ReaderStream::new(stdout);
 
     Ok(Response::builder()
         .status(StatusCode::OK)
-        .header(header::CONTENT_TYPE, content_type)
-        .header(header::CONTENT_LENGTH, file_size)
-        .header(header::ACCEPT_RANGES, "bytes")
+        .header(header::CONTENT_TYPE, "video/mp4")
         .body(Body::from_stream(stream))
         .unwrap())
 }

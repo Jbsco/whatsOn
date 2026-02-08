@@ -51,6 +51,7 @@ pub struct CurrentMediaResponse {
     pub channel_id: String,
     pub current_time: String,
     pub media: Option<MediaApiInfo>,
+    pub offset_seconds: Option<i64>,
 }
 
 #[derive(Serialize)]
@@ -130,23 +131,36 @@ pub async fn get_current_media(
         .ok_or("Channel not found")?;
 
     // Query live playback state from the executor
-    let media = state
-        .get_playback_state(&channel_id)
-        .await
-        .and_then(|ps| {
-            ps.current_block.map(|block| MediaApiInfo {
-                id: block.primary_media.id.0.clone(),
-                title: block.primary_media.display_name(),
-                path: block.primary_media.path.to_string_lossy().to_string(),
-                duration: block.primary_media.duration.num_seconds(),
-                media_type: format!("{:?}", block.primary_media.media_type),
-            })
-        });
+    let now = Utc::now();
+    let playback = state.get_playback_state(&channel_id).await;
+
+    let (media, offset_seconds) = match playback {
+        Some(ps) => match ps.current_block {
+            Some(block) => {
+                let offset = now
+                    .signed_duration_since(block.start_time)
+                    .num_seconds();
+                (
+                    Some(MediaApiInfo {
+                        id: block.primary_media.id.0.clone(),
+                        title: block.primary_media.display_name(),
+                        path: block.primary_media.path.to_string_lossy().to_string(),
+                        duration: block.primary_media.duration.num_seconds(),
+                        media_type: format!("{:?}", block.primary_media.media_type),
+                    }),
+                    Some(offset),
+                )
+            }
+            None => (None, None),
+        },
+        None => (None, None),
+    };
 
     Ok(Json(CurrentMediaResponse {
         channel_id,
-        current_time: Utc::now().to_rfc3339(),
+        current_time: now.to_rfc3339(),
         media,
+        offset_seconds,
     }))
 }
 

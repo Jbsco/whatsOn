@@ -70,6 +70,54 @@ function formatTime(date) {
     return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 }
 
+// Start video playback — called from tune-in click (user interaction context)
+function startPlayback(video, channelId) {
+    video.src = `/api/stream/${channelId}`;
+    video.play();
+
+    // When the stream ends (episode finishes), reload to pick up next block
+    video.addEventListener('ended', () => {
+        setTimeout(() => { video.src = `/api/stream/${channelId}`; }, 2000);
+    });
+
+    // On error (stream died), try reloading
+    let retryCount = 0;
+    video.addEventListener('error', () => {
+        retryCount++;
+        if (retryCount > 5) return;
+        setTimeout(() => { video.src = `/api/stream/${channelId}`; }, 3000);
+    });
+}
+
+// Set up video player with tune-in overlay
+async function initVideoPlayer(channelId) {
+    const video = document.getElementById('channel-player');
+    const overlay = document.getElementById('tune-in-overlay');
+    const btn = document.getElementById('tune-in-btn');
+    if (!video) return;
+
+    // Fetch current program title
+    try {
+        const response = await fetch(`/api/channels/${channelId}/current`);
+        const data = await response.json();
+
+        if (data.media) {
+            const titleEl = document.getElementById('current-title');
+            if (titleEl) titleEl.textContent = data.media.title;
+        }
+    } catch (error) {
+        console.error('Failed to fetch current media:', error);
+    }
+
+    // Tune-in click starts playback with full audio (user interaction grants permission)
+    if (btn) {
+        btn.addEventListener('click', () => {
+            if (overlay) overlay.style.display = 'none';
+            startPlayback(video, channelId);
+        });
+    }
+}
+
 // Load channel info and subscribe to updates
 document.addEventListener('DOMContentLoaded', () => {
     const channelId = window.location.pathname.split('/').pop();
@@ -83,10 +131,13 @@ document.addEventListener('DOMContentLoaded', () => {
             }
         }, 500);
 
-        // In demo mode, update test card with current program info
         if (typeof IS_DEMO !== 'undefined' && IS_DEMO) {
+            // Demo mode: show test card with current program info
             updateTestCard(channelId);
             setInterval(() => updateTestCard(channelId), 15000);
+        } else {
+            // Live mode: set up video player with offset seek
+            initVideoPlayer(channelId);
         }
     }
 });

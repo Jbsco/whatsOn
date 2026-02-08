@@ -65,6 +65,21 @@ function updateChannelInfo(data) {
     if (titleEl && data.media_title) {
         titleEl.textContent = data.media_title;
     }
+
+    // Block transition — reload video source for the new media
+    if (data.position === 0 && data.channel_id) {
+        // Channel page video
+        const channelPlayer = document.getElementById('channel-player');
+        if (channelPlayer) {
+            channelPlayer.src = '/api/stream/' + data.channel_id;
+        }
+
+        // Guide PIP video
+        const pipVideo = document.getElementById('pip-video');
+        if (pipVideo && pipVideo.style.display !== 'none' && pipVideo.src) {
+            pipVideo.src = '/api/stream/' + data.channel_id;
+        }
+    }
 }
 
 function updateSchedule(data) {

@@ -80,7 +80,7 @@ main.guide {
     width: 100vw;
     height: calc(100vh - 41px); /* subtract header */
     display: grid;
-    grid-template-rows: auto 1fr;
+    grid-template-rows: 60fr 40fr;
     overflow: hidden;
 }
 
@@ -98,11 +98,11 @@ footer {
 
 .guide-upper {
     display: grid;
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: 70fr 30fr;
     gap: 0;
-    height: 28vh;
-    min-height: 180px;
     border-bottom: 1px solid var(--border);
+    overflow: hidden;
+    min-height: 0;
 }
 
 .pip-frame {
@@ -111,6 +111,7 @@ footer {
     flex-direction: column;
     border-right: 1px solid var(--border);
     overflow: hidden;
+    min-height: 0;
 }
 
 .pip-header {
@@ -139,12 +140,12 @@ footer {
     flex: 1;
     position: relative;
     background-color: #000;
-    display: flex;
-    align-items: center;
-    justify-content: center;
+    min-height: 0;
 }
 
 .pip-video-container video {
+    position: absolute;
+    inset: 0;
     width: 100%;
     height: 100%;
     object-fit: contain;
@@ -375,7 +376,7 @@ footer {
 .guide-row {
     display: flex;
     border-bottom: 1px solid var(--border);
-    min-height: 48px;
+    min-height: 96px;
 }
 
 .guide-row:last-child {
@@ -648,6 +649,8 @@ footer {
     width: 100%;
     height: auto;
     display: block;
+    object-fit: contain;
+    background-color: #000;
 }
 
 .player-controls {
@@ -729,35 +732,67 @@ footer {
 
 .video-wrapper {
     position: relative;
-    background-color: var(--bg-card);
-    border-radius: 8px;
+    background-color: #000;
+    border-radius: 8px 8px 0 0;
     overflow: hidden;
     border: 1px solid var(--border);
+    border-bottom: none;
 }
 
 .video-wrapper video {
     width: 100%;
     height: auto;
+    max-height: 70vh;
     display: block;
+    object-fit: contain;
+    background-color: #000;
 }
 
-.now-playing {
+.tune-in-overlay {
     position: absolute;
-    bottom: 0;
-    left: 0;
-    right: 0;
-    background: linear-gradient(transparent, rgba(0,0,0,0.9));
-    padding: 2rem 1rem 1rem;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background-color: rgba(0, 0, 0, 0.7);
+    z-index: 5;
+    cursor: pointer;
 }
 
-.now-playing .label {
-    display: block;
-    margin-bottom: 0.25rem;
-    font-size: 0.85rem;
-}
-
-.now-playing .title {
+.tune-in-btn {
+    padding: 1rem 2.5rem;
     font-size: 1.25rem;
+    font-weight: bold;
+    color: #fff;
+    background-color: var(--accent);
+    border: none;
+    border-radius: 8px;
+    cursor: pointer;
+    transition: background-color 0.2s, transform 0.1s;
+}
+
+.tune-in-btn:hover {
+    background-color: #d63a54;
+    transform: scale(1.05);
+}
+
+.now-playing-bar {
+    background-color: var(--bg-card);
+    padding: 0.5rem 1rem;
+    border: 1px solid var(--border);
+    border-radius: 0 0 8px 8px;
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+}
+
+.now-playing-bar .label {
+    font-size: 0.85rem;
+    color: var(--text-secondary);
+}
+
+.now-playing-bar .title {
+    font-size: 1rem;
     font-weight: bold;
 }
 

@@ -288,9 +288,40 @@ function selectChannel(channelId, channelName) {
         subscribeToChannel(channelId);
     }
 
-    // In demo mode, show PIP test card
+    // Show PIP preview
     if (typeof IS_DEMO !== 'undefined' && IS_DEMO) {
         showPipTestCard(channelId, channelName);
+    } else {
+        showPipVideo(channelId);
+    }
+}
+
+// ── PIP Video (Live Mode) ───────────────────────────────────
+
+async function showPipVideo(channelId) {
+    const video = document.getElementById('pip-video');
+    const placeholder = document.getElementById('pip-placeholder');
+    if (!video) return;
+
+    // Hide placeholder, show video
+    if (placeholder) placeholder.style.display = 'none';
+    video.style.display = '';
+
+    // Set source and play (muted PIP preview)
+    video.src = `/api/stream/${channelId}`;
+    video.play();
+
+    // Fetch current show info
+    try {
+        const response = await fetch(`/api/channels/${channelId}/current`);
+        const data = await response.json();
+
+        const showEl = document.getElementById('current-show-name');
+        if (showEl && data.media) {
+            showEl.textContent = data.media.title;
+        }
+    } catch (error) {
+        console.error('Failed to load PIP info:', error);
     }
 }
 

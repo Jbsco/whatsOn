@@ -26,7 +26,7 @@ impl MediaDatabase {
         }
 
         let path_str = path_ref.to_string_lossy();
-        let connection_string = format!("sqlite:{}", path_str);
+        let connection_string = format!("sqlite:{}?mode=rwc", path_str);
 
         let pool = SqlitePoolOptions::new()
             .max_connections(5)
