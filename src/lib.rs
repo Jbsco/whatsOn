@@ -5,6 +5,7 @@
 
 pub mod core;
 pub mod demo;
+pub mod frontend;
 pub mod indexer;
 #[cfg(feature = "native-player")]
 pub mod player;

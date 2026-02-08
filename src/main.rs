@@ -125,6 +125,7 @@ async fn main() -> anyhow::Result<()> {
     // Start web server if enabled
     let web_handle = if cli.web_port != 0 {
         info!("Starting web server on port {}...", cli.web_port);
+        info!("Web interface: http://localhost:{}", cli.web_port);
         Some(whatson::web::spawn_server(state.clone(), cli.web_port).await?)
     } else {
         info!("Web server disabled.");
