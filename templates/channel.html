@@ -16,26 +16,45 @@
             <a href="/config">Config</a>
         </nav>
     </header>
-    
+
     <main class="channel">
         <div class="channel-header">
             <h2>{{ channel_name }}</h2>
             <span class="channel-id">{{ channel_id }}</span>
         </div>
-        
+
         <div class="player-container">
             <div class="video-wrapper">
+                {% if is_demo %}
+                <div class="test-card" id="test-card">
+                    <div class="test-card-bars">
+                        <div class="bar bar-white"></div>
+                        <div class="bar bar-yellow"></div>
+                        <div class="bar bar-cyan"></div>
+                        <div class="bar bar-green"></div>
+                        <div class="bar bar-magenta"></div>
+                        <div class="bar bar-red"></div>
+                        <div class="bar bar-blue"></div>
+                    </div>
+                    <div class="test-card-overlay">
+                        <div class="test-card-channel">{{ channel_name }}</div>
+                        <div class="test-card-program" id="test-card-program">Loading...</div>
+                        <div class="test-card-time" id="test-card-time"></div>
+                    </div>
+                </div>
+                {% else %}
                 <video id="channel-player" controls autoplay>
                     <source src="/api/stream/{{ channel_id }}" type="video/mp4">
                     Your browser does not support the video tag.
                 </video>
+                {% endif %}
                 <div class="now-playing" id="now-playing">
                     <span class="label">Now Playing:</span>
                     <span class="title" id="current-title">Loading...</span>
                 </div>
             </div>
         </div>
-        
+
         <div class="channel-schedule">
             <h3>Up Next</h3>
             <div class="schedule-list" id="schedule-list">
@@ -43,11 +62,13 @@
             </div>
         </div>
     </main>
-    
+
     <footer>
         <p>whatsOn v2.0 - TV Scheduler</p>
     </footer>
-    
+
+    <script>var IS_DEMO = {{ is_demo }};</script>
+    <script src="/static/js/main.js"></script>
     <script src="/static/js/channel.js"></script>
 </body>
 </html>

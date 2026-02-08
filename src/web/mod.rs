@@ -4,6 +4,7 @@
 
 pub mod api;
 pub mod handlers;
+pub mod streaming;
 pub mod websocket;
 
 use axum::{
@@ -14,17 +15,13 @@ use std::net::SocketAddr;
 use tower_http::{cors::CorsLayer, services::ServeDir, trace::TraceLayer};
 use tracing::info;
 
-use crate::core::config::AppConfig;
-use crate::indexer::database::MediaDatabase;
 use crate::shared_state::SharedAppState;
 
 /// Re-export shared state as AppState for web module
 pub type AppState = SharedAppState;
 
 /// Start the web server
-pub async fn start_server(config: AppConfig, db: MediaDatabase, port: u16) -> crate::Result<()> {
-    let state = AppState::new(config, db);
-
+pub async fn start_server(state: AppState, port: u16) -> crate::Result<()> {
     let app = create_router(state);
 
     let addr = SocketAddr::from(([0, 0, 0, 0], port));
@@ -54,6 +51,7 @@ fn create_router(state: AppState) -> Router {
             get(api::get_current_media),
         )
         .route("/api/media/:media_id", get(api::get_media_info))
+        .route("/api/stream/:channel_id", get(streaming::stream_channel))
         // WebSocket for real-time updates
         .route("/ws", get(websocket::ws_handler))
         // Static files
@@ -66,12 +64,11 @@ fn create_router(state: AppState) -> Router {
 
 /// Start web server in background task
 pub async fn spawn_server(
-    config: AppConfig,
-    db: MediaDatabase,
+    state: AppState,
     port: u16,
 ) -> crate::Result<tokio::task::JoinHandle<()>> {
     let handle = tokio::spawn(async move {
-        if let Err(e) = start_server(config, db, port).await {
+        if let Err(e) = start_server(state, port).await {
             tracing::error!("Web server error: {}", e);
         }
     });

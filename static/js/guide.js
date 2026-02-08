@@ -282,6 +282,51 @@ function selectChannel(channelId, channelName) {
     document.querySelectorAll('.guide-row').forEach(row => {
         row.style.outline = row.dataset.channel === channelId ? '1px solid var(--accent)' : '';
     });
+
+    // Subscribe to this channel's WebSocket updates
+    if (typeof subscribeToChannel === 'function') {
+        subscribeToChannel(channelId);
+    }
+
+    // In demo mode, show PIP test card
+    if (typeof IS_DEMO !== 'undefined' && IS_DEMO) {
+        showPipTestCard(channelId, channelName);
+    }
+}
+
+// ── PIP Test Card (Demo Mode) ───────────────────────────────
+
+async function showPipTestCard(channelId, channelName) {
+    const testCard = document.getElementById('pip-test-card');
+    const placeholder = document.getElementById('pip-placeholder');
+    if (!testCard) return;
+
+    // Show test card, hide placeholder
+    testCard.style.display = '';
+    if (placeholder) placeholder.style.display = 'none';
+
+    const channelEl = document.getElementById('pip-tc-channel');
+    if (channelEl) channelEl.textContent = channelName || channelId;
+
+    const timeEl = document.getElementById('pip-tc-time');
+    if (timeEl) {
+        timeEl.textContent = new Date().toLocaleTimeString([], {
+            hour: '2-digit', minute: '2-digit'
+        });
+    }
+
+    // Fetch current program
+    const programEl = document.getElementById('pip-tc-program');
+    if (programEl) {
+        try {
+            const response = await fetch('/api/channels/' + channelId + '/current');
+            const data = await response.json();
+            programEl.textContent = (data.media && data.media.title)
+                ? data.media.title : 'No program data';
+        } catch (error) {
+            programEl.textContent = 'No program data';
+        }
+    }
 }
 
 // ── PIP Controls ────────────────────────────────────────────

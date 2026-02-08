@@ -47,22 +47,39 @@ whatsOn is a TV scheduler application that emulates the classic TV guide channel
    ./target/release/whatson
    ```
 
-## Known Issues & Roadmap
+## Project Status
 
-**Current Status**: Phase 2 (Player Backend) — schedule executor is the next critical-path item.
+**Phase 2: Player Backend** — COMPLETE
 
-See [ROADMAP.md](ROADMAP.md) for the development plan.
+See [.agents/ROADMAP.md](.agents/ROADMAP.md) for the full development plan.
 
-### Up Next
+### What's Working
 
-- Schedule executor (deterministic "now playing" per channel)
-- Web media streaming (HTTP range requests)
-- WebSocket state broadcasting (live schedule updates)
-- Native player backend (MPV, feature-gated)
+- Schedule executor runs all channels deterministically (config + wall clock = current block)
+- Web media streaming with HTTP range requests
+- WebSocket broadcasts state updates on block transitions
+- Demo mode with SMPTE test cards and live program info
+- Native player backend (MPV, feature-gated with `--features native-player`)
 
-## Web Interface (NEW!)
+### Up Next (Phase 3)
 
-whatsOn now includes a built-in web interface for accessing your TV scheduler from any device on your local network. Perfect for NAS deployments!
+- Dioxus frontend rewrite (web WASM + native desktop from single Rust codebase)
+
+## Demo Mode
+
+Try whatsOn immediately without any media files or configuration:
+
+```bash
+cargo run -- --demo
+```
+
+Then open http://localhost:8080 to see 5 demo channels with SMPTE test cards
+showing live program info. The schedule executor runs all channels deterministically
+— the TV Guide shows what's playing now across all channels.
+
+## Web Interface
+
+whatsOn includes a built-in web interface for accessing your TV scheduler from any device on your local network. Perfect for NAS deployments!
 
 ### Starting the Web Server
 
@@ -85,11 +102,12 @@ Once running, open your web browser and navigate to:
 
 ### Web Interface Features
 
-- **TV Guide** (`/guide`): Classic grid-style TV guide showing all channels and upcoming programs
-- **Channel Viewer** (`/channel/<id>`): Watch individual channels with video player
+- **TV Guide** (`/guide`): Full-viewport grid-style TV guide with proportional schedule blocks, PIP preview, timeline scale toggle (T key: 4h/8h/24h)
+- **Channel Viewer** (`/channel/<id>`): Watch individual channels with video streaming (or test card in demo mode)
 - **Player** (`/player`): Full-screen player with channel selection and controls
 - **Configuration** (`/config`): Web-based configuration management
-- **Real-time Updates**: WebSocket connection for live schedule updates
+- **Real-time Updates**: WebSocket with channel subscriptions and exponential backoff reconnect
+- **Media Streaming**: `GET /api/stream/:channel_id` with HTTP range requests and MIME detection
 
 ### NAS Deployment
 
@@ -328,46 +346,67 @@ This project uses a modular architecture:
 - **Schedule Engine**: Time-based schedule generation and gap resolution
 - **Web Interface**: Axum-based server with HTML/CSS/JS frontend
 - **Shared State**: Broadcast-based state coordination for all interfaces
+- **Schedule Executor**: Deterministic background task tracking current block per channel
+- **Native Player**: MPV backend via JSON IPC (feature-gated)
 - **Dioxus Frontend** (Phase 3): Web (WASM) + native desktop from single Rust codebase
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for details.
 
 ## Development
 
-**Current Phase**: Phase 2 — Player Backend (schedule executor next, then streaming + WebSocket + native player in parallel)
+**Current Phase**: Phase 3 — Dioxus Frontend Rewrite (Phase 2 complete)
 
 ### Project Structure
 
 ```
 whatsOn/
 ├── src/
-│   ├── core/             # Domain models and logic
-│   ├── indexer/          # Media scanning and database
-│   ├── schedule_engine/  # Schedule generation
-│   ├── web/              # Axum web server, handlers, API, WebSocket
-│   ├── shared_state.rs   # Shared state for web + GUI coordination
-│   ├── demo.rs           # Demo mode with mock data
-│   ├── utils/            # Utilities
-│   ├── lib.rs            # Library root
-│   └── main.rs           # CLI entry point
-├── templates/            # Askama HTML templates
+│   ├── core/                 # Domain models and logic
+│   ├── indexer/              # Media scanning and database
+│   ├── schedule_engine/
+│   │   ├── generator.rs      # 24-hour schedule generation
+│   │   ├── executor.rs       # Real-time schedule execution
+│   │   ├── player.rs         # Playback state management
+│   │   └── resolver.rs       # Gap resolution
+│   ├── web/
+│   │   ├── mod.rs            # Router and server setup
+│   │   ├── api.rs            # REST API endpoints
+│   │   ├── handlers.rs       # Page handlers (Askama)
+│   │   ├── streaming.rs      # HTTP media streaming
+│   │   └── websocket.rs      # WebSocket with broadcast
+│   ├── player/               # Native player (feature-gated)
+│   │   ├── backend.rs        # PlayerBackend trait
+│   │   └── mpv.rs            # MPV IPC implementation
+│   ├── shared_state.rs       # Shared state with broadcast
+│   ├── demo.rs               # Demo mode with mock data
+│   ├── utils/                # Utilities
+│   ├── lib.rs                # Library root
+│   └── main.rs               # CLI entry point
+├── templates/                # Askama HTML templates
 ├── static/
-│   ├── css/style.css     # Dark TV theme, full-viewport guide layout
-│   └── js/               # Vanilla JS modules (guide, player, etc.)
-├── config/               # Configuration files
-├── docs/                 # Documentation
-└── archive/legacy-v1/    # Original C++ implementation
+│   ├── css/style.css         # Dark TV theme, test card styles
+│   └── js/                   # JS modules (guide, channel, main)
+├── config/                   # Configuration files
+├── docs/                     # Documentation
+├── .agents/                  # Development planning docs
+└── archive/legacy-v1/        # Original C++ implementation
 ```
 
 ### Running Tests
 
 ```bash
-cargo test
+cargo test                                    # 39 tests
+cargo clippy --tests                          # Zero warnings enforced
+cargo build --features native-player          # Build with MPV support
+cargo clippy --tests --features native-player # Verify feature-gated code
 ```
 
 ### Development Mode
 
 ```bash
+# Run in demo mode (no config or media needed)
+cargo run -- --demo
+
 # Run with debug logging
 cargo run -- --log-level debug
 

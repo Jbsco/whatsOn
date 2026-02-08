@@ -122,18 +122,31 @@ pub async fn get_current_media(
     State(state): State<AppState>,
     Path(channel_id): Path<String>,
 ) -> Result<Json<CurrentMediaResponse>, String> {
-    let channel = state
+    let _channel = state
         .config
         .channels
         .iter()
         .find(|c| c.id.0 == channel_id)
         .ok_or("Channel not found")?;
 
-    // For now, return mock data. In full implementation, this would query the active player
+    // Query live playback state from the executor
+    let media = state
+        .get_playback_state(&channel_id)
+        .await
+        .and_then(|ps| {
+            ps.current_block.map(|block| MediaApiInfo {
+                id: block.primary_media.id.0.clone(),
+                title: block.primary_media.display_name(),
+                path: block.primary_media.path.to_string_lossy().to_string(),
+                duration: block.primary_media.duration.num_seconds(),
+                media_type: format!("{:?}", block.primary_media.media_type),
+            })
+        });
+
     Ok(Json(CurrentMediaResponse {
-        channel_id: channel.id.0.clone(),
+        channel_id,
         current_time: Utc::now().to_rfc3339(),
-        media: None, // Would be populated from player state
+        media,
     }))
 }
 

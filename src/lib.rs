@@ -6,6 +6,8 @@
 pub mod core;
 pub mod demo;
 pub mod indexer;
+#[cfg(feature = "native-player")]
+pub mod player;
 pub mod schedule_engine;
 pub mod shared_state;
 pub mod utils;

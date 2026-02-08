@@ -1,0 +1,356 @@
+/*******************************************************************************
+ *  Schedule Executor - Runs schedules in real time, advancing blocks as needed
+ ******************************************************************************/
+
+use crate::schedule_engine::generator::{ScheduleBlock, ScheduleGenerator};
+use crate::shared_state::{ChannelPlaybackState, SharedAppState, StateUpdate};
+use chrono::{DateTime, Duration, TimeZone, Utc};
+use std::collections::HashMap;
+use tracing::{debug, info, warn};
+
+/// The schedule executor drives playback state by tracking which schedule block
+/// is current for each channel and advancing when blocks end.
+pub struct ScheduleExecutor {
+    state: SharedAppState,
+    /// Cached schedules keyed by channel_id -> (date_key, blocks)
+    schedule_cache: HashMap<String, (String, Vec<ScheduleBlock>)>,
+}
+
+impl ScheduleExecutor {
+    pub fn new(state: SharedAppState) -> Self {
+        Self {
+            state,
+            schedule_cache: HashMap::new(),
+        }
+    }
+
+    /// Find the current block in a schedule for the given time.
+    /// Returns (block_index, offset_into_block) or None if no block covers `now`.
+    pub fn find_current_block(
+        schedule: &[ScheduleBlock],
+        now: DateTime<Utc>,
+    ) -> Option<(usize, Duration)> {
+        for (i, block) in schedule.iter().enumerate() {
+            if block.start_time <= now && now < block.end_time {
+                let offset = now.signed_duration_since(block.start_time);
+                return Some((i, offset));
+            }
+        }
+        None
+    }
+
+    /// Generate or retrieve cached schedule for a channel at the given time.
+    /// Returns the schedule blocks (cloned from cache or freshly generated).
+    async fn generate_or_cache(
+        &mut self,
+        channel_id: &str,
+        now: DateTime<Utc>,
+    ) -> crate::Result<Vec<ScheduleBlock>> {
+        let date_key = now.format("%Y-%m-%d").to_string();
+
+        let needs_generate = match self.schedule_cache.get(channel_id) {
+            Some((cached_date, _)) => cached_date != &date_key,
+            None => true,
+        };
+
+        if needs_generate {
+            let media = self.state.db.get_all_media().await?;
+            let generator =
+                ScheduleGenerator::new(self.state.config.channels.clone(), media);
+
+            let day_start = now.date_naive().and_hms_opt(0, 0, 0).unwrap();
+            let start = Utc.from_local_datetime(&day_start).unwrap();
+
+            let blocks = generator.generate_day_schedule(
+                &crate::core::types::ChannelId::new(channel_id),
+                start,
+            )?;
+
+            info!(
+                "Generated {} schedule blocks for channel '{}' on {}",
+                blocks.len(),
+                channel_id,
+                date_key
+            );
+
+            self.schedule_cache
+                .insert(channel_id.to_string(), (date_key, blocks));
+        }
+
+        Ok(self.schedule_cache.get(channel_id).unwrap().1.clone())
+    }
+
+    /// Initialize: for all channels, generate schedule, find current block,
+    /// populate ChannelPlaybackState, broadcast PlaybackStarted.
+    pub async fn initialize(&mut self) {
+        let now = Utc::now();
+        let channel_ids: Vec<String> = self
+            .state
+            .config
+            .channels
+            .iter()
+            .map(|c| c.id.0.clone())
+            .collect();
+
+        for channel_id in &channel_ids {
+            match self.generate_or_cache(channel_id, now).await {
+                Ok(schedule) => {
+                    if let Some((idx, offset)) =
+                        Self::find_current_block(&schedule, now)
+                    {
+                        let block = &schedule[idx];
+                        info!(
+                            "Channel '{}': now playing '{}' ({}m into {}m block)",
+                            channel_id,
+                            block.primary_media.display_name(),
+                            offset.num_minutes(),
+                            (block.end_time - block.start_time).num_minutes()
+                        );
+
+                        let playback_state = ChannelPlaybackState {
+                            channel_id: channel_id.clone(),
+                            current_block: Some(block.clone()),
+                            playback_position: offset,
+                            is_playing: true,
+                            last_updated: now,
+                        };
+
+                        self.state.update_playback_state(playback_state).await;
+                        self.state.broadcast(StateUpdate::PlaybackStarted {
+                            channel_id: channel_id.clone(),
+                            block: Box::new(block.clone()),
+                        });
+                    } else {
+                        warn!(
+                            "Channel '{}': no current block found at {}",
+                            channel_id, now
+                        );
+                    }
+                }
+                Err(e) => {
+                    warn!(
+                        "Channel '{}': failed to generate schedule: {}",
+                        channel_id, e
+                    );
+                }
+            }
+        }
+    }
+
+    /// Main executor loop: sleep until the earliest block end_time, then
+    /// advance channels that transitioned.
+    pub async fn run(mut self) {
+        info!("Schedule executor running");
+
+        loop {
+            // Find earliest block end across all channels
+            let mut earliest_end: Option<DateTime<Utc>> = None;
+
+            let states = self.state.get_all_states().await;
+            for ps in states.values() {
+                if let Some(ref block) = ps.current_block {
+                    match earliest_end {
+                        None => earliest_end = Some(block.end_time),
+                        Some(e) if block.end_time < e => {
+                            earliest_end = Some(block.end_time);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+
+            let sleep_until = match earliest_end {
+                Some(end) => end,
+                None => {
+                    debug!("No active blocks, sleeping 30s");
+                    tokio::time::sleep(tokio::time::Duration::from_secs(30)).await;
+                    continue;
+                }
+            };
+
+            // Sleep until next transition
+            let wait = sleep_until.signed_duration_since(Utc::now());
+            if wait > Duration::zero() {
+                let wait_ms = wait.num_milliseconds().max(0) as u64;
+                debug!(
+                    "Sleeping {}s until next block transition",
+                    wait_ms / 1000
+                );
+                tokio::time::sleep(tokio::time::Duration::from_millis(wait_ms)).await;
+            }
+
+            // Advance channels whose blocks have ended
+            let now = Utc::now();
+            let channel_ids: Vec<String> = self
+                .state
+                .config
+                .channels
+                .iter()
+                .map(|c| c.id.0.clone())
+                .collect();
+
+            for channel_id in &channel_ids {
+                let needs_advance = {
+                    let ps = self.state.get_playback_state(channel_id).await;
+                    match ps {
+                        Some(ref s) => match s.current_block {
+                            Some(ref block) => now >= block.end_time,
+                            None => true,
+                        },
+                        None => true,
+                    }
+                };
+
+                if needs_advance {
+                    match self.generate_or_cache(channel_id, now).await {
+                        Ok(schedule) => {
+                            if let Some((idx, offset)) =
+                                Self::find_current_block(&schedule, now)
+                            {
+                                let block = &schedule[idx];
+                                info!(
+                                    "Channel '{}': advancing to '{}'",
+                                    channel_id,
+                                    block.primary_media.display_name()
+                                );
+
+                                let playback_state = ChannelPlaybackState {
+                                    channel_id: channel_id.clone(),
+                                    current_block: Some(block.clone()),
+                                    playback_position: offset,
+                                    is_playing: true,
+                                    last_updated: now,
+                                };
+
+                                self.state
+                                    .update_playback_state(playback_state)
+                                    .await;
+                                self.state.broadcast(
+                                    StateUpdate::PlaybackStarted {
+                                        channel_id: channel_id.clone(),
+                                        block: Box::new(block.clone()),
+                                    },
+                                );
+                            } else {
+                                warn!(
+                                    "Channel '{}': no block found after advance",
+                                    channel_id
+                                );
+                            }
+                        }
+                        Err(e) => {
+                            warn!(
+                                "Channel '{}': schedule generation failed: {}",
+                                channel_id, e
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::media::MediaItem;
+    use crate::core::types::{BlockId, ChannelId, MediaId, MediaType};
+    use std::path::PathBuf;
+
+    fn make_block(
+        channel: &str,
+        start: DateTime<Utc>,
+        minutes: i64,
+        title: &str,
+    ) -> ScheduleBlock {
+        let mut media = MediaItem::new(
+            MediaId::new(title),
+            PathBuf::from(format!("/test/{}.mkv", title)),
+            Duration::minutes(minutes),
+            MediaType::Episode,
+        );
+        media.metadata.title = Some(title.to_string());
+        ScheduleBlock {
+            id: BlockId::generate(),
+            channel_id: ChannelId::new(channel),
+            start_time: start,
+            end_time: start + Duration::minutes(minutes),
+            primary_media: media,
+            fill_media: vec![],
+        }
+    }
+
+    #[test]
+    fn test_find_current_block_basic() {
+        let now = Utc::now();
+        let blocks = vec![
+            make_block("ch1", now - Duration::minutes(30), 30, "show-a"),
+            make_block("ch1", now, 30, "show-b"),
+            make_block("ch1", now + Duration::minutes(30), 30, "show-c"),
+        ];
+
+        let result = ScheduleExecutor::find_current_block(&blocks, now);
+        assert!(result.is_some());
+        let (idx, offset) = result.unwrap();
+        assert_eq!(idx, 1);
+        assert_eq!(blocks[idx].primary_media.id, MediaId::new("show-b"));
+        assert!(offset.num_seconds() < 2);
+    }
+
+    #[test]
+    fn test_find_current_block_offset() {
+        let now = Utc::now();
+        let block_start = now - Duration::minutes(10);
+        let blocks = vec![make_block("ch1", block_start, 30, "show-a")];
+
+        let result = ScheduleExecutor::find_current_block(&blocks, now);
+        assert!(result.is_some());
+        let (_, offset) = result.unwrap();
+        assert!((offset.num_minutes() - 10).abs() < 1);
+    }
+
+    #[test]
+    fn test_find_current_block_none() {
+        let now = Utc::now();
+        let blocks = vec![make_block(
+            "ch1",
+            now + Duration::hours(1),
+            30,
+            "future-show",
+        )];
+
+        let result = ScheduleExecutor::find_current_block(&blocks, now);
+        assert!(result.is_none());
+    }
+
+    #[test]
+    fn test_find_current_block_at_boundary() {
+        let now = Utc::now();
+        let blocks = vec![make_block("ch1", now, 30, "show-a")];
+
+        let result = ScheduleExecutor::find_current_block(&blocks, now);
+        assert!(result.is_some());
+        let (_, offset) = result.unwrap();
+        assert_eq!(offset.num_seconds(), 0);
+    }
+
+    #[test]
+    fn test_schedule_determinism() {
+        // Same input produces same block ordering
+        let now = Utc::now();
+        let blocks1 = vec![
+            make_block("ch1", now, 30, "show-a"),
+            make_block("ch1", now + Duration::minutes(30), 30, "show-b"),
+        ];
+        let blocks2 = vec![
+            make_block("ch1", now, 30, "show-a"),
+            make_block("ch1", now + Duration::minutes(30), 30, "show-b"),
+        ];
+
+        let r1 = ScheduleExecutor::find_current_block(&blocks1, now);
+        let r2 = ScheduleExecutor::find_current_block(&blocks2, now);
+
+        assert_eq!(r1.unwrap().0, r2.unwrap().0);
+    }
+}

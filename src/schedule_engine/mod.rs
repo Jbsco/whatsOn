@@ -2,6 +2,7 @@
  *  Schedule Engine - Time-based scheduling and playback management
  ******************************************************************************/
 
+pub mod executor;
 pub mod generator;
 pub mod player;
 pub mod resolver;

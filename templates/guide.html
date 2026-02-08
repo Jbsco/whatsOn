@@ -26,9 +26,28 @@
                     <span class="channel-indicator" id="pip-channel">Select a channel</span>
                 </div>
                 <div class="pip-video-container">
+                    {% if is_demo %}
+                    <div class="test-card test-card-pip" id="pip-test-card" style="display:none">
+                        <div class="test-card-bars">
+                            <div class="bar bar-white"></div>
+                            <div class="bar bar-yellow"></div>
+                            <div class="bar bar-cyan"></div>
+                            <div class="bar bar-green"></div>
+                            <div class="bar bar-magenta"></div>
+                            <div class="bar bar-red"></div>
+                            <div class="bar bar-blue"></div>
+                        </div>
+                        <div class="test-card-overlay">
+                            <div class="test-card-channel" id="pip-tc-channel"></div>
+                            <div class="test-card-program" id="pip-tc-program"></div>
+                            <div class="test-card-time" id="pip-tc-time"></div>
+                        </div>
+                    </div>
+                    {% else %}
                     <video id="pip-video" controls muted loop>
                         <source src="" type="video/mp4">
                     </video>
+                    {% endif %}
                     <div class="pip-placeholder" id="pip-placeholder">
                         <span class="placeholder-text">Select a channel to preview</span>
                     </div>
@@ -111,6 +130,8 @@
         </section>
     </main>
 
+    <script>var IS_DEMO = {{ is_demo }};</script>
+    <script src="/static/js/main.js"></script>
     <script src="/static/js/guide.js"></script>
 </body>
 </html>

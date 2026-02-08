@@ -858,6 +858,86 @@ footer {
 }
 
 /* ========================================
+   Test Card (Demo Mode)
+   ======================================== */
+
+.test-card {
+    position: relative;
+    width: 100%;
+    aspect-ratio: 16/9;
+    background: #111;
+    overflow: hidden;
+}
+
+.test-card-pip {
+    position: absolute;
+    inset: 0;
+    aspect-ratio: auto;
+}
+
+.test-card-bars {
+    display: flex;
+    height: 100%;
+}
+
+.test-card-bars .bar {
+    flex: 1;
+}
+
+.bar-white    { background: #c0c0c0; }
+.bar-yellow   { background: #c0c000; }
+.bar-cyan     { background: #00c0c0; }
+.bar-green    { background: #00c000; }
+.bar-magenta  { background: #c000c0; }
+.bar-red      { background: #c00000; }
+.bar-blue     { background: #0000c0; }
+
+.test-card-overlay {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    background: rgba(0, 0, 0, 0.55);
+}
+
+.test-card-channel {
+    font-size: 2rem;
+    font-weight: bold;
+    color: #fff;
+    text-shadow: 2px 2px 4px rgba(0, 0, 0, 0.8);
+    margin-bottom: 0.5rem;
+}
+
+.test-card-program {
+    font-size: 1.1rem;
+    color: var(--text-primary);
+    text-shadow: 1px 1px 3px rgba(0, 0, 0, 0.8);
+    margin-bottom: 0.25rem;
+}
+
+.test-card-time {
+    font-family: 'Courier New', monospace;
+    font-size: 0.9rem;
+    color: var(--text-secondary);
+    text-shadow: 1px 1px 3px rgba(0, 0, 0, 0.8);
+}
+
+/* PIP test card smaller text */
+.test-card-pip .test-card-channel {
+    font-size: 1rem;
+}
+
+.test-card-pip .test-card-program {
+    font-size: 0.75rem;
+}
+
+.test-card-pip .test-card-time {
+    font-size: 0.65rem;
+}
+
+/* ========================================
    Responsive
    ======================================== */
 

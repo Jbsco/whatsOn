@@ -31,6 +31,7 @@ struct ChannelInfo {
 struct GuideTemplate {
     title: String,
     channels: Vec<ChannelInfo>,
+    is_demo: bool,
 }
 
 /// Channel view page template
@@ -40,6 +41,7 @@ struct ChannelTemplate {
     title: String,
     channel_id: String,
     channel_name: String,
+    is_demo: bool,
 }
 
 /// Player view page template
@@ -95,6 +97,7 @@ pub async fn tv_guide(State(state): State<AppState>) -> impl IntoResponse {
     let template = GuideTemplate {
         title: "TV Guide - whatsOn".to_string(),
         channels,
+        is_demo: state.is_demo,
     };
 
     Html(
@@ -117,6 +120,7 @@ pub async fn channel_view(
                 title: format!("{} - whatsOn", ch.name),
                 channel_id: ch.id.0.clone(),
                 channel_name: ch.name.clone(),
+                is_demo: state.is_demo,
             };
             Html(
                 template

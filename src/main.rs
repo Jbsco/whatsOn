@@ -8,6 +8,8 @@ use std::path::PathBuf;
 use tracing::{info, warn};
 use whatson::core::config::AppConfig;
 use whatson::indexer::database::MediaDatabase;
+use whatson::schedule_engine::executor::ScheduleExecutor;
+use whatson::shared_state::SharedAppState;
 use whatson::utils::logging::init_logging;
 
 #[derive(Parser, Debug)]
@@ -117,15 +119,26 @@ async fn main() -> anyhow::Result<()> {
         return Ok(());
     }
 
+    // Create shared application state
+    let state = SharedAppState::new(config.clone(), db.clone(), cli.demo);
+
     // Start web server if enabled
     let web_handle = if cli.web_port != 0 {
         info!("Starting web server on port {}...", cli.web_port);
-        let web_config = config.clone();
-        let web_db = db.clone();
-        Some(whatson::web::spawn_server(web_config, web_db, cli.web_port).await?)
+        Some(whatson::web::spawn_server(state.clone(), cli.web_port).await?)
     } else {
         info!("Web server disabled.");
         None
+    };
+
+    // Start schedule executor
+    let executor_handle = {
+        let executor_state = state.clone();
+        tokio::spawn(async move {
+            let mut executor = ScheduleExecutor::new(executor_state);
+            executor.initialize().await;
+            executor.run().await;
+        })
     };
 
     // Main application loop
@@ -136,7 +149,8 @@ async fn main() -> anyhow::Result<()> {
     tokio::signal::ctrl_c().await?;
     info!("Shutting down...");
 
-    // Stop web server if running
+    // Stop executor and web server
+    executor_handle.abort();
     if let Some(handle) = web_handle {
         handle.abort();
     }
