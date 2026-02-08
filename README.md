@@ -8,7 +8,7 @@ whatsOn is a TV scheduler application that emulates the classic TV guide channel
 
 ## Features
 
-- **Multiple Channel Types**: Serialized shows, marathons, and movies with configurable time blocks
+- **Multiple Channel Types**: Serialized shows, marathons, and movies with configurable time blocks (fixed duration or `"auto"` for gap-free playback)
 - **Smart Scheduling**: Time-based blocks with intelligent gap filling and commercial insertion
 - **Commercial Management**: Configurable strategies (random, weighted, themed, sequential)
 - **Flexible Configuration**: Any channel type can be used for music, weather, or specialty content via standard templates
@@ -57,13 +57,14 @@ whatsOn is a TV scheduler application that emulates the classic TV guide channel
 
 ## Project Status
 
-**Phase 3.5: Stability** — COMPLETE
+**Phase 4: Extended Features** — IN PROGRESS
 
 See [ROADMAP.md](ROADMAP.md) for the full development plan.
 
 ### What's Working
 
 - Schedule executor runs all channels deterministically (config + wall clock = current block)
+- Auto block duration (`block_duration: "auto"`) for gap-free commercial-free scheduling
 - Dioxus web app (WASM) with TV guide, channel viewer, and player pages
 - Dioxus desktop app with same component tree
 - Web media streaming via ffmpeg with automatic codec detection:
@@ -241,6 +242,22 @@ Serialized channel with British comedy series:
         - path: "/media/commercials/drive-in"
 ```
 
+### Auto Block Duration (Gap-Free)
+Marathon with `"auto"` — each block matches the episode's actual duration, no dead gaps:
+```yaml
+  - id: "frieren"
+    name: "Sousou no Frieren"
+    audio_language: "jpn"
+    subtitle_language: "eng"
+    template:
+      marathon:
+        block_duration: "auto"
+    media_sources:
+      - path: "/media/anime/frieren"
+        recursive: true
+        patterns: ["*.mkv"]
+```
+
 ### Goncharov (1973)
 The legendary lost Scorsese film:
 ```yaml
@@ -349,7 +366,7 @@ whatsOn/
 ### Running Tests
 
 ```bash
-cargo test                                    # 36 tests
+cargo test                                    # 40 tests
 cargo clippy --tests                          # Zero warnings enforced
 cargo build --features native-player          # Build with MPV support
 cargo clippy --tests --features native-player # Verify feature-gated code
