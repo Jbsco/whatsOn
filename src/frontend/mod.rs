@@ -3,6 +3,7 @@
 //! Phase 3: Single Rust codebase for web (WASM) and desktop (native)
 //! Replaces Askama templates and vanilla JS
 
+use chrono::Utc;
 use dioxus::prelude::*;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -191,6 +192,15 @@ pub fn Guide() -> Element {
         }
     });
 
+    // Tick every second so progress bar advances in real time
+    let mut tick = use_signal(|| 0u32);
+    use_future(move || async move {
+        loop {
+            platform::sleep_secs(1).await;
+            tick.set(tick() + 1);
+        }
+    });
+
     // Get selected channel playback state
     let playback_resource = use_resource(move || {
         let channel_id = selected_channel.read().clone();
@@ -249,16 +259,24 @@ pub fn Guide() -> Element {
                         };
 
                         // Get real playback data if available
+                        // tick dependency keeps progress advancing every second
+                        let _tick = tick();
                         let (current_show, progress, time_info) = match playback_resource.read().as_ref() {
                             Some(Ok((_, playback))) => {
                                 let show_name = playback.current_media.as_ref().map(|m| m.title.clone());
+                                let now = Utc::now();
+                                let elapsed = now
+                                    .signed_duration_since(playback.block_start)
+                                    .num_seconds()
+                                    .max(0) as f64;
+                                let position = elapsed.min(playback.duration_seconds);
                                 let prog = if playback.duration_seconds > 0.0 {
-                                    Some((playback.position_seconds / playback.duration_seconds * 100.0).clamp(0.0, 100.0))
+                                    Some((position / playback.duration_seconds * 100.0).clamp(0.0, 100.0))
                                 } else {
                                     Some(0.0)
                                 };
                                 let time = Some(format!("{} / {}",
-                                    format_duration(playback.position_seconds),
+                                    format_duration(position),
                                     format_duration(playback.duration_seconds)
                                 ));
                                 (show_name, prog, time)
@@ -486,6 +504,15 @@ pub fn Player() -> Element {
     let mut selected_channel = use_signal(|| Option::<String>::None);
     let mut is_playing = use_signal(|| false);
 
+    // Tick every second so position display advances in real time
+    let mut tick = use_signal(|| 0u32);
+    use_future(move || async move {
+        loop {
+            platform::sleep_secs(1).await;
+            tick.set(tick() + 1);
+        }
+    });
+
     // Fetch channels for channel selector
     let channels_resource = use_resource(api::get_channels);
 
@@ -500,6 +527,20 @@ pub fn Player() -> Element {
             }
         }
     });
+
+    // Compute live position for info panel (tick drives re-render)
+    let _tick = tick();
+    let player_position_info = match playback_resource.read().as_ref() {
+        Some(Some(playback)) => {
+            let elapsed = Utc::now()
+                .signed_duration_since(playback.block_start)
+                .num_seconds()
+                .max(0) as f64;
+            let position = elapsed.min(playback.duration_seconds);
+            Some((position, playback.duration_seconds))
+        }
+        _ => None,
+    };
 
     rsx! {
         Layout {
@@ -591,7 +632,9 @@ pub fn Player() -> Element {
                                         p { "Channel: {channel}" }
                                         p { "Program: {media.title}" }
                                         p { "Status: " if playback.is_playing { "Playing" } else { "Paused" } }
-                                        p { "Position: {format_duration(playback.position_seconds)} / {format_duration(playback.duration_seconds)}" }
+                                        if let Some((pos, dur)) = player_position_info {
+                                            p { "Position: {format_duration(pos)} / {format_duration(dur)}" }
+                                        }
                                     } else {
                                         p { "No media playing" }
                                     }

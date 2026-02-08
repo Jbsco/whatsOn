@@ -190,15 +190,20 @@ pub async fn get_current_playback(channel_id: String) -> Result<PlaybackState, A
     });
 
     let offset_seconds = api_response["offset_seconds"].as_i64().unwrap_or(0) as f64;
+    let duration_seconds = media
+        .as_ref()
+        .map(|m| m.duration_seconds)
+        .unwrap_or(0.0);
 
     Ok(PlaybackState {
         channel_id: channel_id.clone(),
         current_media: media,
         position_seconds: offset_seconds,
-        duration_seconds: 1800.0,
+        duration_seconds,
         is_playing: true,
-        block_start: now,
-        block_end: now + chrono::Duration::minutes(30),
+        block_start: now - chrono::Duration::seconds(offset_seconds as i64),
+        block_end: now - chrono::Duration::seconds(offset_seconds as i64)
+            + chrono::Duration::seconds(duration_seconds as i64),
     })
 }
 

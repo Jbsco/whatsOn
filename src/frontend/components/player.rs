@@ -20,14 +20,11 @@ pub fn VideoPlayer(
     let mut retry_count = use_signal(|| 0u32);
     let mut has_error = use_signal(|| false);
 
-    let retry = retry_count();
-    let stream_url = if retry == 0 {
-        format!("{}/api/stream/{}", api::api_base_url(), channel_id)
-    } else {
-        format!("{}/api/stream/{}?r={}", api::api_base_url(), channel_id, retry)
-    };
+    let stream_url = format!("{}/api/stream/{}", api::api_base_url(), channel_id);
     let video_id = format!("video-player-{}", channel_id);
-    let video_id_mse = video_id.clone();
+    let vid_for_mount = video_id.clone();
+    let vid_for_error = video_id.clone();
+    let ch_for_error = channel_id.clone();
     let error_state = *has_error.read();
 
     rsx! {
@@ -51,16 +48,38 @@ pub fn VideoPlayer(
                 preload: "auto",
                 src: "{stream_url}",
                 onmounted: move |_| {
-                    let vid_id = video_id_mse.clone();
+                    let vid_id = vid_for_mount.clone();
                     let url = stream_url.clone();
                     let auto = autoplay;
                     // Try direct <video src> first (fast on desktop).
                     // If readyState stays 0 after 3s (Firefox Android), switch to MSE.
+                    // Handles stream end (ended event) by reloading with new URL.
                     let js = format!(
                         r#"(function() {{
     var v = document.getElementById('{vid}');
     if (!v) return;
     if (v._mseCleanup) {{ try {{ v._mseCleanup(); }} catch(e) {{}} }}
+    var useMSE = false;
+
+    // Reload the stream (works for both direct and MSE paths)
+    v._reload = function(newUrl) {{
+        if (useMSE) {{
+            if (v._mseCleanup) {{ try {{ v._mseCleanup(); }} catch(e) {{}} }}
+            startMSE(v, newUrl, {auto});
+        }} else {{
+            v.src = newUrl;
+            v.load();
+            if ({auto}) v.play().catch(function() {{ v.muted=true; v.play().catch(function(){{}}); }});
+        }}
+    }};
+
+    // When the stream ends naturally, wait for executor to advance, then reload
+    v.addEventListener('ended', function() {{
+        setTimeout(function() {{
+            var newUrl = '{base_url}/api/stream/{ch_id}?r=' + Date.now();
+            if (v._reload) v._reload(newUrl);
+        }}, 1000);
+    }});
 
     // Try autoplay with the already-set src
     if ({auto}) v.play().catch(function() {{ v.muted=true; v.play().catch(function(){{}}); }});
@@ -86,6 +105,7 @@ pub fn VideoPlayer(
         if (!window.MediaSource || !MediaSource.isTypeSupported('video/mp4; codecs="avc1.640028,mp4a.40.2"')) {{
             return; // No MSE support, stay with direct src
         }}
+        useMSE = true;
 
         var mime = 'video/mp4; codecs="avc1.640028,mp4a.40.2"';
         var ms = new MediaSource();
@@ -166,22 +186,34 @@ pub fn VideoPlayer(
 }})()"#,
                         vid = vid_id,
                         url = url,
+                        base_url = api::api_base_url(),
+                        ch_id = channel_id,
                         auto = if auto { "true" } else { "false" },
                     );
                     document::eval(&js);
                 },
                 onerror: move |_| {
                     has_error.set(true);
+                    let vid = vid_for_error.clone();
+                    let ch = ch_for_error.clone();
                     if retry_count() < 20 {
                         spawn(async move {
                             platform::sleep_secs(5).await;
                             has_error.set(false);
                             retry_count.set(retry_count() + 1);
+                            let new_url = format!("{}/api/stream/{}?r={}",
+                                api::api_base_url(), ch, retry_count());
+                            document::eval(&format!(
+                                "var v=document.getElementById('{}');\
+                                 if(v&&v._reload)v._reload('{}');",
+                                vid, new_url
+                            ));
                         });
                     }
                 },
                 onplaying: move |_| {
                     has_error.set(false);
+                    retry_count.set(0);
                 },
             }
         }
