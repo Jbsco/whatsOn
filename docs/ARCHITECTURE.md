@@ -179,11 +179,10 @@ The application uses tokio for async operations:
 - Replaces Askama templates and vanilla JS
 - Shared types with backend
 
-### Phase 4: Advanced Features
+### Phase 4: Extended Features
 - EPG data integration
 - Dynamic schedule updates
-- Recording/DVR
-- Playback history
+- Commercial configuration
 
 ## Design Principles
 

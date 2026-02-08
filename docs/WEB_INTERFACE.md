@@ -394,11 +394,6 @@ ssh -L 8080:localhost:8080 user@nas
 
 ## Future Features
 
-- [ ] User authentication
 - [ ] HTTPS support
-- [ ] Mobile app (PWA)
-- [ ] Remote control API
 - [ ] Picture-in-picture support
-- [ ] DVR functionality
 - [ ] EPG data import
-- [ ] Chromecast support

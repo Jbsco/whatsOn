@@ -49,22 +49,16 @@ whatsOn is a TV scheduler application that emulates the classic TV guide channel
 
 ## Known Issues & Roadmap
 
-**Current Status**: Phase 2 (Player Backend) — TV Guide layout overhaul complete, video playback next.
+**Current Status**: Phase 2 (Player Backend) — schedule executor is the next critical-path item.
 
-See [ISSUES.md](.agents/ISSUES.md) for detailed issue tracking and [ROADMAP.md](.agents/ROADMAP.md) for development phases.
+See [ROADMAP.md](ROADMAP.md) for the development plan.
 
-### Recently Addressed (February 2026)
+### Up Next
 
-- TV Guide layout: Full-viewport CSS grid with PIP video frame + status panels
-- Schedule blocks: Proportional edge-to-edge rendering based on timeline scale
-- Demo data: Channel-specific media filtering (Weather shows weather, Cult Cinema shows movies)
-- Timeline navigation: Hotkey-based scale toggle (T key: 4h/8h/24h) replacing button bar
-
-### Remaining
-
-- Actual video playback (player backend not yet integrated)
-- Media streaming endpoints (placeholder only)
-- WebSocket real-time schedule push
+- Schedule executor (deterministic "now playing" per channel)
+- Web media streaming (HTTP range requests)
+- WebSocket state broadcasting (live schedule updates)
+- Native player backend (MPV, feature-gated)
 
 ## Web Interface (NEW!)
 
@@ -333,14 +327,14 @@ This project uses a modular architecture:
 - **Indexer**: Media scanning and metadata extraction via FFmpeg
 - **Schedule Engine**: Time-based schedule generation and gap resolution
 - **Web Interface**: Axum-based server with HTML/CSS/JS frontend
-- **Shared State**: Broadcast-based state coordination for web + future GUI
-- **UI** (coming in Phase 4): Iced-based GUI with TV guide view
+- **Shared State**: Broadcast-based state coordination for all interfaces
+- **Dioxus Frontend** (Phase 3): Web (WASM) + native desktop from single Rust codebase
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for details.
 
 ## Development
 
-**Current Phase**: Phase 2 — Player Backend (TV Guide layout overhaul complete, video playback next)
+**Current Phase**: Phase 2 — Player Backend (schedule executor next, then streaming + WebSocket + native player in parallel)
 
 ### Project Structure
 
@@ -361,7 +355,6 @@ whatsOn/
 │   ├── css/style.css     # Dark TV theme, full-viewport guide layout
 │   └── js/               # Vanilla JS modules (guide, player, etc.)
 ├── config/               # Configuration files
-├── .agents/              # Development planning documents
 ├── docs/                 # Documentation
 └── archive/legacy-v1/    # Original C++ implementation
 ```

@@ -275,11 +275,7 @@ whatsOn runs on main server
 
 With this architecture, additional interfaces could include:
 
-- **Mobile App**: Dioxus mobile target or PWA
-- **TV Remote**: Simple IR remote control interface
-- **Voice Control**: Alexa/Google Assistant integration
 - **API Clients**: Custom scripts using REST API
-- **Home Assistant**: Integration with home automation
 
 ## Development Guidelines
 
