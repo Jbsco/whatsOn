@@ -504,6 +504,15 @@ pub fn Player() -> Element {
     let mut selected_channel = use_signal(|| Option::<String>::None);
     let mut is_playing = use_signal(|| false);
 
+    // Tick every second so position display advances in real time
+    let mut tick = use_signal(|| 0u32);
+    use_future(move || async move {
+        loop {
+            platform::sleep_secs(1).await;
+            tick.set(tick() + 1);
+        }
+    });
+
     // Fetch channels for channel selector
     let channels_resource = use_resource(api::get_channels);
 
@@ -518,6 +527,20 @@ pub fn Player() -> Element {
             }
         }
     });
+
+    // Compute live position for info panel (tick drives re-render)
+    let _tick = tick();
+    let player_position_info = match playback_resource.read().as_ref() {
+        Some(Some(playback)) => {
+            let elapsed = Utc::now()
+                .signed_duration_since(playback.block_start)
+                .num_seconds()
+                .max(0) as f64;
+            let position = elapsed.min(playback.duration_seconds);
+            Some((position, playback.duration_seconds))
+        }
+        _ => None,
+    };
 
     rsx! {
         Layout {
@@ -609,7 +632,9 @@ pub fn Player() -> Element {
                                         p { "Channel: {channel}" }
                                         p { "Program: {media.title}" }
                                         p { "Status: " if playback.is_playing { "Playing" } else { "Paused" } }
-                                        p { "Position: {format_duration(playback.position_seconds)} / {format_duration(playback.duration_seconds)}" }
+                                        if let Some((pos, dur)) = player_position_info {
+                                            p { "Position: {format_duration(pos)} / {format_duration(dur)}" }
+                                        }
                                     } else {
                                         p { "No media playing" }
                                     }
