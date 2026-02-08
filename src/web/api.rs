@@ -6,7 +6,7 @@ use axum::{
     extract::{Path, State},
     Json,
 };
-use chrono::Utc;
+use chrono::{TimeZone, Utc};
 use serde::Serialize;
 
 use crate::core::types::ChannelId;
@@ -95,12 +95,17 @@ pub async fn get_schedule(
     let media = state.db.get_all_media().await.map_err(|e| e.to_string())?;
 
     let generator = ScheduleGenerator::new(state.config.channels.clone(), media);
-    let start = Utc::now();
+    // Generate from midnight UTC to align with the executor's cached schedule
+    let now = Utc::now();
+    let day_start = now.date_naive().and_hms_opt(0, 0, 0).unwrap();
+    let start = Utc.from_local_datetime(&day_start).unwrap();
 
     let blocks = generator
         .generate_day_schedule(&ChannelId::new(&channel_id), start)
         .map_err(|e| e.to_string())?
         .into_iter()
+        // Only return blocks that haven't ended yet (current + future)
+        .filter(|b| b.end_time > now)
         .map(|b| BlockApiInfo {
             id: b.id.0,
             start_time: b.start_time.to_rfc3339(),

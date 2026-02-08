@@ -4,22 +4,31 @@
  ******************************************************************************/
 
 pub mod core;
-pub mod demo;
 pub mod frontend;
+
+#[cfg(not(target_arch = "wasm32"))]
 pub mod indexer;
 #[cfg(feature = "native-player")]
 pub mod player;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod schedule_engine;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod shared_state;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod utils;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod web;
 
 pub use core::*;
-pub use demo::*;
+#[cfg(not(target_arch = "wasm32"))]
 pub use indexer::*;
+#[cfg(not(target_arch = "wasm32"))]
 pub use schedule_engine::*;
+#[cfg(not(target_arch = "wasm32"))]
 pub use shared_state::*;
+#[cfg(not(target_arch = "wasm32"))]
 pub use utils::*;
+#[cfg(not(target_arch = "wasm32"))]
 pub use web::*;
 
 use thiserror::Error;

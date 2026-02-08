@@ -19,9 +19,6 @@ pub struct SharedAppState {
     /// Database connection
     pub db: MediaDatabase,
 
-    /// Whether running in demo mode (no real media files)
-    pub is_demo: bool,
-
     /// Current playback states for all channels
     pub playback_states: Arc<RwLock<HashMap<String, ChannelPlaybackState>>>,
 
@@ -69,13 +66,12 @@ pub enum StateUpdate {
 
 impl SharedAppState {
     /// Create new shared state
-    pub fn new(config: AppConfig, db: MediaDatabase, is_demo: bool) -> Self {
+    pub fn new(config: AppConfig, db: MediaDatabase) -> Self {
         let (update_tx, _) = broadcast::channel(100);
 
         Self {
             config,
             db,
-            is_demo,
             playback_states: Arc::new(RwLock::new(HashMap::new())),
             update_tx,
         }

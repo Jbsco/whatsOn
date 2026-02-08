@@ -80,8 +80,9 @@ pub enum WsServerMessage {
 }
 
 /// Timeline scale options for the Channel Guide
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq)]
 pub enum TimelineScale {
+    #[default]
     FourHours,
     EightHours,
     TwentyFourHours,
@@ -102,11 +103,5 @@ impl TimelineScale {
             TimelineScale::EightHours => TimelineScale::TwentyFourHours,
             TimelineScale::TwentyFourHours => TimelineScale::FourHours,
         }
-    }
-}
-
-impl Default for TimelineScale {
-    fn default() -> Self {
-        TimelineScale::FourHours
     }
 }

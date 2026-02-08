@@ -12,6 +12,7 @@ pub fn GuideGrid(
     scale: TimelineScale,
     selected_channel: Option<String>,
     on_channel_select: EventHandler<String>,
+    #[props(default)] on_scale_toggle: Option<EventHandler<()>>,
 ) -> Element {
     // Calculate time window
     let now = Utc::now();
@@ -47,15 +48,20 @@ pub fn GuideGrid(
                         window_start: window_start,
                         window_end: window_end,
                         is_selected: selected_channel.as_ref() == Some(&channel.id),
-                        on_select: on_channel_select.clone(),
+                        on_select: on_channel_select,
                     }
                 }
             }
 
-            // Timeline scale indicator
+            // Timeline scale indicator (click to cycle)
             div {
                 class: "timeline-scale-indicator",
-                title: "Press T to change",
+                title: "Press T or click to change",
+                onclick: move |_| {
+                    if let Some(handler) = on_scale_toggle.as_ref() {
+                        handler.call(());
+                    }
+                },
                 "{scale.duration_hours()}h"
             }
         }
@@ -76,7 +82,7 @@ fn TimeHeader(start: DateTime<Utc>, end: DateTime<Utc>, scale: TimelineScale) ->
 
     while current < end {
         markers.push(current);
-        current = current + Duration::hours(interval_hours);
+        current += Duration::hours(interval_hours);
     }
 
     rsx! {

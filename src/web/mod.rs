@@ -3,6 +3,7 @@
  ******************************************************************************/
 
 pub mod api;
+pub mod dioxus;
 pub mod handlers;
 pub mod streaming;
 pub mod websocket;
@@ -37,12 +38,12 @@ pub async fn start_server(state: AppState, port: u16) -> crate::Result<()> {
 /// Create the router with all routes
 fn create_router(state: AppState) -> Router {
     Router::new()
-        // Main pages
-        .route("/", get(handlers::index))
-        .route("/guide", get(handlers::tv_guide))
-        .route("/channel/:channel_id", get(handlers::channel_view))
-        .route("/player", get(handlers::player_view))
-        .route("/config", get(handlers::config_view))
+        // Dioxus SPA — serves the index.html for all page routes
+        .route("/", get(handlers::dioxus_index))
+        .route("/guide", get(handlers::dioxus_index))
+        .route("/channel/:channel_id", get(handlers::dioxus_index))
+        .route("/player", get(handlers::dioxus_index))
+        .route("/config", get(handlers::dioxus_index))
         // API endpoints
         .route("/api/channels", get(api::list_channels))
         .route("/api/channels/:channel_id/schedule", get(api::get_schedule))
@@ -54,8 +55,8 @@ fn create_router(state: AppState) -> Router {
         .route("/api/stream/:channel_id", get(streaming::stream_channel))
         // WebSocket for real-time updates
         .route("/ws", get(websocket::ws_handler))
-        // Static files
-        .nest_service("/static", get_service(ServeDir::new("static")))
+        // Dioxus WASM assets (built by `dx build --platform web`)
+        .nest_service("/assets", get_service(ServeDir::new("target/dx/whatson/release/web/public/assets")))
         // Add middleware
         .layer(CorsLayer::permissive())
         .layer(TraceLayer::new_for_http())

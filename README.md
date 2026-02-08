@@ -74,7 +74,7 @@ Try whatsOn immediately without any media files or configuration:
 cargo run -- --demo
 ```
 
-Then open http://localhost:8080 to see 5 demo channels with SMPTE test cards
+Then open http://localhost:3000 to see 5 demo channels with SMPTE test cards
 showing live program info. The schedule executor runs all channels deterministically
 — the Channel Guide shows what's playing now across all channels.
 
@@ -85,7 +85,7 @@ whatsOn includes a built-in web interface for accessing your TV scheduler from a
 ### Starting the Web Server
 
 ```bash
-# Start with web server on default port 8080
+# Start with web server on default port 3000
 ./target/release/whatson
 
 # Start on a custom port
@@ -98,8 +98,8 @@ whatsOn includes a built-in web interface for accessing your TV scheduler from a
 ### Accessing the Interface
 
 Once running, open your web browser and navigate to:
-- **Local**: http://localhost:8080
-- **Network**: http://<your-ip>:8080 (e.g., http://192.168.1.100:8080)
+- **Local**: http://localhost:3000
+- **Network**: http://<your-ip>:3000 (e.g., http://192.168.1.100:3000)
 
 ### Web Interface Features
 
@@ -124,7 +124,7 @@ After=network.target
 Type=simple
 User=media
 WorkingDirectory=/opt/whatson
-ExecStart=/opt/whatson/whatson --web-port 8080
+ExecStart=/opt/whatson/whatson --web-port 3000
 Restart=always
 
 [Install]

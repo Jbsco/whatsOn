@@ -16,7 +16,7 @@ The web interface provides:
 ```
 ┌─────────────────┐     HTTP/WebSocket      ┌─────────────────┐
 │   Web Browser   │◄───────────────────────►│  whatsOn Server │
-│  (Any Device)   │                         │   (Port 8080)   │
+│  (Any Device)   │                         │   (Port 3000)   │
 └─────────────────┘                         └────────┬────────┘
                                                       │
                         ┌─────────────────────────────┼──────────────┐
@@ -29,7 +29,7 @@ The web interface provides:
 
 ## Starting the Web Server
 
-### Default Port (8080)
+### Default Port (3000)
 
 ```bash
 ./target/release/whatson
@@ -51,15 +51,15 @@ The web interface provides:
 
 ```bash
 # With debug logging
-cargo run -- --web-port 8080 --log-level debug
+cargo run -- --web-port 3000 --log-level debug
 ```
 
 ## Accessing the Interface
 
 Once the server is running, access it via:
 
-- **Local**: http://localhost:8080
-- **Network**: http://<server-ip>:8080
+- **Local**: http://localhost:3000
+- **Network**: http://<server-ip>:3000
 
 To find your server's IP address:
 
@@ -205,7 +205,7 @@ Real-time updates via WebSocket at `/ws`:
 ### Connection
 
 ```javascript
-const ws = new WebSocket('ws://localhost:8080/ws');
+const ws = new WebSocket('ws://localhost:3000/ws');
 ```
 
 ### Messages
@@ -265,7 +265,7 @@ Type=simple
 User=media
 Group=media
 WorkingDirectory=/opt/whatson
-ExecStart=/opt/whatson/whatson --web-port 8080
+ExecStart=/opt/whatson/whatson --web-port 3000
 Restart=always
 RestartSec=10
 
@@ -293,8 +293,8 @@ FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y ffmpeg libsqlite3-0
 COPY --from=builder /app/target/release/whatson /usr/local/bin/
 COPY config/ /config/
-EXPOSE 8080
-CMD ["whatson", "--web-port", "8080"]
+EXPOSE 3000
+CMD ["whatson", "--web-port", "3000"]
 ```
 
 ### Synology NAS
@@ -339,10 +339,10 @@ channels:
 ### Recommended Setup
 ```bash
 # Restrict to local network only (example with ufw)
-sudo ufw allow from 192.168.1.0/24 to any port 8080
+sudo ufw allow from 192.168.1.0/24 to any port 3000
 
 # Or use SSH tunnel for remote access
-ssh -L 8080:localhost:8080 user@nas
+ssh -L 3000:localhost:3000 user@nas
 ```
 
 ### Future Security Features
@@ -357,18 +357,18 @@ ssh -L 8080:localhost:8080 user@nas
 
 1. Check if server is running:
    ```bash
-   curl http://localhost:8080/api/channels
+   curl http://localhost:3000/api/channels
    ```
 
 2. Check firewall:
    ```bash
    sudo ufw status
-   sudo iptables -L | grep 8080
+   sudo iptables -L | grep 3000
    ```
 
 3. Check port binding:
    ```bash
-   netstat -tlnp | grep 8080
+   netstat -tlnp | grep 3000
    ```
 
 ### Video Not Playing

@@ -209,18 +209,18 @@ fn ChannelViewer(channel_id: ChannelId) -> Element {
 ### Web Only (Current)
 
 ```bash
-./target/release/whatson --web-port 8080
+./target/release/whatson --web-port 3000
 ```
-- Web interface on port 8080
+- Web interface on port 3000
 - Executor runs, schedule advances
 - No native player window
 
 ### With Native Player (Phase 2.7)
 
 ```bash
-./target/release/whatson --web-port 8080 --features native-player
+./target/release/whatson --web-port 3000 --features native-player
 ```
-- Web server on port 8080
+- Web server on port 3000
 - Native MPV player window
 - Both observe the same executor
 

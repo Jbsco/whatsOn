@@ -72,11 +72,6 @@ pub async fn stream_channel(
     State(state): State<AppState>,
     Path(channel_id): Path<String>,
 ) -> Result<Response, StatusCode> {
-    // Demo mode has no real files to stream
-    if state.is_demo {
-        return Err(StatusCode::NOT_FOUND);
-    }
-
     // Get current playback state to find the file path
     let playback = state
         .get_playback_state(&channel_id)

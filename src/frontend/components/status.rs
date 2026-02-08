@@ -6,7 +6,7 @@ use chrono::Local;
 /// Current time display with live updating
 #[component]
 pub fn TimeDisplay() -> Element {
-    let mut current_time = use_signal(|| Local::now());
+    let mut current_time = use_signal(Local::now);
     
     // Update every second
     use_effect(move || {
