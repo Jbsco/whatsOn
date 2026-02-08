@@ -5,7 +5,7 @@
 Core domain models, media indexing (FFmpeg + SQLite), schedule generation
 engine, YAML configuration, CLI, and demo mode.
 
-## Phase 2: Player Backend — IN PROGRESS
+## Phase 2: Player Backend — COMPLETE
 
 Working video playback via web streaming and native player.
 
@@ -13,25 +13,12 @@ Working video playback via web streaming and native player.
 |------|--------|-------------|
 | 2.1 Web Interface | Complete | Axum server, HTML/CSS/JS frontend, TV Guide, REST API, WebSocket |
 | 2.2 Shared State | Complete | SharedAppState, broadcast channels, thread-safe playback state |
-| **2.3 Schedule Executor** | **Not started** | **Long-running tokio task maintaining "now playing" per channel. Deterministic: config + wall clock = current block + offset. Foundation for everything below.** |
-| 2.4 Demo Test Card | Not started | Static test card image in demo mode with program info overlay |
-| 2.5 Web Media Streaming | Not started | `GET /api/stream/:channel_id` with HTTP range requests, MIME detection |
-| 2.6 WebSocket Broadcasting | Not started | Wire WebSocket to executor state transitions, channel subscriptions, auto-reconnect |
-| 2.7 Native Player Backend | Not started | MPV-based player, reads files from disk, feature-gated (`--features native-player`) |
-| 2.8 Testing and Polish | In progress | Executor determinism tests, streaming tests, WebSocket integration tests |
-
-**Dependency graph** — after 2.3, tasks 2.4-2.7 can proceed in parallel:
-
-```
-2.3 Schedule Executor
- |
- +-- 2.4 Demo Test Card
- +-- 2.5 Web Media Streaming
- +-- 2.6 WebSocket Broadcasting
- +-- 2.7 Native Player Backend
- |
-2.8 Testing & Polish
-```
+| 2.3 Schedule Executor | Complete | Long-running tokio task maintaining "now playing" per channel. Deterministic: config + wall clock = current block + offset |
+| 2.4 Demo Test Card | Complete | SMPTE color bars test card in demo mode with live program info overlay |
+| 2.5 Web Media Streaming | Complete | ffmpeg transmux (MKV/AVI/etc. → fMP4, `-c copy`), live offset seeking, `GET /api/stream/:channel_id` |
+| 2.6 WebSocket Broadcasting | Complete | Executor state transitions, channel subscriptions, auto-reconnect with backoff |
+| 2.7 Native Player Backend | Complete | MPV-based player, reads files from disk, feature-gated (`--features native-player`) |
+| 2.8 Testing and Polish | Complete | 39 tests, 0 warnings, lint enforcement |
 
 ### Deployment Strategy
 
@@ -39,7 +26,8 @@ Working video playback via web streaming and native player.
   All viewers of a channel see the same content. Clients tune in independently.
 - **Deterministic scheduling**: Config + wall clock = current position.
   Server restart resumes immediately. No state file needed.
-- **Web path**: HTTP pages, WebSocket for live updates, `/api/stream/:channel_id` for video.
+- **Web path**: HTTP pages, WebSocket for live updates, `/api/stream/:channel_id`
+  for video (ffmpeg transmux to fragmented MP4, no re-encoding).
 - **Native path**: Reads files from disk directly. Feature-gated. Independent of web.
 - **Coexistence**: Both paths observe the executor. Neither owns playback.
 
@@ -60,6 +48,11 @@ native desktop from a single Rust codebase.
 - **Dynamic Schedule Updates**: Hot-reload config, file watcher, client notification
 - **Commercial Configuration**: Directory-based pool selection, repetition
   avoidance, timing controls, ability to disable per-channel
+- **Frame-Accurate Stream Seeking**: Re-encode only the initial GOP (from
+  preceding keyframe to exact target frame), then copy mode for the remainder.
+  Eliminates the current ~2-10s keyframe-snapping imprecision in web streaming
+  without full transcoding. Hardware acceleration (VAAPI/NVENC) for the
+  re-encode segment.
 
 ## Phase 5: Deployment and Distribution
 

@@ -174,6 +174,22 @@ Response:
 GET /api/channels/{channel_id}/current
 ```
 
+### Stream Channel Video
+```
+GET /api/stream/{channel_id}
+```
+
+Streams the current media for a channel via ffmpeg transmux. The source
+file (MKV, AVI, etc.) is remuxed to fragmented MP4 on the fly using
+`-c copy` (no re-encoding). Seeks to the executor's current offset via
+`-ss` so clients receive the live position immediately.
+
+Returns 404 in demo mode (no real files to stream).
+
+**Known limitation**: With `-c copy`, seeking snaps to the nearest
+keyframe (~2-10s depending on source encoding). Frame-accurate seeking
+is planned for Phase 4.
+
 ### Get Media Info
 ```
 GET /api/media/{media_id}
@@ -199,7 +215,7 @@ const ws = new WebSocket('ws://localhost:8080/ws');
 }
 ```
 
-**Channel Updates** (when media changes — not yet implemented):
+**Channel Updates** (on block transitions):
 ```json
 {
   "type": "channel_update",
@@ -209,7 +225,7 @@ const ws = new WebSocket('ws://localhost:8080/ws');
 }
 ```
 
-**Schedule Updates** (when schedule regenerates — not yet implemented):
+**Schedule Updates** (when schedule regenerates):
 ```json
 {
   "type": "schedule_update",
@@ -218,7 +234,17 @@ const ws = new WebSocket('ws://localhost:8080/ws');
 }
 ```
 
-> **Note**: Currently only `time_update` messages are sent. The `channel_update` and `schedule_update` message types are defined but the WebSocket handler does not yet subscribe to `SharedAppState` broadcasts.
+### Channel Subscriptions
+
+Clients can subscribe to specific channels to filter updates:
+
+```javascript
+ws.send('subscribe:80s-anime');    // receive updates for this channel
+ws.send('unsubscribe:80s-anime');  // stop receiving updates
+```
+
+With no subscriptions, the client receives updates for all channels.
+The client auto-reconnects with exponential backoff (1s → 30s cap).
 
 ## NAS Deployment
 
@@ -344,10 +370,10 @@ ssh -L 8080:localhost:8080 user@nas
 
 ### Video Not Playing
 
-1. Check browser console for errors
-2. Verify media files are accessible
-3. Check FFmpeg is installed
-4. Try different browser
+1. Check that `ffmpeg` is installed and on `$PATH` (required for streaming)
+2. Check browser console for errors
+3. Verify media files are accessible from the server
+4. Try different browser (Chrome/Firefox recommended)
 
 ### Slow Performance
 
@@ -395,5 +421,5 @@ ssh -L 8080:localhost:8080 user@nas
 ## Future Features
 
 - [ ] HTTPS support
-- [ ] Picture-in-picture support
 - [ ] EPG data import
+- [ ] Frame-accurate stream seeking (Phase 4)

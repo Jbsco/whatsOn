@@ -51,12 +51,12 @@ whatsOn is a TV scheduler application that emulates the classic TV guide channel
 
 **Phase 2: Player Backend** — COMPLETE
 
-See [.agents/ROADMAP.md](.agents/ROADMAP.md) for the full development plan.
+See [ROADMAP.md](ROADMAP.md) for the full development plan.
 
 ### What's Working
 
 - Schedule executor runs all channels deterministically (config + wall clock = current block)
-- Web media streaming with HTTP range requests
+- Web media streaming via ffmpeg transmux (MKV/AVI/etc. → fragmented MP4, no re-encoding)
 - WebSocket broadcasts state updates on block transitions
 - Demo mode with SMPTE test cards and live program info
 - Native player backend (MPV, feature-gated with `--features native-player`)
@@ -107,7 +107,7 @@ Once running, open your web browser and navigate to:
 - **Player** (`/player`): Full-screen player with channel selection and controls
 - **Configuration** (`/config`): Web-based configuration management
 - **Real-time Updates**: WebSocket with channel subscriptions and exponential backoff reconnect
-- **Media Streaming**: `GET /api/stream/:channel_id` with HTTP range requests and MIME detection
+- **Media Streaming**: `GET /api/stream/:channel_id` — ffmpeg transmux to fragmented MP4 with live offset seeking
 
 ### NAS Deployment
 

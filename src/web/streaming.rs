@@ -91,36 +91,42 @@ pub async fn stream_channel(
         return Err(StatusCode::NOT_FOUND);
     }
 
-    // Calculate offset into the current block, clamped to media duration
+    // Calculate offset into the current block with subsecond precision,
+    // clamped to media duration
     let now = Utc::now();
-    let block_offset = now
+    let offset_ms = now
         .signed_duration_since(block.start_time)
-        .num_seconds()
+        .num_milliseconds()
         .max(0);
-    let media_duration = block.primary_media.duration.num_seconds();
-    let offset_secs = if media_duration > 0 {
-        block_offset.min(media_duration.saturating_sub(1))
+    let offset_secs = offset_ms as f64 / 1000.0;
+    let media_duration_ms = block.primary_media.duration.num_milliseconds();
+    let media_duration = media_duration_ms as f64 / 1000.0;
+    let offset = if media_duration > 0.1 {
+        offset_secs.min(media_duration - 0.1)
     } else {
-        block_offset
+        offset_secs
     };
 
     info!(
-        "Streaming '{}' for channel '{}': block_offset={}s, media_duration={}s, seek={}s",
+        "Streaming '{}' for channel '{}': offset={:.1}s, duration={:.0}s",
         block.primary_media.display_name(),
         channel_id,
-        block_offset,
+        offset,
         media_duration,
-        offset_secs
     );
 
     // Spawn ffmpeg: transmux to fragmented MP4 from the current offset
-    // -ss before -i: fast input seeking (keyframe-accurate)
+    // -ss before -i: fast input seeking (starts on nearest keyframe, so
+    //   A/V are in sync from the first frame). Subsecond precision helps
+    //   ffmpeg pick the closest keyframe. Accuracy is limited to keyframe
+    //   intervals (~2-10s depending on source encoding). Frame-accurate
+    //   seeking would require re-encoding the initial GOP (future work).
     // -c copy: no re-encoding (source is h264+aac, browser-native)
     // -map: select only first video + audio (skip subtitles that break MP4)
     // -avoid_negative_ts make_zero: normalize timestamps after seek
     // -movflags: fragmented MP4 for streaming (no moov atom at end)
     // -f mp4 pipe:1: output to stdout
-    let offset_str = offset_secs.to_string();
+    let offset_str = format!("{:.3}", offset);
     let file_str = file_path.to_string_lossy();
     let mut child = Command::new("ffmpeg")
         .args([

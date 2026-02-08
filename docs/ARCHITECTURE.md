@@ -168,11 +168,12 @@ The application uses tokio for async operations:
 
 ## Future Extensions
 
-### Phase 2: Player Backend (in progress)
+### Phase 2: Player Backend — COMPLETE
 - Schedule executor (deterministic "now playing" per channel)
-- Web media streaming with range requests
-- WebSocket state broadcasting
+- Web media streaming via ffmpeg transmux (any container → fragmented MP4, `-c copy`)
+- WebSocket state broadcasting with channel subscriptions
 - Native player backend (MPV, feature-gated)
+- 39 tests, 0 warnings
 
 ### Phase 3: Frontend Rewrite (Dioxus)
 - Single Rust codebase for web (WASM) and desktop (native)
@@ -183,6 +184,7 @@ The application uses tokio for async operations:
 - EPG data integration
 - Dynamic schedule updates
 - Commercial configuration
+- Frame-accurate stream seeking (re-encode initial GOP)
 
 ## Design Principles
 
