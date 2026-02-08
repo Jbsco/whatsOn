@@ -220,7 +220,7 @@ pub async fn stream_channel(
     let mut child = Command::new("ffmpeg")
         .args(&args)
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| {
             warn!("Failed to spawn ffmpeg: {}", e);
@@ -231,6 +231,19 @@ pub async fn stream_channel(
         .stdout
         .take()
         .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    // Log ffmpeg stderr in background for diagnostics
+    if let Some(stderr) = child.stderr.take() {
+        let ch_id = channel_id.clone();
+        tokio::spawn(async move {
+            use tokio::io::AsyncReadExt;
+            let mut buf = String::new();
+            let mut reader = tokio::io::BufReader::new(stderr);
+            if reader.read_to_string(&mut buf).await.is_ok() && !buf.is_empty() {
+                warn!("ffmpeg stderr [{}]: {}", ch_id, buf.trim());
+            }
+        });
+    }
 
     let stream = ReaderStream::new(stdout);
 
