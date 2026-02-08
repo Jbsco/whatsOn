@@ -73,7 +73,7 @@ pub async fn list_channels(State(state): State<AppState>) -> Json<ChannelListRes
             id: c.id.0.clone(),
             name: c.name.clone(),
             schedule_type: format!("{:?}", c.template),
-            block_duration: c.block_duration().num_minutes(),
+            block_duration: c.block_duration().map(|d| d.num_minutes()).unwrap_or(0),
         })
         .collect();
 

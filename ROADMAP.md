@@ -17,7 +17,7 @@ Working video playback via web streaming and native player.
 | 2.5 Web Media Streaming | Complete | ffmpeg transmux/transcode, live offset seeking, `GET /api/stream/:channel_id` |
 | 2.6 WebSocket Broadcasting | Complete | Executor state transitions, channel subscriptions, auto-reconnect with backoff |
 | 2.7 Native Player Backend | Complete | MPV IPC backend + PlayerBackend trait, feature-gated (`--features native-player`) |
-| 2.8 Testing and Polish | Complete | 36 tests, 0 warnings, lint enforcement |
+| 2.8 Testing and Polish | Complete | 40 tests, 0 warnings, lint enforcement |
 
 ### Deployment Strategy
 
@@ -68,7 +68,24 @@ support, and hardened the streaming pipeline.
 - **Video Retry Cap**: Error retry capped at 20 attempts with "Please
   stand by" overlay
 
-## Phase 4: Extended Features
+## Phase 4: Extended Features — IN PROGRESS
+
+### 4.0 Auto Block Duration — COMPLETE
+
+`block_duration: "auto"` for gap-free commercial-free scheduling. When set
+to `"auto"`, each block's duration matches the media's actual duration —
+no dead gaps, episodes play back-to-back continuously.
+
+- `block_duration` type changed from `chrono::Duration` to
+  `Option<chrono::Duration>` in Serialized and Marathon template variants
+- YAML `"auto"` deserializes to `None` via `option_duration_serde` module
+- Generator uses sequential `block_index` for slot selection when auto,
+  time-based `calculate_slot_index` when fixed
+- Minimum 30s block duration floor prevents infinite loops
+- Guide grid correctly renders proportional blocks sized to actual episode
+  lengths — no uniform padding
+
+### Planned
 
 - **EPG / Metadata Enrichment**: XMLTV import, episode descriptions,
   season/episode numbers, original air dates. Enriched metadata feeds
