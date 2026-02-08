@@ -515,11 +515,11 @@ pub fn Player() -> Element {
                     div {
                         class: "video-container",
 
-                        // Video player
+                        // Video player — always autoplay when a channel is selected
                         if let Some(channel_id) = selected_channel.read().clone() {
                             VideoPlayer {
                                 channel_id: channel_id,
-                                autoplay: *is_playing.read(),
+                                autoplay: true,
                                 show_controls: true,
                             }
                         } else {
@@ -558,11 +558,12 @@ pub fn Player() -> Element {
                                 class: "channel-select",
                                 onchange: move |evt| {
                                     let value = evt.value();
-                                    is_playing.set(false);
                                     if value.is_empty() {
+                                        is_playing.set(false);
                                         selected_channel.set(None);
                                     } else {
                                         selected_channel.set(Some(value));
+                                        is_playing.set(true);
                                     }
                                 },
                                 option { value: "", "Select Channel..." }

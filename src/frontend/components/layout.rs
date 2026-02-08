@@ -10,9 +10,7 @@ pub fn Layout(children: Element) -> Element {
         div {
             class: "app-container",
             Header {}
-            main {
-                {children}
-            }
+            {children}
             Footer {}
         }
     }

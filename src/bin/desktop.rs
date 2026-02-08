@@ -60,6 +60,7 @@ async fn start_web_server(
 ) -> anyhow::Result<()> {
     use whatson::core::config::AppConfig as CoreConfig;
     use whatson::indexer::database::MediaDatabase;
+    use whatson::schedule_engine::executor::ScheduleExecutor;
     use whatson::shared_state::SharedAppState;
 
     let path = config_path.unwrap_or_else(|| PathBuf::from("config/channels.yaml"));
@@ -91,6 +92,14 @@ async fn start_web_server(
     let db = MediaDatabase::new(&config.app.database_path).await?;
 
     let state = SharedAppState::new(config, db);
+
+    // Start schedule executor (generates schedules and tracks playback position)
+    let executor_state = state.clone();
+    tokio::spawn(async move {
+        let mut executor = ScheduleExecutor::new(executor_state);
+        executor.initialize().await;
+        executor.run().await;
+    });
 
     println!("Starting web server on port {}...", web_port);
     let _ = whatson::web::spawn_server(state, web_port).await;
