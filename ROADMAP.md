@@ -44,12 +44,32 @@ and native desktop from a single Rust codebase.
 - Video error retry with "Please stand by" overlay
 - SPA routing: Axum serves index.html for all unmatched paths
 
+## Phase 3.5: Stability and Polish
+
+- **Desktop Crash Investigation**: Desktop app freezes after extended use.
+  Likely resource leak (ffmpeg child processes, broadcast channel backpressure,
+  or Dioxus event loop interaction). Affects web server stability too since
+  they share a process in desktop mode.
+- **Status Frame Improvements**: Clock, channel info, and progress panels
+  need refinement — live data updates, richer metadata display, and
+  potentially weather data integration (real-time or static weather widget).
+- **UI Tweaks**: Ongoing layout and visual polish across guide, channel,
+  and player views.
+
 ## Phase 4: Extended Features
 
-- **EPG Data Import**: XMLTV format, episode metadata enrichment
-- **Dynamic Schedule Updates**: Hot-reload config, file watcher, client notification
+- **EPG / Metadata Enrichment**: XMLTV import, episode descriptions,
+  season/episode numbers, original air dates. Enriched metadata feeds
+  into the status frame (episode info, show descriptions) and guide
+  (program details on hover/select).
+- **Configuration GUI**: Graphical channel editor — create/edit channel
+  YAML from the web or desktop UI. Media source browser, schedule template
+  picker, and re-index trigger from the GUI. Eliminates manual YAML editing
+  for common tasks.
+- **Dynamic Schedule Updates**: Hot-reload config, file watcher, client
+  notification. Pairs with the config GUI for live editing.
 - **Commercial Configuration**: Directory-based pool selection, repetition
-  avoidance, timing controls, ability to disable per-channel
+  avoidance, timing controls, ability to disable per-channel.
 - **Web Audio/Subtitle Track Selection**: Use ffprobe to resolve
   `audio_language` and `subtitle_language` config fields to track indices,
   then pass to ffmpeg via `-map 0:a:N`. Subtitle extraction to WebVTT
@@ -60,6 +80,16 @@ and native desktop from a single Rust codebase.
   Eliminates the current ~2-10s keyframe-snapping imprecision in web streaming
   without full transcoding. Hardware acceleration (VAAPI/NVENC) for the
   re-encode segment.
+
+## Phase 4.5: Code Health
+
+- **Source Audit**: Remove dead code, simplify overly complex paths,
+  reduce module coupling. Tease out potential bugs from stale logic
+  left over from demo mode removal and frontend rewrite.
+- **Refactor for Maintainability**: Consolidate shared patterns, improve
+  error handling consistency, ensure all public APIs are intentional.
+- **Test Coverage**: Fill gaps in integration testing, particularly
+  around streaming lifecycle, executor edge cases, and frontend API client.
 
 ## Phase 5: Deployment and Distribution
 
