@@ -44,17 +44,29 @@ and native desktop from a single Rust codebase.
 - Video error retry with "Please stand by" overlay
 - SPA routing: Axum serves index.html for all unmatched paths
 
-## Phase 3.5: Stability and Polish
+## Phase 3.5: Stability — COMPLETE
 
-- **Desktop Crash Investigation**: Desktop app freezes after extended use.
-  Likely resource leak (ffmpeg child processes, broadcast channel backpressure,
-  or Dioxus event loop interaction). Affects web server stability too since
-  they share a process in desktop mode.
-- **Status Frame Improvements**: Clock, channel info, and progress panels
-  need refinement — live data updates, richer metadata display, and
-  potentially weather data integration (real-time or static weather widget).
-- **UI Tweaks**: Ongoing layout and visual polish across guide, channel,
-  and player views.
+Fixed resource leaks causing desktop freeze, added mobile browser video
+support, and hardened the streaming pipeline.
+
+- **Resource Leak Fixes**: Three compounding leaks identified and fixed:
+  - ffmpeg zombie processes: spawned reaper task (`child.wait()`) for every
+    ffmpeg process — SIGPIPE on client disconnect triggers clean exit
+  - Orphaned timer tasks: replaced `use_effect` + `spawn` infinite loops
+    with `use_future` (lifecycle-aware, dropped on component unmount)
+  - Executor shutdown: `CancellationToken` passed to executor `run()` loop,
+    cancelled on desktop app close and Ctrl+C
+- **MSE Video Player**: Media Source Extensions streaming for universal
+  browser compatibility (including Firefox Android over HTTP LAN):
+  - Progressive enhancement: try `<video src>` first (fast on desktop),
+    fall back to MSE after 3 seconds if `readyState` stays 0
+  - Chunked streaming via `fetch()` + `ReadableStream` → `SourceBuffer`
+  - Firefox Android workaround: poll `v.buffered` + seek to `currentTime=0`
+    to kick decoder when `updateend` never fires
+- **Diagnostic Endpoints**: `/test/signal` (fMP4 test pattern) and
+  `/test/:channel_id` (plain HTML diagnostic page with fetch/MSE tests)
+- **Video Retry Cap**: Error retry capped at 20 attempts with "Please
+  stand by" overlay
 
 ## Phase 4: Extended Features
 

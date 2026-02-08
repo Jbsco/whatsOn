@@ -59,7 +59,7 @@ whatsOn is a TV scheduler application that emulates the classic TV guide channel
 
 **Phase 3.5: Stability** — COMPLETE
 
-See [.agents/ROADMAP.md](.agents/ROADMAP.md) for the full development plan.
+See [ROADMAP.md](ROADMAP.md) for the full development plan.
 
 ### What's Working
 
