@@ -1,19 +1,23 @@
 /*******************************************************************************
  *  Web Module - Web server and interface for whatsOn
+ *
+ *  Serves the Dioxus WASM frontend (built by `dx build --platform web`)
+ *  alongside REST API, media streaming, and WebSocket endpoints.
  ******************************************************************************/
 
 pub mod api;
-pub mod dioxus;
 pub mod handlers;
 pub mod streaming;
 pub mod websocket;
 
-use axum::{
-    routing::{get, get_service},
-    Router,
-};
+use axum::{routing::get, Router};
 use std::net::SocketAddr;
-use tower_http::{cors::CorsLayer, services::ServeDir, trace::TraceLayer};
+use std::path::PathBuf;
+use tower_http::{
+    cors::CorsLayer,
+    services::ServeDir,
+    trace::TraceLayer,
+};
 use tracing::info;
 
 use crate::shared_state::SharedAppState;
@@ -37,30 +41,63 @@ pub async fn start_server(state: AppState, port: u16) -> crate::Result<()> {
 
 /// Create the router with all routes
 fn create_router(state: AppState) -> Router {
-    Router::new()
-        // Dioxus SPA — serves the index.html for all page routes
-        .route("/", get(handlers::dioxus_index))
-        .route("/guide", get(handlers::dioxus_index))
-        .route("/channel/:channel_id", get(handlers::dioxus_index))
-        .route("/player", get(handlers::dioxus_index))
-        .route("/config", get(handlers::dioxus_index))
-        // API endpoints
+    // API + WebSocket routes (these take priority over static files)
+    let mut router = Router::new()
         .route("/api/channels", get(api::list_channels))
-        .route("/api/channels/:channel_id/schedule", get(api::get_schedule))
+        .route(
+            "/api/channels/:channel_id/schedule",
+            get(api::get_schedule),
+        )
         .route(
             "/api/channels/:channel_id/current",
             get(api::get_current_media),
         )
         .route("/api/media/:media_id", get(api::get_media_info))
         .route("/api/stream/:channel_id", get(streaming::stream_channel))
-        // WebSocket for real-time updates
         .route("/ws", get(websocket::ws_handler))
-        // Dioxus WASM assets (built by `dx build --platform web`)
-        .nest_service("/assets", get_service(ServeDir::new("target/dx/whatson/release/web/public/assets")))
-        // Add middleware
+        .with_state(state);
+
+    // Serve Dioxus WASM build output if available, otherwise show setup page
+    if let Some(dist_path) = find_wasm_dist() {
+        info!("Serving Dioxus web app from {:?}", dist_path);
+        let index_html = std::fs::read_to_string(dist_path.join("index.html"))
+            .expect("index.html must be readable");
+        // Serve static assets (WASM, JS, CSS) from the dist directory
+        router = router.nest_service("/assets", ServeDir::new(dist_path.join("assets")));
+        router = router.nest_service("/wasm", ServeDir::new(dist_path.join("wasm")));
+        // SPA fallback: serve index.html with 200 for all unmatched routes
+        // so Dioxus client-side router handles /guide, /player, etc.
+        router = router.fallback(move || {
+            let html = index_html.clone();
+            async { axum::response::Html(html) }
+        });
+    } else {
+        info!("No WASM build found. Run 'dx build --platform web' to build the web frontend.");
+        info!("API endpoints are still available at /api/*");
+        router = router.fallback(handlers::setup_instructions);
+    }
+
+    router
         .layer(CorsLayer::permissive())
         .layer(TraceLayer::new_for_http())
-        .with_state(state)
+}
+
+/// Find the Dioxus WASM build output directory
+fn find_wasm_dist() -> Option<PathBuf> {
+    let candidates = [
+        "target/dx/whatson-web/release/web/public",
+        "target/dx/whatson-web/debug/web/public",
+        "target/dx/whatson/release/web/public",
+        "target/dx/whatson/debug/web/public",
+        "dist",
+    ];
+    for candidate in &candidates {
+        let path = PathBuf::from(candidate);
+        if path.join("index.html").exists() {
+            return Some(path);
+        }
+    }
+    None
 }
 
 /// Start web server in background task

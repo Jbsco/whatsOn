@@ -23,7 +23,22 @@ pub fn api_base_url() -> String {
     API_BASE_URL
         .get()
         .cloned()
-        .unwrap_or_else(|| "http://localhost:3000".to_string())
+        .unwrap_or_else(default_api_base_url)
+}
+
+/// Default API base URL: empty for WASM (relative to same origin), localhost for native
+fn default_api_base_url() -> String {
+    #[cfg(target_arch = "wasm32")]
+    {
+        // WASM runs in the browser, served from the same Axum server.
+        // Empty base means relative URLs ("/api/..."), which the browser
+        // fetch API resolves against the current origin automatically.
+        String::new()
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        "http://localhost:3000".to_string()
+    }
 }
 
 /// WhatsOn API error type

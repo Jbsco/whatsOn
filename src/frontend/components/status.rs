@@ -1,5 +1,6 @@
 //! Status panel components for the guide page
 
+use crate::frontend::platform;
 use dioxus::prelude::*;
 use chrono::Local;
 
@@ -12,7 +13,7 @@ pub fn TimeDisplay() -> Element {
     use_effect(move || {
         spawn(async move {
             loop {
-                tokio::time::sleep(tokio::time::Duration::from_secs(1)).await;
+                platform::sleep_secs(1).await;
                 current_time.set(Local::now());
             }
         });

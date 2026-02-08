@@ -1,5 +1,5 @@
 [application]
-name = "whatson"
+name = "whatson-web"
 default_platform = "web"
 
 [web.app]

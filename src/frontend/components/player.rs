@@ -7,19 +7,20 @@ use dioxus::prelude::*;
 #[component]
 pub fn VideoPlayer(
     channel_id: String,
-    #[props(default = false)] autoplay: bool,
+    #[props(default = true)] autoplay: bool,
     #[props(default = true)] show_controls: bool,
-    #[props(default = true)] muted: bool,
+    #[props(default = false)] muted: bool,
 ) -> Element {
-    let mut is_tuned = use_signal(|| false);
     let stream_url = format!("{}/api/stream/{}", api::api_base_url(), channel_id);
+    let video_id = format!("video-player-{}", channel_id);
+    let video_id_play = video_id.clone();
 
     rsx! {
         div {
             class: "video-wrapper",
 
             video {
-                id: "video-player-{channel_id}",
+                id: "{video_id}",
                 class: "video-element",
                 controls: show_controls,
                 autoplay: autoplay,
@@ -27,18 +28,16 @@ pub fn VideoPlayer(
                 src: "{stream_url}",
                 preload: "auto",
                 playsinline: true,
-            }
-
-            // Tune-in overlay (shown until user clicks)
-            if !*is_tuned.read() {
-                div {
-                    class: "tune-in-overlay",
-                    onclick: move |_| is_tuned.set(true),
-                    button {
-                        class: "tune-in-btn",
-                        "Tune In"
+                onmounted: move |_| {
+                    if autoplay {
+                        let vid_id = video_id_play.clone();
+                        let js = format!(
+                            "var v = document.getElementById('{}'); if(v) v.play().catch(function(){{}});",
+                            vid_id
+                        );
+                        document::eval(&js);
                     }
-                }
+                },
             }
         }
     }
@@ -82,8 +81,8 @@ pub fn PipPlayer(
                 if let Some(id) = channel_id.clone() {
                     VideoPlayer {
                         channel_id: id,
-                        autoplay: true,
                         show_controls: false,
+                        muted: muted_value,
                     }
                 } else {
                     // Placeholder when no channel selected

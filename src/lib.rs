@@ -44,6 +44,7 @@ pub enum WhatsOnError {
     #[error("Schedule generation error: {0}")]
     Scheduling(String),
 
+    #[cfg(not(target_arch = "wasm32"))]
     #[error("Database error: {0}")]
     Database(#[from] sqlx::Error),
 
