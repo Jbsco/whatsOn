@@ -25,6 +25,13 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // Update time indicator every 30 seconds
     setInterval(updateTimeIndicators, 30000);
+
+    // Channel selection via data attributes (avoids inline JS escaping issues)
+    document.querySelectorAll('.channel-info').forEach(el => {
+        el.addEventListener('click', () => {
+            selectChannel(el.dataset.channelId, el.dataset.channelName);
+        });
+    });
 });
 
 // Hotkey: T toggles timeline scale
@@ -307,9 +314,15 @@ async function showPipVideo(channelId) {
     if (placeholder) placeholder.style.display = 'none';
     video.style.display = '';
 
-    // Set source and play (muted PIP preview)
+    // Switch to new channel stream
+    // pause → set src → load (resets pipeline with new source) → play on ready
+    video.pause();
     video.src = `/api/stream/${channelId}`;
-    video.play();
+    video.load();
+    video.oncanplay = () => {
+        video.oncanplay = null;
+        video.play().catch(() => {});
+    };
 
     // Fetch current show info
     try {

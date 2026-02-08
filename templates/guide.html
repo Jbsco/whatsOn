@@ -111,7 +111,7 @@
                     <div class="guide-body">
                         {% for channel in channels %}
                         <div class="guide-row" data-channel="{{ channel.id }}">
-                            <div class="channel-info" onclick="selectChannel('{{ channel.id }}', '{{ channel.name }}')">
+                            <div class="channel-info" data-channel-id="{{ channel.id }}" data-channel-name="{{ channel.name }}">
                                 <span class="channel-number">{{ loop.index }}</span>
                                 <span class="channel-name" title="{{ channel.name }}">{{ channel.name }}</span>
                             </div>
