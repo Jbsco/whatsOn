@@ -6,9 +6,10 @@ use dioxus::prelude::*;
 
 /// Video player with controls and automatic error retry.
 ///
-/// Uses MSE (Media Source Extensions) for universal browser compatibility,
-/// including Firefox Android where `<video src>` doesn't work for piped streams.
-/// Falls back to direct `src` if MSE is unavailable.
+/// Tries direct `<video src>` first (fast, zero-latency on desktop browsers).
+/// If the video stalls (readyState stays 0 — Firefox Android over HTTP LAN),
+/// automatically falls back to MSE (Media Source Extensions) with chunked
+/// streaming via ReadableStream.
 #[component]
 pub fn VideoPlayer(
     channel_id: String,
@@ -44,110 +45,124 @@ pub fn VideoPlayer(
                 id: "{video_id}",
                 class: if error_state { "video-element video-hidden" } else { "video-element" },
                 controls: show_controls,
+                autoplay: autoplay,
                 muted: muted,
                 playsinline: true,
+                preload: "auto",
+                src: "{stream_url}",
                 onmounted: move |_| {
                     let vid_id = video_id_mse.clone();
                     let url = stream_url.clone();
                     let auto = autoplay;
-                    // MSE streaming player with fallback to direct src.
-                    // Chunked append via ReadableStream — works on all browsers
-                    // including Firefox Android where <video src> fails for streams.
+                    // Try direct <video src> first (fast on desktop).
+                    // If readyState stays 0 after 3s (Firefox Android), switch to MSE.
                     let js = format!(
                         r#"(function() {{
     var v = document.getElementById('{vid}');
     if (!v) return;
-    // Clean up any prior MSE session on this element
     if (v._mseCleanup) {{ try {{ v._mseCleanup(); }} catch(e) {{}} }}
 
-    if (!window.MediaSource || !MediaSource.isTypeSupported('video/mp4; codecs="avc1.640028,mp4a.40.2"')) {{
-        // Fallback: direct src (works on desktop browsers)
-        v.src = '{url}';
-        v.preload = 'auto';
-        if ({auto}) v.play().catch(function() {{ v.muted=true; v.play().catch(function(){{}}); }});
-        return;
+    // Try autoplay with the already-set src
+    if ({auto}) v.play().catch(function() {{ v.muted=true; v.play().catch(function(){{}}); }});
+
+    // Check if direct src works — if readyState advances, we're good
+    var checks = 0;
+    var srcCheck = setInterval(function() {{
+        checks++;
+        if (v.readyState > 0) {{
+            // Direct src is working (desktop browsers)
+            clearInterval(srcCheck);
+            return;
+        }}
+        if (checks >= 6) {{
+            // 3 seconds elapsed with readyState=0 — direct src failed.
+            // Switch to MSE if available.
+            clearInterval(srcCheck);
+            startMSE(v, '{url}', {auto});
+        }}
+    }}, 500);
+
+    function startMSE(v, url, auto) {{
+        if (!window.MediaSource || !MediaSource.isTypeSupported('video/mp4; codecs="avc1.640028,mp4a.40.2"')) {{
+            return; // No MSE support, stay with direct src
+        }}
+
+        var mime = 'video/mp4; codecs="avc1.640028,mp4a.40.2"';
+        var ms = new MediaSource();
+        var abortCtrl = new AbortController();
+        v.src = URL.createObjectURL(ms);
+
+        v._mseCleanup = function() {{
+            abortCtrl.abort();
+            try {{ if (ms.readyState === 'open') ms.endOfStream(); }} catch(e) {{}}
+        }};
+
+        ms.addEventListener('sourceopen', function() {{
+            var sb;
+            try {{ sb = ms.addSourceBuffer(mime); }} catch(e) {{ return; }}
+
+            var started = false;
+            var queue = [];
+            var appending = false;
+
+            function tryAppend() {{
+                if (appending || queue.length === 0) return;
+                if (ms.readyState !== 'open') return;
+                appending = true;
+                try {{ sb.appendBuffer(queue.shift()); }} catch(e) {{ appending = false; }}
+            }}
+
+            // Poll for buffer fill — workaround for Firefox Android where
+            // sb.updating stays true and updateend never fires
+            var poll = setInterval(function() {{
+                if (started) {{ clearInterval(poll); return; }}
+                if (v.buffered.length > 0 && v.buffered.end(0) > 0.1) {{
+                    started = true;
+                    clearInterval(poll);
+                    try {{ v.currentTime = 0; }} catch(e) {{}}
+                    if (auto) v.play().catch(function() {{ v.muted=true; v.play().catch(function(){{}}); }});
+                }}
+            }}, 200);
+
+            // Standard updateend path (Chrome/Safari/desktop Firefox)
+            sb.addEventListener('updateend', function() {{
+                appending = false;
+                if (!started && v.buffered.length > 0 && v.buffered.end(0) > 0.1) {{
+                    started = true;
+                    clearInterval(poll);
+                    if (auto) v.play().catch(function() {{ v.muted=true; v.play().catch(function(){{}}); }});
+                }}
+                tryAppend();
+            }});
+
+            fetch(url, {{ signal: abortCtrl.signal }}).then(function(r) {{
+                if (!r.ok || !r.body) {{
+                    v.dispatchEvent(new Event('error'));
+                    return;
+                }}
+                var reader = r.body.getReader();
+                function pump() {{
+                    reader.read().then(function(result) {{
+                        if (result.done) {{
+                            var fin = setInterval(function() {{
+                                if (!sb.updating && queue.length === 0) {{
+                                    clearInterval(fin);
+                                    try {{ if (ms.readyState === 'open') ms.endOfStream(); }} catch(e) {{}}
+                                }}
+                            }}, 100);
+                            return;
+                        }}
+                        queue.push(result.value);
+                        tryAppend();
+                        pump();
+                    }}).catch(function() {{}});
+                }}
+                pump();
+            }}).catch(function(e) {{
+                if (e.name !== 'AbortError') v.dispatchEvent(new Event('error'));
+            }});
+        }});
     }}
-
-    var mime = 'video/mp4; codecs="avc1.640028,mp4a.40.2"';
-    var ms = new MediaSource();
-    var abortCtrl = new AbortController();
-    v.src = URL.createObjectURL(ms);
-
-    v._mseCleanup = function() {{
-        abortCtrl.abort();
-        try {{ if (ms.readyState === 'open') ms.endOfStream(); }} catch(e) {{}}
-    }};
-
-    ms.addEventListener('sourceopen', function() {{
-        var sb;
-        try {{ sb = ms.addSourceBuffer(mime); }} catch(e) {{
-            v.src = '{url}'; if ({auto}) v.play().catch(function(){{}}); return;
-        }}
-
-        var started = false;
-        var queue = [];
-        var appending = false;
-
-        function tryAppend() {{
-            if (appending || queue.length === 0) return;
-            if (ms.readyState !== 'open') return;
-            appending = true;
-            try {{ sb.appendBuffer(queue.shift()); }} catch(e) {{ appending = false; }}
-        }}
-
-        // Poll for buffer + start playback (workaround for Firefox Android
-        // where sb.updating stays true and updateend doesn't fire)
-        var poll = setInterval(function() {{
-            if (started) {{ clearInterval(poll); return; }}
-            if (v.buffered.length > 0 && v.buffered.end(0) > 0.1) {{
-                started = true;
-                clearInterval(poll);
-                // Kick Firefox's decoder
-                try {{ v.currentTime = 0; }} catch(e) {{}}
-                if ({auto}) v.play().catch(function() {{ v.muted=true; v.play().catch(function(){{}}); }});
-            }}
-        }}, 200);
-
-        // Also listen for normal updateend (works on Chrome/Safari/desktop Firefox)
-        sb.addEventListener('updateend', function() {{
-            appending = false;
-            if (!started && v.buffered.length > 0 && v.buffered.end(0) > 0.1) {{
-                started = true;
-                clearInterval(poll);
-                if ({auto}) v.play().catch(function() {{ v.muted=true; v.play().catch(function(){{}}); }});
-            }}
-            tryAppend();
-        }});
-
-        // Fetch stream and read chunks via ReadableStream
-        fetch('{url}', {{ signal: abortCtrl.signal }}).then(function(r) {{
-            if (!r.ok || !r.body) {{
-                v.dispatchEvent(new Event('error'));
-                return;
-            }}
-            var reader = r.body.getReader();
-            function pump() {{
-                reader.read().then(function(result) {{
-                    if (result.done) {{
-                        // Wait for pending appends, then signal end
-                        var fin = setInterval(function() {{
-                            if (!sb.updating && queue.length === 0) {{
-                                clearInterval(fin);
-                                try {{ if (ms.readyState === 'open') ms.endOfStream(); }} catch(e) {{}}
-                            }}
-                        }}, 100);
-                        return;
-                    }}
-                    queue.push(result.value);
-                    tryAppend();
-                    pump();
-                }}).catch(function() {{}});
-            }}
-            pump();
-        }}).catch(function(e) {{
-            if (e.name !== 'AbortError') v.dispatchEvent(new Event('error'));
-        }});
-    }});
 }})()"#,
                         vid = vid_id,
                         url = url,
