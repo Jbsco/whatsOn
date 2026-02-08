@@ -8,11 +8,14 @@ whatsOn v2.0 is built with a modular, layered architecture designed for reliabil
 
 ```
 ┌─────────────────────────────────────────────────────────────┐
-│                      UI Layer (Phase 4)                     │
-│                      (Iced GUI Framework)                   │
+│                     Client Layer                            │
+│  Web (Axum + templates + JS)  |  Native (Dioxus, Phase 3)  │
+├─────────────────────────────────────────────────────────────┤
+│                    Web / API Layer                          │
+│   (Axum routes, REST API, WebSocket, HTTP streaming)        │
 ├─────────────────────────────────────────────────────────────┤
 │                   Schedule Engine Layer                     │
-│    (Schedule generation, gap resolution, playback state)    │
+│  (Generation, gap resolution, executor, playback state)     │
 ├─────────────────────────────────────────────────────────────┤
 │                    Indexer Layer                            │
 │    (Media scanning, metadata extraction, persistence)       │
@@ -105,6 +108,12 @@ The indexer discovers and catalogs media files:
    - Position tracking
    - Pause/resume handling
 
+4. **Executor** (`executor.rs`) — Phase 2.3
+   - Long-running tokio task, one per server
+   - Maintains "now playing" per channel deterministically
+   - Broadcasts StateUpdate on block transitions
+   - Foundation for streaming, WebSocket, and native player
+
 ## Configuration
 
 Configuration is handled via YAML files with strong typing:
@@ -159,21 +168,22 @@ The application uses tokio for async operations:
 
 ## Future Extensions
 
-### Phase 2: Player Backend
-- VLC/GStreamer integration
-- Playback state persistence
-- Timestamp seeking
+### Phase 2: Player Backend (in progress)
+- Schedule executor (deterministic "now playing" per channel)
+- Web media streaming with range requests
+- WebSocket state broadcasting
+- Native player backend (MPV, feature-gated)
 
-### Phase 3: Advanced Scheduling
+### Phase 3: Frontend Rewrite (Dioxus)
+- Single Rust codebase for web (WASM) and desktop (native)
+- Replaces Askama templates and vanilla JS
+- Shared types with backend
+
+### Phase 4: Advanced Features
 - EPG data integration
 - Dynamic schedule updates
-- Recording/playback history
-
-### Phase 4: GUI
-- Iced-based desktop application
-- TV guide grid view
-- Video preview pane
-- Info panel
+- Recording/DVR
+- Playback history
 
 ## Design Principles
 

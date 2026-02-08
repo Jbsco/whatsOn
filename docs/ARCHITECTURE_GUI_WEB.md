@@ -1,59 +1,71 @@
-# Architecture: Web Interface and GUI Coexistence
+# Architecture: Web Interface and Native Desktop Coexistence
 
 ## Overview
 
-whatsOn v2.0 is designed to support multiple user interfaces that share the same underlying application state. This document explains how the web interface (implemented now) and the future Iced-based GUI (Phase 4) will coexist and interact.
+whatsOn is designed to support multiple user interfaces that observe the same
+schedule executor state. This document explains how the web interface
+(implemented now), the future Dioxus-based frontend (Phase 3), and native
+desktop playback coexist.
+
+The core principle is the **broadcast TV model**: channels are always running.
+There is no per-user session. All viewers of a channel see the same content.
+Clients tune in and out independently.
 
 ## Architecture Diagram
 
 ```
-┌─────────────────────────────────────────────────────────────────────┐
-│                         User Interfaces                             │
-├──────────────────────────┬──────────────────────────────────────────┤
-│     Web Interface        │         Iced GUI (Phase 4)               │
-│   (Any device/browser)   │      (Native desktop app)                │
-│                          │                                          │
-│  ┌────────────────────┐  │  ┌──────────────────────────────────┐   │
-│  │   Web Browser      │  │  │        Iced Application          │   │
-│  │  ┌──────────────┐  │  │  │  ┌──────────┐  ┌──────────────┐  │   │
-│  │  │  HTML/JS     │  │  │  │  │ TV Guide │  │   Player     │  │   │
-│  │  │   Pages      │  │  │  │  │   View   │  │   Widget     │  │   │
-│  │  └──────────────┘  │  │  │  └──────────┘  └──────────────┘  │   │
-│  └────────┬───────────┘  │  └──────────┬───────────────────────┘   │
-│           │              │             │                           │
-│  ┌────────▼───────────┐  │  ┌──────────▼───────────────────────┐   │
-│  │    Web Server      │  │  │      GUI Event Loop              │   │
-│  │    (Axum/Tokio)    │  │  │   (Iced + Local State)           │   │
-│  └────────┬───────────┘  │  └──────────┬───────────────────────┘   │
-└───────────┼──────────────┴─────────────┼───────────────────────────┘
-            │                            │
-            │      Shared State API      │
-            │                            │
-┌───────────▼────────────────────────────▼───────────────────────────┐
-│                      SharedAppState                                │
-│  ┌──────────────────┐  ┌──────────────────┐  ┌──────────────────┐  │
-│  │   Config         │  │  Playback States │  │  Broadcast Tx    │  │
-│  │   (AppConfig)    │  │  (Channel State) │  │   (Updates)      │  │
-│  └──────────────────┘  └──────────────────┘  └──────────────────┘  │
-│                                                                    │
-│  ┌──────────────────────────────────────────────────────────────┐  │
-│  │                    MediaDatabase (SQLite)                     │  │
-│  └──────────────────────────────────────────────────────────────┘  │
-└────────────────────────────────────────────────────────────────────┘
-            │
-    ┌───────┴───────┐
-    │               │
-┌───▼────┐     ┌────▼────┐
-│ FFmpeg │     │  Media  │
-│/ffprobe│     │  Files  │
-└────────┘     └─────────┘
++-----------------------------------------------------------------+
+|                        User Interfaces                           |
++----------------------------+------------------------------------+
+|     Web Interface          |     Dioxus Desktop (Phase 3)       |
+|   (Any device/browser)     |     (Native desktop app)           |
+|                            |                                    |
+|  +--------------------+   |  +------------------------------+  |
+|  |   Web Browser      |   |  |     Dioxus Application       |  |
+|  |  +--------------+  |   |  |  +----------+ +------------+ |  |
+|  |  |  HTML/JS     |  |   |  |  | TV Guide | |   Player   | |  |
+|  |  |   Pages      |  |   |  |  |   View   | |   Widget   | |  |
+|  |  +--------------+  |   |  |  +----------+ +------------+ |  |
+|  +--------+-----------+   |  +---------+--------------------+  |
+|           |               |            |                       |
+|  +--------v-----------+   |  +---------v--------------------+  |
+|  |    Web Server       |   |  |     Dioxus Event Loop        |  |
+|  |    (Axum/Tokio)     |   |  |   (Signals + Local State)    |  |
+|  +--------+-----------+   |  +---------+--------------------+  |
++-----------+-----------+---+------------+------------------------+
+            |                            |
+            |     SharedAppState         |
+            |                            |
++-----------v----------------------------v------------------------+
+|                      Schedule Executor                          |
+|  Deterministic: config + wall clock = current block + offset    |
+|  Broadcasts StateUpdate on block transitions                    |
++----+---------------------------+--------------------------------+
+     |                           |
++----v--------+           +-----v------+
+|  Media DB   |           |   Media    |
+|  (SQLite)   |           |   Files    |
++-------------+           +------------+
 ```
 
 ## Key Components
 
-### 1. SharedAppState (`src/shared_state.rs`)
+### 1. Schedule Executor (`src/schedule_engine/executor.rs` -- Phase 2.3)
 
-The central hub that both interfaces use:
+The executor is the single authority on "what is playing now." It runs as a
+long-lived tokio task and maintains per-channel state deterministically.
+
+All other components observe the executor:
+- Web streaming reads the executor to know which file and offset to serve
+- WebSocket broadcasts executor state transitions to connected clients
+- Native player receives commands from the executor
+
+The executor does not depend on any client being connected. Channels run
+whether or not anyone is watching.
+
+### 2. SharedAppState (`src/shared_state.rs`)
+
+The central hub that all interfaces use:
 
 ```rust
 pub struct SharedAppState {
@@ -65,12 +77,12 @@ pub struct SharedAppState {
 ```
 
 **Why this design?**
-- Both interfaces see the same data simultaneously
-- Changes from one interface appear instantly in the other
+- All interfaces see the same data simultaneously
+- Changes from the executor propagate to all observers
 - No data duplication or synchronization issues
 - Thread-safe for concurrent access
 
-### 2. State Updates (`StateUpdate` enum)
+### 3. State Updates (`StateUpdate` enum)
 
 Events broadcast when state changes:
 
@@ -87,51 +99,61 @@ pub enum StateUpdate {
 
 **Usage:**
 - Web interface uses WebSocket to push updates to browsers
-- GUI subscribes to receive real-time updates
-- Schedule engine broadcasts when things change
+- Dioxus desktop subscribes to receive real-time updates via signals
+- Executor broadcasts when block transitions occur
 
-### 3. Database as Source of Truth
+### 4. Database as Source of Truth
 
 SQLite database stores:
 - Media index (files, metadata, duration)
-- Playback positions (resume points)
 - Schedule cache
+- Configuration state
 
-Both interfaces read from and write to the same database.
+Both interfaces read from the same database. Playback position is not
+persisted -- it is recalculated deterministically by the executor.
 
 ## How They Work Together
 
-### Scenario 1: Start Playing in Web, Control in GUI
+### Scenario 1: Web Viewer Tunes to a Channel
 
 ```
-1. User clicks "Play" on web interface (/channel/80s-anime)
-2. Web handler calls SharedScheduleEngine::start_playback()
-3. StateUpdate::PlaybackStarted broadcast
-4. GUI receives update via subscription
-5. GUI updates its player widget to show same content
-6. Both show synchronized playback
+1. User navigates to /channel/80s-anime
+2. Web handler queries executor for current block + offset
+3. Page renders with schedule info, connects WebSocket
+4. Browser requests /api/stream/80s-anime
+5. Streaming endpoint serves current file, browser seeks to offset
+6. WebSocket subscription receives future block transitions
+7. On transition: browser loads new stream URL automatically
 ```
 
-### Scenario 2: Pause in GUI, See in Web
+### Scenario 2: Native Player Receives Command from Executor
 
 ```
-1. User clicks "Pause" in Iced GUI
-2. GUI calls SharedScheduleEngine::pause_playback()
-3. StateUpdate::PlaybackPaused broadcast
-4. Web UI receives WebSocket message
-5. Web player pauses automatically
-6. Status indicator updates on both
+1. Executor determines block transition on channel 80s-anime
+2. Executor sends command to native player: play file X at offset 0
+3. Native player opens file directly from disk (no HTTP)
+4. Native player reports position back to SharedAppState
+5. Web viewers of the same channel see synchronized state
 ```
 
-### Scenario 3: Channel Changes
+### Scenario 3: Multiple Viewers, Different Channels
 
 ```
-1. User switches to different channel in TV Guide
-2. Web requests new schedule from API
-3. Schedule engine generates new blocks
-4. StateUpdate::ScheduleUpdated broadcast
-5. GUI updates its guide view
-6. Both show new schedule simultaneously
+1. Browser A watches /channel/80s-anime via web stream
+2. Browser B watches /channel/brit-comedy via web stream
+3. Native player watches 90s-anime from disk
+4. All three observe different executor channels independently
+5. No interaction between them -- broadcast TV model
+```
+
+### Scenario 4: Native Player Pause (Local Only)
+
+```
+1. User pauses the native player
+2. Native player stops rendering locally
+3. Executor continues advancing the schedule (channels never stop)
+4. Web viewers of the same channel are unaffected
+5. When native player resumes, it re-syncs to executor position
 ```
 
 ## Implementation Details
@@ -156,89 +178,60 @@ pub async fn channel_view(
 }
 ```
 
-### Iced GUI (Future)
+### Dioxus Desktop (Phase 3)
 
 **Planned Implementation:**
-- Native desktop application
-- Uses same SharedAppState
-- Subscribes to updates via async channel
-- Renders native widgets (no web view)
+- Native desktop application via Dioxus desktop renderer
+- Same component tree as web WASM target
+- Uses SharedAppState directly (same process)
+- Signals driven by executor broadcasts
+- Embedded video widget for native playback
 
 **Access Pattern:**
 ```rust
-// GUI update loop
-fn update(&mut self, message: Message) {
-    match message {
-        Message::StateUpdate(update) => {
-            match update {
-                StateUpdate::PlaybackStarted { channel_id, block } => {
-                    self.current_channel = channel_id;
-                    self.player.load(block);
-                }
-                // ... handle other updates
-            }
-        }
+// Dioxus signal driven by executor broadcast
+fn ChannelViewer(channel_id: ChannelId) -> Element {
+    let now_playing = use_signal(|| None);
+
+    use_effect(move || {
+        // Subscribe to executor broadcasts for this channel
+        // Update signal on block transitions
+    });
+
+    rsx! {
+        // Render based on now_playing signal
     }
 }
 ```
 
-## Running Both Interfaces
+## Running Modes
 
-### Option 1: Web Only (Current)
+### Web Only (Current)
 
 ```bash
 ./target/release/whatson --web-port 8080
 ```
 - Web interface on port 8080
-- No GUI window
-- Access from any device
+- Executor runs, schedule advances
+- No native player window
 
-### Option 2: Web Disabled (Future — for GUI only)
-
-```bash
-./target/release/whatson --web-port 0
-```
-- No web server
-- (Future) Native GUI window opens
-- Currently this just runs headless with no UI
-
-### Option 3: Both Interfaces (Future)
-
-> **Note**: The `--gui` flag does not exist yet. This is the planned design for Phase 4.
+### With Native Player (Phase 2.7)
 
 ```bash
-./target/release/whatson --web-port 8080 --gui
+./target/release/whatson --web-port 8080 --features native-player
 ```
 - Web server on port 8080
-- GUI window opens
-- Use whichever is convenient
-- Both stay synchronized
+- Native MPV player window
+- Both observe the same executor
 
-## Shared Components
+### Dioxus Desktop (Phase 3)
 
-### Schedule Engine
-
-Both interfaces use the same `SharedScheduleEngine`:
-
-```rust
-pub struct SharedScheduleEngine {
-    state: SharedAppState,
-}
-
-impl SharedScheduleEngine {
-    pub async fn start_playback(&self, channel_id: &str, block: ScheduleBlock);
-    pub async fn update_position(&self, channel_id: &str, position: Duration);
-    pub async fn pause_playback(&self, channel_id: &str);
-    pub async fn resume_playback(&self, channel_id: &str);
-}
+```bash
+./target/release/whatson-desktop
 ```
-
-### Player Backend
-
-Future player backends (VLC, GStreamer) will:
-- Accept commands from both interfaces
-- Report position updates to SharedAppState
-- Continue playing even if interfaces disconnect
+- Dioxus native window with embedded video
+- Web API still available (same process)
+- Single binary, no separate server
 
 ## Use Cases
 
@@ -246,43 +239,43 @@ Future player backends (VLC, GStreamer) will:
 
 ```
 whatsOn runs on NAS (headless)
-├─ Web interface: Access from TV, phone, tablet
-├─ No GUI needed
-└─ Family members use web browsers
++-- Web interface: Access from TV, phone, tablet
++-- No native player needed
++-- Family members use web browsers
 ```
 
 ### Desktop Power User
 
 ```
 whatsOn runs on desktop
-├─ GUI: Primary interface while working
-├─ Web: Quick check from phone
-└─ Both stay in sync
++-- Dioxus native app: Primary interface
++-- Web: Quick check from phone
++-- Both observe same executor
 ```
 
 ### Multi-Room Setup
 
 ```
 whatsOn runs on main server
-├─ Web on TV in living room
-├─ GUI on office computer
-├─ Web on tablet in kitchen
-└─ All show same channels
++-- Web on TV in living room
++-- Web on tablet in kitchen
++-- Dioxus desktop in office
++-- All show same channels, independently tuned
 ```
 
 ## Technical Benefits
 
-1. **Single Source of Truth**: Database ensures consistency
-2. **No State Duplication**: SharedAppState prevents sync issues
-3. **Real-time Updates**: Broadcast system keeps everything current
-4. **Flexible Deployment**: Use whichever interface fits the situation
-5. **Future Proof**: New interfaces just need to implement state access
+1. **Deterministic Schedule**: No state file needed, config + time = position
+2. **No State Duplication**: Executor is single authority
+3. **Real-time Updates**: Broadcast system keeps observers current
+4. **Flexible Deployment**: Web-only, native-only, or both
+5. **Future Proof**: New interfaces just subscribe to executor broadcasts
 
 ## Future Interface Ideas
 
 With this architecture, additional interfaces could include:
 
-- **Mobile App**: React Native/Flutter connecting to web API
+- **Mobile App**: Dioxus mobile target or PWA
 - **TV Remote**: Simple IR remote control interface
 - **Voice Control**: Alexa/Google Assistant integration
 - **API Clients**: Custom scripts using REST API
@@ -292,11 +285,11 @@ With this architecture, additional interfaces could include:
 
 When adding a new interface:
 
-1. **Access State**: Use `SharedAppState::new()` or receive via constructor
-2. **Subscribe to Updates**: Call `state.subscribe()` for real-time events
-3. **Broadcast Changes**: Use `state.broadcast()` when user changes something
-4. **Read from Database**: Use `state.db` for persistent data
-5. **Handle Disconnects**: Subscriptions auto-drop on disconnect
+1. **Observe Executor**: Subscribe to StateUpdate broadcasts
+2. **Query State**: Use SharedAppState for current data
+3. **No Ownership**: Interfaces observe, they don't own playback
+4. **Handle Disconnects**: Subscriptions auto-drop on disconnect
+5. **Re-sync on Connect**: Query executor for current position on connect
 
 Example boilerplate:
 
@@ -311,7 +304,7 @@ impl NewInterface {
         let update_rx = state.subscribe();
         Self { state, update_rx }
     }
-    
+
     pub async fn run(&mut self) {
         loop {
             tokio::select! {
@@ -327,12 +320,14 @@ impl NewInterface {
 
 ## Summary
 
-The web interface and Iced GUI are not competitors but complementary interfaces to the same system. They share:
+The web interface and Dioxus desktop app are complementary interfaces to the
+same broadcast TV system. They share:
 
-- ✅ Same configuration
-- ✅ Same media database
-- ✅ Same playback states
-- ✅ Same schedule engine
-- ✅ Real-time synchronization
+- Same schedule executor (single authority on playback)
+- Same configuration
+- Same media database
+- Real-time synchronization via StateUpdate broadcasts
+- Independent channel tuning (broadcast TV model)
 
-This design allows users to choose their preferred interface while ensuring a consistent experience across all devices and platforms.
+This design allows users to choose their preferred interface while ensuring a
+consistent experience across all devices and platforms.
