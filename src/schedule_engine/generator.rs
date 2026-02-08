@@ -49,11 +49,13 @@ impl ScheduleGenerator {
         let mut blocks = Vec::new();
         let mut current_time = start;
         let end_time = start + Duration::hours(24);
+        let mut block_index = 0usize;
 
         while current_time < end_time {
-            let block = self.generate_block(channel, current_time)?;
+            let block = self.generate_block(channel, current_time, block_index)?;
             current_time = block.end_time;
             blocks.push(block);
+            block_index += 1;
         }
 
         Ok(blocks)
@@ -64,34 +66,42 @@ impl ScheduleGenerator {
         &self,
         channel: &Channel,
         start_time: DateTime<Utc>,
+        block_index: usize,
     ) -> crate::Result<ScheduleBlock> {
-        let block_duration = channel.block_duration();
-        let end_time = start_time + block_duration;
+        let is_auto = channel.block_duration().is_none();
 
         // Get primary media for this slot based on schedule template
-        let primary_media = self.select_primary_media(channel, start_time)?;
+        let primary_media = self.select_primary_media(channel, start_time, block_index)?;
 
-        // Calculate gap for fillers
-        let gap = if primary_media.duration < block_duration {
-            block_duration - primary_media.duration
+        let actual_end = if is_auto {
+            // Auto: block duration = media duration (minimum 30s to prevent infinite loops)
+            let media_dur = primary_media.duration.max(Duration::seconds(30));
+            start_time + media_dur
         } else {
-            Duration::zero()
-        };
+            let block_duration = channel.block_duration().unwrap();
+            let end_time = start_time + block_duration;
 
-        // Select fill media (commercials/interstitials)
-        let fill_media = if gap > Duration::seconds(10) {
+            // Calculate gap for fillers
+            let gap = if primary_media.duration < block_duration {
+                block_duration - primary_media.duration
+            } else {
+                Duration::zero()
+            };
+
+            // Select fill media (commercials/interstitials)
             // TODO: Integrate with GapFiller
-            Vec::new()
-        } else {
-            Vec::new()
+            let _fill_gap = gap > Duration::seconds(10);
+
+            // Adjust end_time if media extends beyond block
+            if primary_media.duration > block_duration {
+                start_time + primary_media.duration
+            } else {
+                end_time
+            }
         };
 
-        // Adjust end_time if media extends beyond block
-        let actual_end = if primary_media.duration > block_duration {
-            start_time + primary_media.duration
-        } else {
-            end_time
-        };
+        // Fill media only relevant for fixed-duration blocks (not auto)
+        let fill_media = Vec::new();
 
         Ok(ScheduleBlock {
             id: BlockId::generate(),
@@ -108,7 +118,10 @@ impl ScheduleGenerator {
         &self,
         channel: &Channel,
         time: DateTime<Utc>,
+        block_index: usize,
     ) -> crate::Result<MediaItem> {
+        let is_auto = channel.block_duration().is_none();
+
         match &channel.template {
             ScheduleTemplate::Serialized { schedule, .. } => {
                 let weekday = Weekday::from_chrono(time.weekday());
@@ -116,8 +129,12 @@ impl ScheduleGenerator {
                     crate::WhatsOnError::Scheduling(format!("No schedule for {:?}", weekday))
                 })?;
 
-                // Select show based on time slot
-                let slot_index = self.calculate_slot_index(channel, time);
+                // Auto: use block_index directly; fixed: calculate from time
+                let slot_index = if is_auto {
+                    block_index
+                } else {
+                    self.calculate_slot_index(channel, time)
+                };
                 let show_name = day_schedule
                     .get(slot_index % day_schedule.len())
                     .ok_or_else(|| crate::WhatsOnError::Scheduling("Empty schedule".into()))?;
@@ -126,7 +143,11 @@ impl ScheduleGenerator {
                 self.find_media_by_show(channel, show_name)
             }
             ScheduleTemplate::Marathon { .. } => {
-                let slot_index = self.calculate_slot_index(channel, time);
+                let slot_index = if is_auto {
+                    block_index
+                } else {
+                    self.calculate_slot_index(channel, time)
+                };
                 self.find_next_episode(channel, slot_index)
             }
             ScheduleTemplate::Movies {
@@ -139,14 +160,14 @@ impl ScheduleGenerator {
         }
     }
 
-    /// Calculate which time slot we're in
+    /// Calculate which time slot we're in (only valid for fixed-duration blocks)
     fn calculate_slot_index(&self, channel: &Channel, time: DateTime<Utc>) -> usize {
         let day_start = time.date_naive().and_hms_opt(0, 0, 0).unwrap();
         let seconds_since_midnight = time
             .signed_duration_since(Utc.from_local_datetime(&day_start).unwrap())
             .num_seconds();
 
-        let block_secs = channel.block_duration().num_seconds();
+        let block_secs = channel.block_duration().expect("calculate_slot_index called with auto block_duration").num_seconds();
         (seconds_since_midnight / block_secs) as usize
     }
 
@@ -244,10 +265,143 @@ impl ScheduleGenerator {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::channel::{Channel, CommercialConfig, ScheduleTemplate};
+    use crate::core::media::{MediaItem, MediaSource};
+    use crate::core::time::TimingConfig;
+    use crate::core::types::{MediaId, MediaType};
+    use std::path::PathBuf;
 
     #[test]
     fn test_schedule_generator_creation() {
         let generator = ScheduleGenerator::new(Vec::new(), Vec::new());
         assert!(generator.channels.is_empty());
+    }
+
+    fn make_marathon_channel(block_duration: Option<Duration>) -> Channel {
+        Channel {
+            id: ChannelId::new("test-marathon"),
+            name: "Test Marathon".to_string(),
+            template: ScheduleTemplate::Marathon { block_duration },
+            media_sources: vec![MediaSource {
+                path: PathBuf::from("/test/media"),
+                recursive: true,
+                patterns: vec!["*.mkv".to_string()],
+            }],
+            commercial_config: CommercialConfig::default(),
+            timing: TimingConfig::default(),
+            audio_language: None,
+            subtitle_language: None,
+        }
+    }
+
+    fn make_episode(name: &str, duration_secs: i64) -> MediaItem {
+        let mut item = MediaItem::new(
+            MediaId::new(name),
+            PathBuf::from(format!("/test/media/{}.mkv", name)),
+            Duration::seconds(duration_secs),
+            MediaType::Episode,
+        );
+        item.metadata.title = Some(name.to_string());
+        item
+    }
+
+    #[test]
+    fn test_auto_marathon_blocks_match_media_duration() {
+        let channel = make_marathon_channel(None);
+        let media = vec![
+            make_episode("ep01", 1470), // 24m30s
+            make_episode("ep02", 1440), // 24m
+            make_episode("ep03", 1500), // 25m
+        ];
+        let generator = ScheduleGenerator::new(vec![channel], media);
+
+        let start = Utc.with_ymd_and_hms(2026, 2, 8, 0, 0, 0).unwrap();
+        let blocks = generator
+            .generate_day_schedule(&ChannelId::new("test-marathon"), start)
+            .unwrap();
+
+        // Each block's duration should match its media's duration
+        for block in &blocks {
+            let block_dur = (block.end_time - block.start_time).num_seconds();
+            let media_dur = block.primary_media.duration.num_seconds();
+            assert_eq!(
+                block_dur, media_dur,
+                "Block duration {} != media duration {} for {}",
+                block_dur,
+                media_dur,
+                block.primary_media.display_name()
+            );
+        }
+    }
+
+    #[test]
+    fn test_auto_blocks_are_contiguous() {
+        let channel = make_marathon_channel(None);
+        let media = vec![
+            make_episode("ep01", 1470),
+            make_episode("ep02", 1440),
+            make_episode("ep03", 1500),
+        ];
+        let generator = ScheduleGenerator::new(vec![channel], media);
+
+        let start = Utc.with_ymd_and_hms(2026, 2, 8, 0, 0, 0).unwrap();
+        let blocks = generator
+            .generate_day_schedule(&ChannelId::new("test-marathon"), start)
+            .unwrap();
+
+        // Blocks must be contiguous: block N end_time == block N+1 start_time
+        for pair in blocks.windows(2) {
+            assert_eq!(
+                pair[0].end_time, pair[1].start_time,
+                "Gap between blocks: {} -> {}",
+                pair[0].end_time, pair[1].start_time
+            );
+        }
+
+        // First block starts at the requested start time
+        assert_eq!(blocks[0].start_time, start);
+    }
+
+    #[test]
+    fn test_auto_minimum_block_duration() {
+        // Media with very short duration should be clamped to 30s minimum
+        let channel = make_marathon_channel(None);
+        let media = vec![make_episode("tiny", 5)]; // 5 seconds
+        let generator = ScheduleGenerator::new(vec![channel], media);
+
+        let start = Utc.with_ymd_and_hms(2026, 2, 8, 0, 0, 0).unwrap();
+        let blocks = generator
+            .generate_day_schedule(&ChannelId::new("test-marathon"), start)
+            .unwrap();
+
+        for block in &blocks {
+            let block_dur = (block.end_time - block.start_time).num_seconds();
+            assert!(
+                block_dur >= 30,
+                "Block duration {}s is below 30s minimum",
+                block_dur
+            );
+        }
+    }
+
+    #[test]
+    fn test_fixed_duration_unchanged() {
+        // Verify fixed-duration behavior is preserved
+        let channel = make_marathon_channel(Some(Duration::minutes(30)));
+        let media = vec![
+            make_episode("ep01", 1470), // 24m30s — shorter than 30m block
+        ];
+        let generator = ScheduleGenerator::new(vec![channel], media);
+
+        let start = Utc.with_ymd_and_hms(2026, 2, 8, 0, 0, 0).unwrap();
+        let blocks = generator
+            .generate_day_schedule(&ChannelId::new("test-marathon"), start)
+            .unwrap();
+
+        // All blocks should be exactly 30 minutes (media is shorter than block)
+        for block in &blocks {
+            let block_dur = (block.end_time - block.start_time).num_seconds();
+            assert_eq!(block_dur, 1800, "Fixed block should be 30m (1800s), got {}s", block_dur);
+        }
     }
 }

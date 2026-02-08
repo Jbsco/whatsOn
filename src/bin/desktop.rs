@@ -84,7 +84,7 @@ async fn start_web_server(
             id: ChannelId::new("default"),
             name: "Default Channel".to_string(),
             template: ScheduleTemplate::Marathon {
-                block_duration: Duration::minutes(30),
+                block_duration: Some(Duration::minutes(30)),
             },
             media_sources: vec![],
             commercial_config: CommercialConfig::default(),

@@ -150,7 +150,7 @@ async fn create_default_config(path: &PathBuf) -> anyhow::Result<()> {
         id: ChannelId::new("default"),
         name: "Default Channel".to_string(),
         template: ScheduleTemplate::Marathon {
-            block_duration: chrono::Duration::minutes(30),
+            block_duration: Some(chrono::Duration::minutes(30)),
         },
         media_sources: vec![],
         commercial_config: CommercialConfig::default(),
