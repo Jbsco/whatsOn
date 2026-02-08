@@ -100,9 +100,17 @@ pub async fn get_schedule(
     let day_start = now.date_naive().and_hms_opt(0, 0, 0).unwrap();
     let start = Utc.from_local_datetime(&day_start).unwrap();
 
-    let blocks = generator
+    let tomorrow_start = start + chrono::Duration::hours(24);
+    let mut all_blocks = generator
         .generate_day_schedule(&ChannelId::new(&channel_id), start)
-        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+    all_blocks.extend(
+        generator
+            .generate_day_schedule(&ChannelId::new(&channel_id), tomorrow_start)
+            .map_err(|e| e.to_string())?,
+    );
+
+    let blocks = all_blocks
         .into_iter()
         // Only return blocks that haven't ended yet (current + future)
         .filter(|b| b.end_time > now)
