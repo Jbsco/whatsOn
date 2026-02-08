@@ -26,14 +26,15 @@ pub fn api_base_url() -> String {
         .unwrap_or_else(default_api_base_url)
 }
 
-/// Default API base URL: empty for WASM (relative to same origin), localhost for native
+/// Default API base URL: browser origin for WASM, localhost for native
 fn default_api_base_url() -> String {
     #[cfg(target_arch = "wasm32")]
     {
-        // WASM runs in the browser, served from the same Axum server.
-        // Empty base means relative URLs ("/api/..."), which the browser
-        // fetch API resolves against the current origin automatically.
-        String::new()
+        // Get the browser's origin so reqwest can build absolute URLs.
+        // This ensures the app works regardless of host/port.
+        web_sys::window()
+            .and_then(|w| w.location().origin().ok())
+            .unwrap_or_else(|| "http://localhost:3000".to_string())
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
