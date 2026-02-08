@@ -10,9 +10,10 @@ whatsOn is a TV scheduler application that emulates the classic TV guide channel
 
 - **Multiple Channel Types**: Serialized shows, marathons, and movies with configurable time blocks (fixed duration or `"auto"` for gap-free playback)
 - **Smart Scheduling**: Time-based blocks with intelligent gap filling and commercial insertion
+- **Seamless Episode Transitions**: With `block_duration: "auto"`, episodes transition automatically — no dead gaps, no manual intervention
 - **Commercial Management**: Configurable strategies (random, weighted, themed, sequential)
-- **Flexible Configuration**: Any channel type can be used for music, weather, or specialty content via standard templates
-- **Dioxus Frontend**: Single Rust codebase for web (WASM) and desktop (native) — no JavaScript
+- **Flexible Configuration**: Any channel type can be used for music, weather, or specialty content via standard templates. Media sources can be directories or individual file paths.
+- **Dioxus Frontend**: Single Rust codebase for web (WASM) and desktop (native) — no JavaScript. Live progress bar with real-time position tracking.
 - **Smart Streaming**: Automatic codec detection — transmux for compatible media, transcode only when needed. MSE-based player for universal browser support (including Firefox Android)
 - **Cross-Platform**: Built with Rust (tested on Linux; cross-platform in-progress)
 - **Modern Architecture**: Async runtime, type-safe domain models, SQLite persistence
@@ -65,20 +66,24 @@ See [ROADMAP.md](ROADMAP.md) for the full development plan.
 
 - Schedule executor runs all channels deterministically (config + wall clock = current block)
 - Auto block duration (`block_duration: "auto"`) for gap-free commercial-free scheduling
+- Seamless episode transitions — stream auto-reloads on episode end (both direct and MSE paths)
 - Dioxus web app (WASM) with TV guide, channel viewer, and player pages
 - Dioxus desktop app with same component tree
+- Live progress bar — real-time position and duration tracking in guide and player views
 - Web media streaming via ffmpeg with automatic codec detection:
   - **Copy mode**: 8-bit H.264 + AAC/MP3/Opus → fast transmux, no re-encoding
   - **Transcode mode**: 10-bit video → H.264; non-AAC audio → AAC
 - MSE (Media Source Extensions) video player for universal browser compatibility
 - Mobile browser support (Firefox Android, etc.) via chunked MSE streaming
-- Video error retry with "Please stand by" overlay
+- Video error retry with "Please stand by" overlay and automatic stream reload
+- Individual file paths in `media_sources` (point at specific files, not just directories)
 - Graceful shutdown with CancellationToken (no zombie processes)
 - Per-channel `audio_language` / `subtitle_language` config (native player only for now)
 - Native player backend: `PlayerBackend` trait + MPV IPC (feature-gated)
 
 ### Up Next (Phase 4)
 
+- Full 24-hour schedule population (currently generates ~4 hours ahead)
 - EPG data import (XMLTV)
 - Dynamic schedule updates (config hot-reload)
 - Frame-accurate stream seeking
@@ -256,6 +261,20 @@ Marathon with `"auto"` — each block matches the episode's actual duration, no 
       - path: "/media/anime/frieren"
         recursive: true
         patterns: ["*.mkv"]
+```
+
+### Curated Movie Playlist (Individual Files)
+Marathon with specific movies by file path — no directory scanning:
+```yaml
+  - id: "movie-night"
+    name: "Movie Night"
+    media_sources:
+      - path: "/mnt/movies/Gone in 60 Seconds/movie.mkv"
+      - path: "/mnt/movies/The Italian Job/movie.mkv"
+      - path: "/mnt/movies/Drive/drive.mkv"
+    template:
+      marathon:
+        block_duration: "auto"
 ```
 
 ### Goncharov (1973)

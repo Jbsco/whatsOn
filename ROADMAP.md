@@ -85,8 +85,31 @@ no dead gaps, episodes play back-to-back continuously.
 - Guide grid correctly renders proportional blocks sized to actual episode
   lengths — no uniform padding
 
+### 4.0.1 Stream Transitions & Player Fixes — COMPLETE
+
+Seamless episode-to-episode playback and real-time progress tracking.
+
+- **Stream reload on episode end**: `v._reload(newUrl)` JS function handles
+  both direct (`v.src`) and MSE (cleanup + new session) paths. `ended`
+  event listener waits 1s for executor to advance, then reloads.
+- **Error retry fix for MSE**: `onerror` uses `document::eval` to call
+  `_reload` instead of relying on Dioxus `src` attribute change (which
+  overrode MSE ObjectURLs without re-triggering `onmounted`).
+- **Live progress bar**: 1-second `tick` signal via `use_future` drives
+  real-time position tracking in Guide status pane and Player info panel.
+  Position computed from wall clock (`Utc::now() - block_start`).
+- **Duration fix**: Frontend `get_current_playback()` was hardcoding
+  `duration_seconds: 1800.0` — now uses actual media duration from API.
+- **Cache-Control**: `no-store` header on stream 200 and 204 responses
+  prevents browser caching across block transitions.
+- **Individual file paths**: `media_sources` path can be a file or
+  directory — `scan_source()` auto-detects and returns the file directly
+  when given a file path, skipping directory walk and pattern matching.
+
 ### Planned
 
+- **Full 24-Hour Schedule**: Currently generates ~4 hours ahead; should
+  populate the entire day so the guide grid shows complete programming.
 - **EPG / Metadata Enrichment**: XMLTV import, episode descriptions,
   season/episode numbers, original air dates. Enriched metadata feeds
   into the status frame (episode info, show descriptions) and guide
