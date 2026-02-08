@@ -49,8 +49,10 @@ pub fn VideoPlayer(
                 onmounted: move |_| {
                     if autoplay {
                         let vid_id = video_id_play.clone();
+                        // Try unmuted first; if blocked by autoplay policy (mobile),
+                        // fall back to muted playback — user can unmute via controls
                         let js = format!(
-                            "var v = document.getElementById('{}'); if(v) v.play().catch(function(){{}});",
+                            "var v = document.getElementById('{}'); if(v) v.play().catch(function(){{ v.muted=true; v.play().catch(function(){{}}); }});",
                             vid_id
                         );
                         document::eval(&js);

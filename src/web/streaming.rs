@@ -9,10 +9,11 @@
 
 use axum::{
     body::Body,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{header, StatusCode},
     response::Response,
 };
+use serde::Deserialize;
 use chrono::Utc;
 use std::path::Path as FilePath;
 use std::process::Stdio;
@@ -21,6 +22,17 @@ use tokio_util::io::ReaderStream;
 use tracing::{info, warn};
 
 use crate::web::AppState;
+
+/// Query parameters for the stream endpoint
+#[derive(Debug, Deserialize, Default)]
+pub struct StreamParams {
+    /// Cache-busting retry counter (from VideoPlayer)
+    pub r: Option<u32>,
+    /// Force full transcode (for mobile compatibility testing)
+    pub transcode: Option<String>,
+    /// Output format: "mp4" (default fMP4), "ts" (MPEG-TS), or "webm"
+    pub format: Option<String>,
+}
 
 /// Determine MIME type from file extension
 pub fn mime_from_path(path: &FilePath) -> &'static str {
@@ -120,6 +132,7 @@ async fn probe_transcode_needs(path: &std::path::Path) -> (bool, bool) {
 pub async fn stream_channel(
     State(state): State<AppState>,
     Path(channel_id): Path<String>,
+    Query(params): Query<StreamParams>,
 ) -> Result<Response, StatusCode> {
     // Get current playback state to find the file path
     let playback = state
@@ -163,8 +176,12 @@ pub async fn stream_channel(
     let offset = offset_secs;
 
     // Probe source codecs to determine if transcoding is needed
-    let (needs_video_transcode, needs_audio_transcode) =
-        probe_transcode_needs(file_path).await;
+    let force_transcode = params.transcode.as_deref() == Some("force");
+    let (needs_video_transcode, needs_audio_transcode) = if force_transcode {
+        (true, true)
+    } else {
+        probe_transcode_needs(file_path).await
+    };
 
     let video_mode = if needs_video_transcode { "transcode" } else { "copy" };
     let audio_mode = if needs_audio_transcode { "transcode" } else { "copy" };
@@ -210,12 +227,40 @@ pub async fn stream_channel(
         args.extend_from_slice(&["-c:a", "copy"]);
     }
 
-    args.extend_from_slice(&[
-        "-avoid_negative_ts", "make_zero",
-        "-movflags", "frag_keyframe+empty_moov+default_base_moof",
-        "-f", "mp4",
-        "pipe:1",
-    ]);
+    let output_format = params.format.as_deref().unwrap_or("mp4");
+    match output_format {
+        "webm" => {
+            // WebM: Firefox-native streaming format (VP8 + Vorbis)
+            // Must transcode — override any copy decisions
+            // Remove previously-added video/audio codec args, replace with WebM codecs
+            args.retain(|a| !matches!(*a, "-c:v" | "-c:a" | "copy" | "libx264" | "aac"
+                | "-pix_fmt" | "yuv420p" | "-preset" | "veryfast" | "-crf" | "22"
+                | "-b:a" | "192k"));
+            args.extend_from_slice(&[
+                "-c:v", "libvpx", "-crf", "30", "-b:v", "2M",
+                "-c:a", "libvorbis", "-b:a", "128k",
+                "-f", "webm",
+                "pipe:1",
+            ]);
+        }
+        "ts" => {
+            // MPEG-TS: streaming-native format (HLS segment format)
+            args.extend_from_slice(&[
+                "-avoid_negative_ts", "make_zero",
+                "-f", "mpegts",
+                "pipe:1",
+            ]);
+        }
+        _ => {
+            // fMP4: fragmented MP4, works well on desktop browsers
+            args.extend_from_slice(&[
+                "-avoid_negative_ts", "make_zero",
+                "-movflags", "frag_keyframe+empty_moov+default_base_moof",
+                "-f", "mp4",
+                "pipe:1",
+            ]);
+        }
+    }
 
     let mut child = Command::new("ffmpeg")
         .args(&args)
@@ -265,10 +310,73 @@ pub async fn stream_channel(
 
     let stream = ReaderStream::new(stdout);
 
+    let content_type = match output_format {
+        "webm" => "video/webm",
+        "ts" => "video/mp2t",
+        _ => "video/mp4",
+    };
+
+    Ok(Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, content_type)
+        .body(Body::from_stream(stream))
+        .unwrap())
+}
+
+/// Test signal: generates a short SMPTE color bars video to a temp file
+/// and serves it with proper Content-Length. Used to diagnose whether
+/// mobile browsers can play video from this server at all.
+///
+/// GET /test/signal — serves a 10-second H.264+AAC MP4 test pattern
+pub async fn test_signal() -> Result<Response, StatusCode> {
+    use tokio::fs;
+
+    let tmp_path = std::env::temp_dir().join("whatson-test-signal.fmp4");
+    let tmp_str = tmp_path.to_string_lossy().to_string();
+
+    // Generate 10s SMPTE color bars with tone as fragmented MP4 (MSE-compatible)
+    // Uses H.264 Baseline profile (avc1.42E01E) + AAC-LC (mp4a.40.2)
+    if !tmp_path.exists() {
+        let status = Command::new("ffmpeg")
+            .args([
+                "-y", "-nostdin",
+                "-f", "lavfi", "-i", "smptebars=duration=10:size=640x360:rate=30",
+                "-f", "lavfi", "-i", "sine=frequency=440:duration=10",
+                "-c:v", "libx264", "-profile:v", "baseline", "-level", "3.0",
+                "-pix_fmt", "yuv420p", "-preset", "ultrafast",
+                "-c:a", "aac", "-b:a", "128k",
+                "-movflags", "frag_keyframe+empty_moov+default_base_moof",
+                "-f", "mp4",
+                &tmp_str,
+            ])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .await
+            .map_err(|e| {
+                warn!("Failed to run ffmpeg for test signal: {}", e);
+                StatusCode::INTERNAL_SERVER_ERROR
+            })?;
+
+        if !status.success() {
+            warn!("ffmpeg test signal generation failed: {}", status);
+            return Err(StatusCode::INTERNAL_SERVER_ERROR);
+        }
+        info!("Generated test signal at {:?}", tmp_path);
+    }
+
+    let data = fs::read(&tmp_path).await.map_err(|e| {
+        warn!("Failed to read test signal file: {}", e);
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+
+    let len = data.len();
     Ok(Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, "video/mp4")
-        .body(Body::from_stream(stream))
+        .header(header::CONTENT_LENGTH, len)
+        .header(header::ACCEPT_RANGES, "bytes")
+        .body(Body::from(data))
         .unwrap())
 }
 
