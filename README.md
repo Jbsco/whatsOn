@@ -13,7 +13,7 @@ whatsOn is a TV scheduler application that emulates the classic TV guide channel
 - **Commercial Management**: Configurable strategies (random, weighted, themed, sequential)
 - **Flexible Configuration**: Any channel type can be used for music, weather, or specialty content via standard templates
 - **Dioxus Frontend**: Single Rust codebase for web (WASM) and desktop (native) — no JavaScript
-- **Smart Streaming**: Automatic codec detection — transmux for compatible media, transcode only when needed
+- **Smart Streaming**: Automatic codec detection — transmux for compatible media, transcode only when needed. MSE-based player for universal browser support (including Firefox Android)
 - **Cross-Platform**: Built with Rust (tested on Linux; cross-platform in-progress)
 - **Modern Architecture**: Async runtime, type-safe domain models, SQLite persistence
 
@@ -57,7 +57,7 @@ whatsOn is a TV scheduler application that emulates the classic TV guide channel
 
 ## Project Status
 
-**Phase 3: Dioxus Frontend** — COMPLETE
+**Phase 3.5: Stability** — COMPLETE
 
 See [.agents/ROADMAP.md](.agents/ROADMAP.md) for the full development plan.
 
@@ -69,7 +69,10 @@ See [.agents/ROADMAP.md](.agents/ROADMAP.md) for the full development plan.
 - Web media streaming via ffmpeg with automatic codec detection:
   - **Copy mode**: 8-bit H.264 + AAC/MP3/Opus → fast transmux, no re-encoding
   - **Transcode mode**: 10-bit video → H.264; non-AAC audio → AAC
+- MSE (Media Source Extensions) video player for universal browser compatibility
+- Mobile browser support (Firefox Android, etc.) via chunked MSE streaming
 - Video error retry with "Please stand by" overlay
+- Graceful shutdown with CancellationToken (no zombie processes)
 - Per-channel `audio_language` / `subtitle_language` config (native player only for now)
 - Native player backend: `PlayerBackend` trait + MPV IPC (feature-gated)
 
@@ -113,6 +116,7 @@ Once running, open your web browser and navigate to:
 - **Player** (`/player`): Full-screen player with channel selection and controls
 - **Real-time Updates**: WebSocket with channel subscriptions and exponential backoff reconnect
 - **Media Streaming**: `GET /api/stream/:channel_id` — ffmpeg transmux/transcode to fragmented MP4 with live offset seeking
+- **Diagnostics**: `/test/signal` — fMP4 test pattern; `/test/:channel_id` — video diagnostic page
 
 ### NAS Deployment
 
@@ -298,7 +302,7 @@ See [.agents/ARCHITECTURE.md](.agents/ARCHITECTURE.md) for details.
 
 ## Development
 
-**Current Phase**: Phase 4 — Extended Features (Phase 3 complete)
+**Current Phase**: Phase 4 — Extended Features (Phases 1-3.5 complete)
 
 ### Project Structure
 
@@ -315,8 +319,8 @@ whatsOn/
 │   ├── web/
 │   │   ├── mod.rs            # Router + WASM dist serving
 │   │   ├── api.rs            # REST API endpoints
-│   │   ├── handlers.rs       # Fallback HTML handler
-│   │   ├── streaming.rs      # ffmpeg transmux/transcode
+│   │   ├── handlers.rs       # Fallback + diagnostic pages
+│   │   ├── streaming.rs      # ffmpeg transmux/transcode + test signal
 │   │   └── websocket.rs      # WebSocket with broadcast
 │   ├── frontend/
 │   │   ├── mod.rs            # Routes, App component
