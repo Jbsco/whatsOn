@@ -314,27 +314,111 @@ pub fn Channel(id: String) -> Element {
     }
 }
 
-/// Full-screen player page
+/// Player page - regular layout with video player and controls
 #[component]
 pub fn Player() -> Element {
+    let mut selected_channel = use_signal(|| Option::<String>::None);
+    let mut is_playing = use_signal(|| false);
+
     rsx! {
-        div {
-            class: "player-page fullscreen",
-            
-            div {
-                class: "fullscreen-player",
-                
-                TestCard {
-                    channel_name: "Fullscreen Player".to_string(),
-                    program_name: Some("Demo Mode".to_string()),
-                }
-                
+        Layout {
+            main {
+                class: "player",
+
                 div {
-                    class: "player-overlay",
-                    Link {
-                        to: Route::Home {},
-                        class: "close-btn",
-                        "Exit"
+                    class: "player-main",
+
+                    // Video container with controls
+                    div {
+                        class: "video-container",
+
+                        // Video player
+                        if selected_channel.read().is_some() {
+                            TestCard {
+                                channel_name: selected_channel.read().clone().unwrap_or_else(|| "Player".to_string()),
+                                program_name: Some("Now Playing".to_string()),
+                            }
+                        } else {
+                            div {
+                                class: "video-placeholder",
+                                style: "background: #000; color: #fff; display: flex; align-items: center; justify-content: center; height: 100%;",
+                                "Select a channel to start watching"
+                            }
+                        }
+
+                        // Player controls
+                        div {
+                            class: "player-controls",
+
+                            button {
+                                class: "btn",
+                                onclick: move |_| is_playing.set(true),
+                                "▶ Play"
+                            }
+                            button {
+                                class: "btn",
+                                onclick: move |_| is_playing.set(false),
+                                "⏸ Pause"
+                            }
+                            button {
+                                class: "btn",
+                                onclick: move |_| {
+                                    is_playing.set(false);
+                                    selected_channel.set(None);
+                                },
+                                "⏹ Stop"
+                            }
+
+                            // Channel selector
+                            select {
+                                class: "channel-select",
+                                onchange: move |evt| {
+                                    let value = evt.value();
+                                    if value.is_empty() {
+                                        selected_channel.set(None);
+                                    } else {
+                                        selected_channel.set(Some(value));
+                                    }
+                                },
+                                option { value: "", "Select Channel..." }
+                                option { value: "80s-anime", "Classic Anime Hour" }
+                                option { value: "90s-anime", "90s Anime Block" }
+                                option { value: "brit-comedy", "British Comedy Hour" }
+                                option { value: "weather-vibes", "Weather Channel" }
+                                option { value: "cult-movies", "Cult Cinema" }
+                            }
+                        }
+                    }
+
+                    // Info panel
+                    div {
+                        class: "info-panel",
+
+                        h3 { "Current Program" }
+                        div {
+                            class: "program-info",
+                            if let Some(channel) = selected_channel.read().clone() {
+                                p { "Channel: {channel}" }
+                                p { "Status: " if *is_playing.read() { "Playing" } else { "Paused" } }
+                            } else {
+                                p { "Select a channel to start watching" }
+                            }
+                        }
+
+                        h3 { "System Info" }
+                        div {
+                            class: "system-info",
+                            div {
+                                class: "info-row",
+                                span { class: "label", "Time:" }
+                                span { class: "value", "--:--" }
+                            }
+                            div {
+                                class: "info-row",
+                                span { class: "label", "Status:" }
+                                span { class: "value", if *is_playing.read() { "Playing" } else { "Idle" } }
+                            }
+                        }
                     }
                 }
             }

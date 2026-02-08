@@ -771,6 +771,135 @@ main.channel {
 }
 
 /* ========================================
+   Player Page (Regular Layout)
+   ======================================== */
+
+main.player {
+    max-width: 1400px;
+}
+
+.player-main {
+    display: grid;
+    grid-template-columns: 2fr 1fr;
+    gap: 2rem;
+    height: calc(100vh - 200px);
+    min-height: 500px;
+}
+
+.video-container {
+    background-color: var(--bg-card);
+    border-radius: 8px;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    border: 1px solid var(--border);
+}
+
+.video-container .test-card,
+.video-container .video-placeholder {
+    flex: 1;
+    min-height: 0;
+}
+
+.player-controls {
+    padding: 1rem;
+    background-color: var(--bg-hover);
+    border-top: 1px solid var(--border);
+    display: flex;
+    gap: 0.5rem;
+    align-items: center;
+}
+
+.player-controls .btn {
+    padding: 0.5rem 1rem;
+    background-color: var(--bg-card);
+    color: var(--text-primary);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    cursor: pointer;
+    font-size: 0.9rem;
+    transition: all 0.2s;
+}
+
+.player-controls .btn:hover {
+    background-color: var(--bg-hover);
+    border-color: var(--accent);
+}
+
+.player-controls .channel-select {
+    margin-left: auto;
+    padding: 0.5rem;
+    background-color: var(--bg-card);
+    color: var(--text-primary);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    font-size: 0.9rem;
+    min-width: 150px;
+}
+
+.info-panel {
+    background-color: var(--bg-card);
+    border-radius: 8px;
+    padding: 1.5rem;
+    border: 1px solid var(--border);
+    overflow-y: auto;
+}
+
+.info-panel h3 {
+    color: var(--text-secondary);
+    font-size: 1rem;
+    margin-bottom: 1rem;
+    padding-bottom: 0.5rem;
+    border-bottom: 1px solid var(--border);
+}
+
+.program-info {
+    background-color: var(--bg-dark);
+    border-radius: 6px;
+    padding: 1rem;
+    margin-bottom: 2rem;
+}
+
+.program-info p {
+    margin-bottom: 0.5rem;
+    color: var(--text-primary);
+}
+
+.system-info {
+    background-color: var(--bg-dark);
+    border-radius: 6px;
+    padding: 1rem;
+}
+
+.info-row {
+    display: flex;
+    justify-content: space-between;
+    padding: 0.5rem 0;
+    border-bottom: 1px solid var(--border);
+}
+
+.info-row:last-child {
+    border-bottom: none;
+}
+
+.info-row .label {
+    color: var(--text-secondary);
+}
+
+.info-row .value {
+    color: var(--text-primary);
+    font-family: 'Courier New', monospace;
+}
+
+@media (max-width: 1024px) {
+    .player-main {
+        grid-template-columns: 1fr;
+        grid-template-rows: 2fr 1fr;
+        height: auto;
+    }
+}
+
+/* ========================================
    Fullscreen Player
    ======================================== */
 
