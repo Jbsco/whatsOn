@@ -169,6 +169,7 @@ pub async fn stream_channel(
         );
         return Ok(Response::builder()
             .status(StatusCode::NO_CONTENT)
+            .header(header::CACHE_CONTROL, "no-store")
             .body(Body::empty())
             .unwrap());
     }
@@ -319,6 +320,7 @@ pub async fn stream_channel(
     Ok(Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, content_type)
+        .header(header::CACHE_CONTROL, "no-store")
         .body(Body::from_stream(stream))
         .unwrap())
 }
