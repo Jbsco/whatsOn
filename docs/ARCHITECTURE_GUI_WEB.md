@@ -2,10 +2,9 @@
 
 ## Overview
 
-whatsOn is designed to support multiple user interfaces that observe the same
-schedule executor state. This document explains how the web interface
-(implemented now), the future Dioxus-based frontend (Phase 3), and native
-desktop playback coexist.
+whatsOn supports multiple user interfaces that observe the same schedule
+executor state. The Dioxus frontend provides both web (WASM) and desktop
+(native) from a single Rust codebase.
 
 The core principle is the **broadcast TV model**: channels are always running.
 There is no per-user session. All viewers of a channel see the same content.
@@ -17,24 +16,24 @@ Clients tune in and out independently.
 +-----------------------------------------------------------------+
 |                        User Interfaces                           |
 +----------------------------+------------------------------------+
-|     Web Interface          |     Dioxus Desktop (Phase 3)       |
+|     Dioxus Web (WASM)      |     Dioxus Desktop (Native)        |
 |   (Any device/browser)     |     (Native desktop app)           |
 |                            |                                    |
 |  +--------------------+   |  +------------------------------+  |
 |  |   Web Browser      |   |  |     Dioxus Application       |  |
 |  |  +--------------+  |   |  |  +----------+ +------------+ |  |
-|  |  |  HTML/JS     |  |   |  |  | TV Guide | |   Player   | |  |
-|  |  |   Pages      |  |   |  |  |   View   | |   Widget   | |  |
+|  |  | Dioxus WASM  |  |   |  |  | TV Guide | |   Player   | |  |
+|  |  |  Components  |  |   |  |  |   View   | |   Widget   | |  |
 |  |  +--------------+  |   |  |  +----------+ +------------+ |  |
 |  +--------+-----------+   |  +---------+--------------------+  |
 |           |               |            |                       |
 |  +--------v-----------+   |  +---------v--------------------+  |
-|  |    Web Server       |   |  |     Dioxus Event Loop        |  |
-|  |    (Axum/Tokio)     |   |  |   (Signals + Local State)    |  |
+|  | reqwest HTTP client |   |  | reqwest HTTP client          |  |
+|  | (→ same-origin API) |   |  | (→ localhost:3000 API)       |  |
 |  +--------+-----------+   |  +---------+--------------------+  |
 +-----------+-----------+---+------------+------------------------+
             |                            |
-            |     SharedAppState         |
+            |   Axum REST API + Stream   |
             |                            |
 +-----------v----------------------------v------------------------+
 |                      Schedule Executor                          |
@@ -50,7 +49,7 @@ Clients tune in and out independently.
 
 ## Key Components
 
-### 1. Schedule Executor (`src/schedule_engine/executor.rs` -- Phase 2.3)
+### 1. Schedule Executor (`src/schedule_engine/executor.rs`)
 
 The executor is the single authority on "what is playing now." It runs as a
 long-lived tokio task and maintains per-channel state deterministically.
@@ -69,10 +68,10 @@ The central hub that all interfaces use:
 
 ```rust
 pub struct SharedAppState {
-    pub config: AppConfig,                           // Shared configuration
-    pub db: MediaDatabase,                           // Shared database
-    pub playback_states: Arc<RwLock<HashMap<...>>>, // Current playback per channel
-    pub update_tx: broadcast::Sender<StateUpdate>,  // Broadcast updates
+    pub config: AppConfig,
+    pub db: MediaDatabase,
+    pub playback_states: Arc<RwLock<HashMap<...>>>,
+    pub update_tx: broadcast::Sender<StateUpdate>,
 }
 ```
 
@@ -99,7 +98,7 @@ pub enum StateUpdate {
 
 **Usage:**
 - Web interface uses WebSocket to push updates to browsers
-- Dioxus desktop subscribes to receive real-time updates via signals
+- Dioxus desktop subscribes to receive real-time updates
 - Executor broadcasts when block transitions occur
 
 ### 4. Database as Source of Truth
@@ -110,30 +109,29 @@ SQLite database stores:
 - Configuration state
 
 Both interfaces read from the same database. Playback position is not
-persisted -- it is recalculated deterministically by the executor.
+persisted — it is recalculated deterministically by the executor.
 
 ## How They Work Together
 
 ### Scenario 1: Web Viewer Tunes to a Channel
 
 ```
-1. User navigates to /channel/80s-anime
-2. Web handler queries executor for current block + offset
-3. Page renders with schedule info, connects WebSocket
-4. Browser requests /api/stream/80s-anime
-5. Streaming endpoint serves current file, browser seeks to offset
-6. WebSocket subscription receives future block transitions
-7. On transition: browser loads new stream URL automatically
+1. User navigates to /channel/80s-anime (Dioxus router)
+2. Dioxus component fetches schedule via reqwest → /api/channels/80s-anime/schedule
+3. VideoPlayer component loads /api/stream/80s-anime
+4. ffmpeg probes codecs, transmux or transcode as needed
+5. Browser plays fragmented MP4 stream with autoplay
+6. On error (block transition, media end): "Please stand by" → retry after 5s
 ```
 
-### Scenario 2: Native Player Receives Command from Executor
+### Scenario 2: Desktop App Launches
 
 ```
-1. Executor determines block transition on channel 80s-anime
-2. Executor sends command to native player: play file X at offset 0
-3. Native player opens file directly from disk (no HTTP)
-4. Native player reports position back to SharedAppState
-5. Web viewers of the same channel see synchronized state
+1. Desktop binary starts Axum server + ScheduleExecutor in background
+2. Dioxus desktop window renders same component tree as WASM
+3. Components call REST API via reqwest → localhost:3000
+4. Video plays via same /api/stream/:channel_id endpoint
+5. Web browsers can also connect to the same server simultaneously
 ```
 
 ### Scenario 3: Multiple Viewers, Different Channels
@@ -141,97 +139,30 @@ persisted -- it is recalculated deterministically by the executor.
 ```
 1. Browser A watches /channel/80s-anime via web stream
 2. Browser B watches /channel/brit-comedy via web stream
-3. Native player watches 90s-anime from disk
+3. Desktop app watches 90s-anime
 4. All three observe different executor channels independently
-5. No interaction between them -- broadcast TV model
-```
-
-### Scenario 4: Native Player Pause (Local Only)
-
-```
-1. User pauses the native player
-2. Native player stops rendering locally
-3. Executor continues advancing the schedule (channels never stop)
-4. Web viewers of the same channel are unaffected
-5. When native player resumes, it re-syncs to executor position
-```
-
-## Implementation Details
-
-### Web Interface
-
-**Current Implementation:**
-- Runs Axum web server
-- Uses SharedAppState for all data
-- WebSocket at `/ws` for real-time updates
-- Serves HTML/CSS/JS to browsers
-
-**Access Pattern:**
-```rust
-// Web handler
-pub async fn channel_view(
-    State(state): State<SharedAppState>,
-    Path(channel_id): Path<String>,
-) -> impl IntoResponse {
-    let playback = state.get_playback_state(&channel_id).await;
-    // Render template with current state
-}
-```
-
-### Dioxus Desktop (Phase 3)
-
-**Planned Implementation:**
-- Native desktop application via Dioxus desktop renderer
-- Same component tree as web WASM target
-- Uses SharedAppState directly (same process)
-- Signals driven by executor broadcasts
-- Embedded video widget for native playback
-
-**Access Pattern:**
-```rust
-// Dioxus signal driven by executor broadcast
-fn ChannelViewer(channel_id: ChannelId) -> Element {
-    let now_playing = use_signal(|| None);
-
-    use_effect(move || {
-        // Subscribe to executor broadcasts for this channel
-        // Update signal on block transitions
-    });
-
-    rsx! {
-        // Render based on now_playing signal
-    }
-}
+5. No interaction between them — broadcast TV model
 ```
 
 ## Running Modes
 
-### Web Only (Current)
+### Server (Headless)
 
 ```bash
-./target/release/whatson --web-port 8080
+./target/release/whatson --config config/channels.yaml --web-port 3000
 ```
-- Web interface on port 8080
+- Web interface on port 3000 (Dioxus WASM app)
 - Executor runs, schedule advances
-- No native player window
+- Access from any browser on the network
 
-### With Native Player (Phase 2.7)
-
-```bash
-./target/release/whatson --web-port 8080 --features native-player
-```
-- Web server on port 8080
-- Native MPV player window
-- Both observe the same executor
-
-### Dioxus Desktop (Phase 3)
+### Desktop App
 
 ```bash
-./target/release/whatson-desktop
+cargo run --bin whatson-desktop --features desktop -- --config config/channels.yaml --web-port 3000
 ```
 - Dioxus native window with embedded video
-- Web API still available (same process)
-- Single binary, no separate server
+- Background Axum server + executor
+- Web browsers can also connect
 
 ## Use Cases
 
@@ -239,7 +170,7 @@ fn ChannelViewer(channel_id: ChannelId) -> Element {
 
 ```
 whatsOn runs on NAS (headless)
-+-- Web interface: Access from TV, phone, tablet
++-- Dioxus WASM app: Access from TV, phone, tablet
 +-- No native player needed
 +-- Family members use web browsers
 ```
@@ -248,7 +179,7 @@ whatsOn runs on NAS (headless)
 
 ```
 whatsOn runs on desktop
-+-- Dioxus native app: Primary interface
++-- Dioxus desktop app: Primary interface
 +-- Web: Quick check from phone
 +-- Both observe same executor
 ```
@@ -268,14 +199,9 @@ whatsOn runs on main server
 1. **Deterministic Schedule**: No state file needed, config + time = position
 2. **No State Duplication**: Executor is single authority
 3. **Real-time Updates**: Broadcast system keeps observers current
-4. **Flexible Deployment**: Web-only, native-only, or both
-5. **Future Proof**: New interfaces just subscribe to executor broadcasts
-
-## Future Interface Ideas
-
-With this architecture, additional interfaces could include:
-
-- **API Clients**: Custom scripts using REST API
+4. **Flexible Deployment**: Web-only, desktop, or both
+5. **Single Codebase**: Same Dioxus components for WASM and native
+6. **Smart Streaming**: Automatic codec detection, transcode only when needed
 
 ## Development Guidelines
 
@@ -287,43 +213,16 @@ When adding a new interface:
 4. **Handle Disconnects**: Subscriptions auto-drop on disconnect
 5. **Re-sync on Connect**: Query executor for current position on connect
 
-Example boilerplate:
-
-```rust
-pub struct NewInterface {
-    state: SharedAppState,
-    update_rx: broadcast::Receiver<StateUpdate>,
-}
-
-impl NewInterface {
-    pub fn new(state: SharedAppState) -> Self {
-        let update_rx = state.subscribe();
-        Self { state, update_rx }
-    }
-
-    pub async fn run(&mut self) {
-        loop {
-            tokio::select! {
-                Ok(update) = self.update_rx.recv() => {
-                    self.handle_update(update);
-                }
-                // Handle user input...
-            }
-        }
-    }
-}
-```
-
 ## Summary
 
-The web interface and Dioxus desktop app are complementary interfaces to the
-same broadcast TV system. They share:
+The web (WASM) and desktop interfaces are the same Dioxus component tree
+compiled to different targets. They share:
 
 - Same schedule executor (single authority on playback)
+- Same REST API (reqwest client)
 - Same configuration
 - Same media database
-- Real-time synchronization via StateUpdate broadcasts
 - Independent channel tuning (broadcast TV model)
 
-This design allows users to choose their preferred interface while ensuring a
-consistent experience across all devices and platforms.
+This design allows users to choose their preferred deployment while ensuring
+a consistent experience across all devices and platforms.

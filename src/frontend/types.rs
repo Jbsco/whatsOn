@@ -1,0 +1,107 @@
+//! Shared types for frontend/backend communication
+//!
+//! These types are serializable and used in both server functions
+//! and WebSocket messages to ensure type safety across the API.
+
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+
+/// Channel information for display
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ChannelInfo {
+    pub id: String,
+    pub name: String,
+    pub media_type: String,
+    pub is_live: bool,
+}
+
+/// Schedule block for the Channel Guide
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ScheduleBlockInfo {
+    pub id: String,
+    pub channel_id: String,
+    pub title: String,
+    pub start_time: DateTime<Utc>,
+    pub end_time: DateTime<Utc>,
+    pub duration_seconds: i64,
+    pub media_type: String,
+}
+
+/// Current playback state for a channel
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct PlaybackState {
+    pub channel_id: String,
+    pub current_media: Option<MediaInfo>,
+    pub position_seconds: f64,
+    pub duration_seconds: f64,
+    pub is_playing: bool,
+    pub block_start: DateTime<Utc>,
+    pub block_end: DateTime<Utc>,
+}
+
+/// Media item information
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct MediaInfo {
+    pub id: String,
+    pub title: String,
+    pub path: String,
+    pub duration_seconds: f64,
+    pub media_type: String,
+}
+
+/// WebSocket message types for real-time updates
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum WsClientMessage {
+    Subscribe { channel_id: String },
+    Unsubscribe { channel_id: String },
+    Ping,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum WsServerMessage {
+    PlaybackStarted {
+        channel_id: String,
+        media: MediaInfo,
+    },
+    PositionUpdated {
+        channel_id: String,
+        position_seconds: f64,
+    },
+    PlaybackPaused {
+        channel_id: String,
+    },
+    PlaybackResumed {
+        channel_id: String,
+    },
+    ScheduleUpdated {
+        channel_id: String,
+    },
+    Pong,
+}
+
+/// Timeline scale options for the Channel Guide
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq)]
+pub enum TimelineScale {
+    #[default]
+    FourHours,
+    EightHours,
+    TwentyFourHours,
+}
+
+impl TimelineScale {
+    pub fn duration_hours(&self) -> i64 {
+        match self {
+            TimelineScale::FourHours => 4,
+            TimelineScale::EightHours => 8,
+            TimelineScale::TwentyFourHours => 24,
+        }
+    }
+
+    pub fn next(&self) -> Self {
+        match self {
+            TimelineScale::FourHours => TimelineScale::EightHours,
+            TimelineScale::EightHours => TimelineScale::TwentyFourHours,
+            TimelineScale::TwentyFourHours => TimelineScale::FourHours,
+        }
+    }
+}

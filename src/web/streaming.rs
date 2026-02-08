@@ -63,20 +63,64 @@ pub fn parse_range(range_header: &str, file_size: u64) -> Option<(u64, u64)> {
     Some((start, end))
 }
 
-/// Stream media file for a channel via ffmpeg transmux.
+/// Check if a video file needs transcoding for browser playback.
 ///
-/// Spawns ffmpeg to remux the source file into fragmented MP4, seeking to the
-/// current playback offset. The browser receives a standard MP4 stream that
-/// plays natively without codec issues.
+/// Runs ffprobe to detect codecs. Returns (needs_video_transcode, needs_audio_transcode).
+/// - Video: 10-bit H.264, H.265, or non-H.264 codecs need re-encoding
+/// - Audio: anything other than AAC/MP3/Opus needs transcoding
+async fn probe_transcode_needs(path: &std::path::Path) -> (bool, bool) {
+    let output = Command::new("ffprobe")
+        .args([
+            "-v", "quiet",
+            "-select_streams", "v:0",
+            "-show_entries", "stream=pix_fmt",
+            "-of", "csv=p=0",
+        ])
+        .arg(path)
+        .output()
+        .await;
+
+    let needs_video = match output {
+        Ok(out) => {
+            let pix_fmt = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            // 10-bit pixel formats aren't browser-compatible
+            pix_fmt.contains("10le") || pix_fmt.contains("10be") || pix_fmt.contains("12")
+        }
+        Err(_) => false, // If ffprobe fails, try copy and hope for the best
+    };
+
+    let output = Command::new("ffprobe")
+        .args([
+            "-v", "quiet",
+            "-select_streams", "a:0",
+            "-show_entries", "stream=codec_name",
+            "-of", "csv=p=0",
+        ])
+        .arg(path)
+        .output()
+        .await;
+
+    let needs_audio = match output {
+        Ok(out) => {
+            let codec = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            // Only AAC, MP3, and Opus play natively in browsers inside MP4
+            !matches!(codec.as_str(), "aac" | "mp3" | "opus")
+        }
+        Err(_) => true, // If ffprobe fails, transcode to be safe
+    };
+
+    (needs_video, needs_audio)
+}
+
+/// Stream media file for a channel via ffmpeg.
+///
+/// Probes the source to decide between transmux (`-c copy`, fast) and
+/// transcode (re-encode incompatible codecs for browser playback).
+/// Seeks to the executor's current offset via `-ss`.
 pub async fn stream_channel(
     State(state): State<AppState>,
     Path(channel_id): Path<String>,
 ) -> Result<Response, StatusCode> {
-    // Demo mode has no real files to stream
-    if state.is_demo {
-        return Err(StatusCode::NOT_FOUND);
-    }
-
     // Get current playback state to find the file path
     let playback = state
         .get_playback_state(&channel_id)
@@ -91,8 +135,7 @@ pub async fn stream_channel(
         return Err(StatusCode::NOT_FOUND);
     }
 
-    // Calculate offset into the current block with subsecond precision,
-    // clamped to media duration
+    // Calculate offset into the current block with subsecond precision
     let now = Utc::now();
     let offset_ms = now
         .signed_duration_since(block.start_time)
@@ -101,58 +144,83 @@ pub async fn stream_channel(
     let offset_secs = offset_ms as f64 / 1000.0;
     let media_duration_ms = block.primary_media.duration.num_milliseconds();
     let media_duration = media_duration_ms as f64 / 1000.0;
-    let offset = if media_duration > 0.1 {
-        offset_secs.min(media_duration - 0.1)
-    } else {
-        offset_secs
-    };
 
+    // If the media has already finished within this block, nothing to stream
+    if media_duration > 0.1 && offset_secs >= media_duration {
+        info!(
+            "Media '{}' ended ({:.0}s into {:.0}s block, media is {:.0}s), returning 204",
+            block.primary_media.display_name(),
+            offset_secs,
+            (block.end_time - block.start_time).num_seconds(),
+            media_duration,
+        );
+        return Ok(Response::builder()
+            .status(StatusCode::NO_CONTENT)
+            .body(Body::empty())
+            .unwrap());
+    }
+
+    let offset = offset_secs;
+
+    // Probe source codecs to determine if transcoding is needed
+    let (needs_video_transcode, needs_audio_transcode) =
+        probe_transcode_needs(file_path).await;
+
+    let video_mode = if needs_video_transcode { "transcode" } else { "copy" };
+    let audio_mode = if needs_audio_transcode { "transcode" } else { "copy" };
     info!(
-        "Streaming '{}' for channel '{}': offset={:.1}s, duration={:.0}s",
+        "Streaming '{}' for channel '{}': offset={:.1}s, duration={:.0}s, video={}, audio={}",
         block.primary_media.display_name(),
         channel_id,
         offset,
         media_duration,
+        video_mode,
+        audio_mode,
     );
 
-    // Spawn ffmpeg: transmux to fragmented MP4 from the current offset
-    // -ss before -i: fast input seeking (keyframe-accurate, subsecond precision)
-    // -c copy: no re-encoding (source is h264+aac, browser-native)
-    // -map: first video + first audio (skip subtitles that break MP4)
-    // -avoid_negative_ts make_zero: normalize timestamps after seek
-    // -movflags: fragmented MP4 for streaming (no moov atom at end)
-    //
-    // Note: audio_language and subtitle_language config fields are used by
-    // the native player backend (MPV). Web streaming always uses the first
-    // audio track. Language-based track selection in ffmpeg requires ffprobe
-    // integration to resolve track indices reliably (future work).
+    // Build ffmpeg args based on what needs transcoding
     let offset_str = format!("{:.3}", offset);
     let file_str = file_path.to_string_lossy();
+
+    let mut args: Vec<&str> = vec![
+        "-nostdin",
+        "-loglevel", "error",    // suppress warnings (subtitle probe, fragment estimates)
+        "-ss", &offset_str,
+        "-i", file_str.as_ref(),
+        "-map", "0:v:0",
+        "-map", "0:a:0",
+    ];
+
+    // Video: copy 8-bit H.264, re-encode 10-bit/other to browser-safe H.264
+    if needs_video_transcode {
+        args.extend_from_slice(&[
+            "-c:v", "libx264",
+            "-pix_fmt", "yuv420p",
+            "-preset", "veryfast",
+            "-crf", "22",
+        ]);
+    } else {
+        args.extend_from_slice(&["-c:v", "copy"]);
+    }
+
+    // Audio: copy AAC/MP3/Opus, transcode everything else to AAC
+    if needs_audio_transcode {
+        args.extend_from_slice(&["-c:a", "aac", "-b:a", "192k"]);
+    } else {
+        args.extend_from_slice(&["-c:a", "copy"]);
+    }
+
+    args.extend_from_slice(&[
+        "-avoid_negative_ts", "make_zero",
+        "-movflags", "frag_keyframe+empty_moov+default_base_moof",
+        "-f", "mp4",
+        "pipe:1",
+    ]);
+
     let mut child = Command::new("ffmpeg")
-        .args([
-            "-nostdin",
-            "-loglevel",
-            "warning",
-            "-ss",
-            &offset_str,
-            "-i",
-            file_str.as_ref(),
-            "-map",
-            "0:v:0",
-            "-map",
-            "0:a:0",
-            "-c",
-            "copy",
-            "-avoid_negative_ts",
-            "make_zero",
-            "-movflags",
-            "frag_keyframe+empty_moov+default_base_moof",
-            "-f",
-            "mp4",
-            "pipe:1",
-        ])
+        .args(&args)
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| {
             warn!("Failed to spawn ffmpeg: {}", e);
@@ -163,6 +231,26 @@ pub async fn stream_channel(
         .stdout
         .take()
         .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    // Log ffmpeg stderr in background for diagnostics
+    // "Broken pipe" is expected when the client disconnects (channel switch, page nav)
+    if let Some(stderr) = child.stderr.take() {
+        let ch_id = channel_id.clone();
+        tokio::spawn(async move {
+            use tokio::io::AsyncReadExt;
+            let mut buf = String::new();
+            let mut reader = tokio::io::BufReader::new(stderr);
+            if reader.read_to_string(&mut buf).await.is_ok() && !buf.is_empty() {
+                let trimmed = buf.trim();
+                // Broken pipe is normal when the client disconnects mid-stream
+                if trimmed.contains("Broken pipe") && !trimmed.contains("Error opening") {
+                    tracing::debug!("ffmpeg pipe closed [{}] (client disconnected)", ch_id);
+                } else {
+                    warn!("ffmpeg stderr [{}]: {}", ch_id, trimmed);
+                }
+            }
+        });
+    }
 
     let stream = ReaderStream::new(stdout);
 

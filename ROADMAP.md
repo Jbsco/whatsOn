@@ -3,7 +3,7 @@
 ## Phase 1: Foundation — COMPLETE
 
 Core domain models, media indexing (FFmpeg + SQLite), schedule generation
-engine, YAML configuration, CLI, and demo mode.
+engine, YAML configuration, and CLI.
 
 ## Phase 2: Player Backend — COMPLETE
 
@@ -11,14 +11,13 @@ Working video playback via web streaming and native player.
 
 | Task | Status | Description |
 |------|--------|-------------|
-| 2.1 Web Interface | Complete | Axum server, HTML/CSS/JS frontend, TV Guide, REST API, WebSocket |
+| 2.1 Web Interface | Complete | Axum server, REST API, WebSocket |
 | 2.2 Shared State | Complete | SharedAppState, broadcast channels, thread-safe playback state |
 | 2.3 Schedule Executor | Complete | Long-running tokio task maintaining "now playing" per channel. Deterministic: config + wall clock = current block + offset |
-| 2.4 Demo Test Card | Complete | SMPTE color bars test card in demo mode with live program info overlay |
-| 2.5 Web Media Streaming | Complete | ffmpeg transmux (MKV/AVI/etc. → fMP4, `-c copy`), live offset seeking, `GET /api/stream/:channel_id` |
+| 2.5 Web Media Streaming | Complete | ffmpeg transmux/transcode, live offset seeking, `GET /api/stream/:channel_id` |
 | 2.6 WebSocket Broadcasting | Complete | Executor state transitions, channel subscriptions, auto-reconnect with backoff |
-| 2.7 Native Player Backend | Complete | MPV IPC backend + PlayerBackend trait, feature-gated (`--features native-player`). Not yet wired to executor or CLI — groundwork for Phase 3 desktop target |
-| 2.8 Testing and Polish | Complete | 39 tests, 0 warnings, lint enforcement |
+| 2.7 Native Player Backend | Complete | MPV IPC backend + PlayerBackend trait, feature-gated (`--features native-player`) |
+| 2.8 Testing and Polish | Complete | 36 tests, 0 warnings, lint enforcement |
 
 ### Deployment Strategy
 
@@ -26,28 +25,51 @@ Working video playback via web streaming and native player.
   All viewers of a channel see the same content. Clients tune in independently.
 - **Deterministic scheduling**: Config + wall clock = current position.
   Server restart resumes immediately. No state file needed.
-- **Web path**: HTTP pages, WebSocket for live updates, `/api/stream/:channel_id`
-  for video (ffmpeg transmux to fragmented MP4, no re-encoding).
+- **Web path**: Dioxus WASM app, REST API, `/api/stream/:channel_id`
+  for video (ffmpeg transmux/transcode to fragmented MP4).
 - **Native path**: Reads files from disk directly. Feature-gated. Independent of web.
 - **Coexistence**: Both paths observe the executor. Neither owns playback.
 
-## Phase 3: Frontend Rewrite (Dioxus)
+## Phase 3: Frontend Rewrite (Dioxus) — COMPLETE
 
-Replace vanilla JS + Askama templates with Dioxus for both web (WASM) and
-native desktop from a single Rust codebase.
+Replaced Askama templates + vanilla JS with Dioxus 0.7 for both web (WASM)
+and native desktop from a single Rust codebase.
 
-- Shared types with backend (no JS, no template engine)
-- TV Guide, channel viewer, player, and config components
-- WebSocket integration via Dioxus signals
-- Desktop target with embedded video (replaces need for separate native GUI)
-- Migration: Askama templates replaced incrementally, JS files removed
+- Single Rust codebase — no JavaScript in the project
+- TV Guide, channel viewer, and player components
+- Dioxus desktop app with embedded Axum server + executor
+- WASM build via `dx build --platform web --bin whatson-web`
+- Automatic codec detection: transmux for compatible media, transcode for
+  10-bit video and non-AAC audio
+- Video error retry with "Please stand by" overlay
+- SPA routing: Axum serves index.html for all unmatched paths
+
+## Phase 3.5: Stability and Polish
+
+- **Desktop Crash Investigation**: Desktop app freezes after extended use.
+  Likely resource leak (ffmpeg child processes, broadcast channel backpressure,
+  or Dioxus event loop interaction). Affects web server stability too since
+  they share a process in desktop mode.
+- **Status Frame Improvements**: Clock, channel info, and progress panels
+  need refinement — live data updates, richer metadata display, and
+  potentially weather data integration (real-time or static weather widget).
+- **UI Tweaks**: Ongoing layout and visual polish across guide, channel,
+  and player views.
 
 ## Phase 4: Extended Features
 
-- **EPG Data Import**: XMLTV format, episode metadata enrichment
-- **Dynamic Schedule Updates**: Hot-reload config, file watcher, client notification
+- **EPG / Metadata Enrichment**: XMLTV import, episode descriptions,
+  season/episode numbers, original air dates. Enriched metadata feeds
+  into the status frame (episode info, show descriptions) and guide
+  (program details on hover/select).
+- **Configuration GUI**: Graphical channel editor — create/edit channel
+  YAML from the web or desktop UI. Media source browser, schedule template
+  picker, and re-index trigger from the GUI. Eliminates manual YAML editing
+  for common tasks.
+- **Dynamic Schedule Updates**: Hot-reload config, file watcher, client
+  notification. Pairs with the config GUI for live editing.
 - **Commercial Configuration**: Directory-based pool selection, repetition
-  avoidance, timing controls, ability to disable per-channel
+  avoidance, timing controls, ability to disable per-channel.
 - **Web Audio/Subtitle Track Selection**: Use ffprobe to resolve
   `audio_language` and `subtitle_language` config fields to track indices,
   then pass to ffmpeg via `-map 0:a:N`. Subtitle extraction to WebVTT
@@ -58,6 +80,16 @@ native desktop from a single Rust codebase.
   Eliminates the current ~2-10s keyframe-snapping imprecision in web streaming
   without full transcoding. Hardware acceleration (VAAPI/NVENC) for the
   re-encode segment.
+
+## Phase 4.5: Code Health
+
+- **Source Audit**: Remove dead code, simplify overly complex paths,
+  reduce module coupling. Tease out potential bugs from stale logic
+  left over from demo mode removal and frontend rewrite.
+- **Refactor for Maintainability**: Consolidate shared patterns, improve
+  error handling consistency, ensure all public APIs are intentional.
+- **Test Coverage**: Fill gaps in integration testing, particularly
+  around streaming lifecycle, executor edge cases, and frontend API client.
 
 ## Phase 5: Deployment and Distribution
 

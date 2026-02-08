@@ -1,0 +1,647 @@
+//! Dioxus Frontend for whatsOn
+//!
+//! Phase 3: Single Rust codebase for web (WASM) and desktop (native)
+//! Replaces Askama templates and vanilla JS
+
+use dioxus::prelude::*;
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+pub mod api;
+pub mod components;
+pub mod platform;
+pub mod types;
+pub mod styles;
+pub mod websocket;
+
+use api::get_current_playback;
+use components::*;
+use types::{ChannelInfo, PlaybackState, ScheduleBlockInfo, TimelineScale};
+
+/// Global configuration state
+#[derive(Clone, Debug, Default)]
+pub struct AppConfig {
+    pub config_path: Option<PathBuf>,
+    pub web_port: u16,
+}
+
+/// Main App component with routing
+#[component]
+pub fn App() -> Element {
+    // Provide config via context
+    use_context_provider(|| Signal::new(AppConfig::default()));
+
+    rsx! {
+        // Inject CSS inline to ensure it works in both web and desktop
+        style {
+            dangerous_inner_html: styles::CSS_STYLES
+        }
+        Router::<Route> {}
+    }
+}
+
+/// Application routes
+#[derive(Clone, Routable, Debug, PartialEq)]
+pub enum Route {
+    #[route("/")]
+    Home {},
+    #[route("/guide")]
+    Guide {},
+    #[route("/channel/:id")]
+    Channel { id: String },
+    #[route("/player")]
+    Player {},
+    #[route("/config")]
+    Config {},
+}
+
+/// Launch the Dioxus application with configuration
+pub fn launch_app_with_config(config: AppConfig) {
+    // Set the API base URL from config before launching
+    let api_url = format!("http://localhost:{}", config.web_port);
+    api::set_api_base_url(api_url);
+
+    // Store config in a global that's accessible to the app
+    *GLOBAL_CONFIG.lock().unwrap() = Some(config);
+
+    dioxus::launch(App);
+}
+
+/// Launch the Dioxus application (legacy API)
+pub fn launch_app() {
+    launch_app_with_config(AppConfig::default());
+}
+
+/// Global configuration storage (initialized before Dioxus runtime)
+use std::sync::Mutex;
+static GLOBAL_CONFIG: Mutex<Option<AppConfig>> = Mutex::new(None);
+
+/// Get the global config (call from within components using use_hook or similar)
+pub fn get_global_config() -> AppConfig {
+    GLOBAL_CONFIG.lock().unwrap().clone().unwrap_or_default()
+}
+
+/// Home page - matches existing HTML structure
+#[component]
+pub fn Home() -> Element {
+    // Fetch channels from the backend API
+    let channels_resource = use_resource(api::get_channels);
+
+    rsx! {
+        Layout {
+            main {
+                class: "home",
+
+                section {
+                    class: "welcome",
+                    h2 { "Welcome to whatsOn" }
+                    p { "Your personal TV scheduler. Browse channels, view the Channel Guide, or start watching." }
+                }
+
+                section {
+                    class: "channels",
+                    h3 { "Available Channels" }
+
+                    match channels_resource.read().as_ref() {
+                        Some(Ok(channels)) => rsx! {
+                            ChannelGrid {
+                                channels: channels.clone()
+                            }
+                        },
+                        Some(Err(e)) => rsx! {
+                            div {
+                                class: "error-message",
+                                "Error loading channels: {e}"
+                            }
+                        },
+                        None => rsx! {
+                            div {
+                                class: "loading",
+                                "Loading channels..."
+                            }
+                        },
+                    }
+                }
+
+                section {
+                    class: "quick-actions",
+                    h3 { "Quick Actions" }
+                    div {
+                        class: "action-buttons",
+                        Link {
+                            to: Route::Guide {},
+                            class: "btn btn-primary",
+                            "View Channel Guide"
+                        }
+                        Link {
+                            to: Route::Player {},
+                            class: "btn btn-secondary",
+                            "Open Player"
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Channel Guide page - matches existing HTML structure
+#[component]
+pub fn Guide() -> Element {
+    let mut scale = use_signal(|| TimelineScale::FourHours);
+    let mut selected_channel = use_signal(|| Option::<String>::None);
+
+    // Fetch channels from backend
+    let channels_resource = use_resource(api::get_channels);
+
+    // Refresh counter — incremented periodically to trigger schedule re-fetch
+    let mut refresh_counter = use_signal(|| 0u32);
+
+    // Auto-refresh schedules every 60 seconds
+    use_effect(move || {
+        spawn(async move {
+            loop {
+                platform::sleep_secs(60).await;
+                refresh_counter.set(refresh_counter() + 1);
+            }
+        });
+    });
+
+    // Fetch schedules for ALL channels
+    let schedules_resource: Resource<Result<HashMap<String, Vec<ScheduleBlockInfo>>, String>> = use_resource(move || {
+        let channels_ref = channels_resource.read().clone();
+        let _refresh = refresh_counter(); // reactive dependency for periodic refresh
+        async move {
+            let mut all_schedules = HashMap::new();
+
+            if let Some(Ok(channels)) = channels_ref.as_ref() {
+                for ch in channels.iter() {
+                    let id = ch.id.clone();
+                    match api::get_schedule(id.clone()).await {
+                        Ok(blocks) => {
+                            all_schedules.insert(id, blocks);
+                        }
+                        Err(e) => {
+                            tracing::warn!("Failed to fetch schedule for {}: {}", id, e);
+                        }
+                    }
+                }
+            }
+
+            Ok(all_schedules)
+        }
+    });
+
+    // Get selected channel playback state
+    let playback_resource = use_resource(move || {
+        let channel_id = selected_channel.read().clone();
+        async move {
+            if let Some(id) = channel_id {
+                match get_current_playback(id.clone()).await {
+                    Ok(state) => Ok((id, state)),
+                    Err(e) => {
+                        tracing::warn!("Failed to fetch playback for {}: {}", id, e);
+                        Err(e.to_string())
+                    }
+                }
+            } else {
+                Err("No channel selected".to_string())
+            }
+        }
+    });
+
+    // Look up channel name from selected ID
+    let selected_channel_name = {
+        let sel_id = selected_channel.read().clone();
+        let channels_ref = channels_resource.read();
+        match (&sel_id, channels_ref.as_ref()) {
+            (Some(id), Some(Ok(channels))) => {
+                channels.iter().find(|c| c.id == *id).map(|c| c.name.clone())
+            }
+            _ => None,
+        }
+    };
+
+    rsx! {
+        Layout {
+            main {
+                class: "guide",
+                tabindex: "0",
+                onkeydown: move |evt: KeyboardEvent| {
+                    if evt.key() == Key::Character("t".to_string()) {
+                        scale.set(scale().next());
+                    }
+                },
+
+                // Upper Section: PIP + Status
+                section {
+                    class: "guide-upper",
+
+                    PipPlayer {
+                        channel_id: selected_channel.read().clone(),
+                        channel_name: selected_channel_name.clone(),
+                    }
+
+                    {
+                        let channels_ref = channels_resource.read();
+                        let channel_count: usize = match channels_ref.as_ref() {
+                            Some(Ok(channels)) => channels.len(),
+                            _ => 0,
+                        };
+
+                        // Get real playback data if available
+                        let (current_show, progress, time_info) = match playback_resource.read().as_ref() {
+                            Some(Ok((_, playback))) => {
+                                let show_name = playback.current_media.as_ref().map(|m| m.title.clone());
+                                let prog = if playback.duration_seconds > 0.0 {
+                                    Some((playback.position_seconds / playback.duration_seconds * 100.0).clamp(0.0, 100.0))
+                                } else {
+                                    Some(0.0)
+                                };
+                                let time = Some(format!("{} / {}",
+                                    format_duration(playback.position_seconds),
+                                    format_duration(playback.duration_seconds)
+                                ));
+                                (show_name, prog, time)
+                            }
+                            _ => (None, None, None)
+                        };
+
+                        rsx! {
+                            StatusFrame {
+                                channel_count: channel_count,
+                                selected_channel: selected_channel_name.clone(),
+                                current_show: current_show,
+                                progress: progress,
+                                time_info: time_info,
+                            }
+                        }
+                    }
+                }
+
+                // Lower Section: Schedule Grid
+                section {
+                    class: "guide-lower",
+
+                    match channels_resource.read().as_ref() {
+                        Some(Ok(channels)) => {
+                            // Flatten all schedules into one list for the grid
+                            let schedules_data = schedules_resource.read();
+                            let all_blocks: Vec<ScheduleBlockInfo> = match schedules_data.as_ref() {
+                                Some(Ok(scheds)) => scheds.values().flat_map(|v| v.clone()).collect(),
+                                _ => Vec::new(),
+                            };
+
+                            rsx! {
+                                GuideGrid {
+                                    channels: channels.clone(),
+                                    blocks: all_blocks,
+                                    scale: *scale.read(),
+                                    selected_channel: selected_channel.read().clone(),
+                                    on_channel_select: move |id: String| selected_channel.set(Some(id)),
+                                    on_scale_toggle: move |_| scale.set(scale().next()),
+                                }
+                            }
+                        },
+                        Some(Err(_)) => rsx! {
+                            div {
+                                class: "error-message",
+                                "Error loading channels. Is the backend running?"
+                            }
+                        },
+                        None => rsx! {
+                            div {
+                                class: "loading",
+                                "Loading channels..."
+                            }
+                        },
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Format duration in seconds to MM:SS
+fn format_duration(seconds: f64) -> String {
+    let total_secs = seconds as i64;
+    let mins = total_secs / 60;
+    let secs = total_secs % 60;
+    format!("{:02}:{:02}", mins, secs)
+}
+
+/// Individual channel page
+#[component]
+pub fn Channel(id: String) -> Element {
+    // Refresh counter for periodic playback updates
+    let mut refresh_counter = use_signal(|| 0u32);
+
+    // Auto-refresh playback state every 15 seconds
+    use_effect(move || {
+        spawn(async move {
+            loop {
+                platform::sleep_secs(15).await;
+                refresh_counter.set(refresh_counter() + 1);
+            }
+        });
+    });
+
+    // Fetch channel info and schedule
+    let channel_resource = use_resource({
+        let id = id.clone();
+        move || {
+            let channel_id = id.clone();
+            async move {
+                let channel = api::get_channel(channel_id.clone()).await.ok()?;
+                let schedule = api::get_schedule(channel_id.clone()).await.ok()?;
+                Some((channel, schedule))
+            }
+        }
+    });
+
+    // Get playback state (refreshed periodically)
+    let playback_resource = use_resource({
+        let id = id.clone();
+        move || {
+            let channel_id = id.clone();
+            let _refresh = refresh_counter(); // reactive dependency
+            async move {
+                get_current_playback(channel_id).await.ok()
+            }
+        }
+    });
+
+    rsx! {
+        Layout {
+            main {
+                class: "channel",
+
+                {
+                    match channel_resource.read().as_ref() {
+                        Some(Some((channel, schedule))) => {
+                            let playback = playback_resource.read().clone().flatten();
+                            rsx! {
+                                ChannelContent {
+                                    channel: channel.clone(),
+                                    schedule: schedule.clone(),
+                                    playback: playback,
+                                }
+                            }
+                        }
+                        _ => rsx! {
+                            div {
+                                class: "loading",
+                                "Loading channel..."
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Channel content props
+#[derive(PartialEq, Props, Clone)]
+struct ChannelContentProps {
+    channel: ChannelInfo,
+    schedule: Vec<ScheduleBlockInfo>,
+    playback: Option<PlaybackState>,
+}
+
+/// Channel content component
+#[component]
+fn ChannelContent(props: ChannelContentProps) -> Element {
+    let channel = props.channel.clone();
+    let schedule = props.schedule.clone();
+    let playback = props.playback.clone();
+
+    let channel_id = channel.id.clone();
+    let channel_name = channel.name.clone();
+
+    // Get current program name from playback
+    let current_program = playback.as_ref()
+        .and_then(|p| p.current_media.as_ref())
+        .map(|m| m.title.clone())
+        .unwrap_or_else(|| "No Program".to_string());
+
+    rsx! {
+        div {
+            class: "channel-header",
+            h2 { "{channel_name}" }
+            span {
+                class: "channel-id",
+                "{channel_id}"
+            }
+        }
+
+        div {
+            class: "player-container",
+            div {
+                class: "video-wrapper",
+
+                VideoPlayer {
+                    channel_id: channel_id.clone(),
+                    autoplay: true,
+                    show_controls: true,
+                }
+            }
+            div {
+                class: "now-playing-bar",
+                span {
+                    class: "label",
+                    "Now Playing:"
+                }
+                span {
+                    class: "title",
+                    "{current_program}"
+                }
+            }
+        }
+
+        div {
+            class: "channel-schedule",
+            h3 { "Up Next" }
+            div {
+                class: "schedule-list",
+                for block in schedule.iter().take(5) {
+                    div {
+                        class: "schedule-item",
+                        span {
+                            class: "schedule-time",
+                            {block.start_time.format("%H:%M").to_string()}
+                        }
+                        span {
+                            class: "schedule-title",
+                            "{block.title}"
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Player page - regular layout with video player and controls
+#[component]
+pub fn Player() -> Element {
+    let mut selected_channel = use_signal(|| Option::<String>::None);
+    let mut is_playing = use_signal(|| false);
+
+    // Fetch channels for channel selector
+    let channels_resource = use_resource(api::get_channels);
+
+    // Get playback for selected channel
+    let playback_resource = use_resource(move || {
+        let channel_id = selected_channel.read().clone();
+        async move {
+            if let Some(id) = channel_id {
+                get_current_playback(id).await.ok()
+            } else {
+                None
+            }
+        }
+    });
+
+    rsx! {
+        Layout {
+            main {
+                class: "player",
+
+                div {
+                    class: "player-main",
+
+                    // Video container with controls
+                    div {
+                        class: "video-container",
+
+                        // Video player — always autoplay when a channel is selected
+                        if let Some(channel_id) = selected_channel.read().clone() {
+                            VideoPlayer {
+                                channel_id: channel_id,
+                                autoplay: true,
+                                show_controls: true,
+                            }
+                        } else {
+                            div {
+                                class: "video-placeholder",
+                                style: "background: #000; color: #fff; display: flex; align-items: center; justify-content: center; height: 100%;",
+                                "Select a channel to start watching"
+                            }
+                        }
+
+                        // Player controls
+                        div {
+                            class: "player-controls",
+
+                            button {
+                                class: "btn",
+                                onclick: move |_| is_playing.set(true),
+                                "Play"
+                            }
+                            button {
+                                class: "btn",
+                                onclick: move |_| is_playing.set(false),
+                                "Pause"
+                            }
+                            button {
+                                class: "btn",
+                                onclick: move |_| {
+                                    is_playing.set(false);
+                                    selected_channel.set(None);
+                                },
+                                "Stop"
+                            }
+
+                            // Channel selector
+                            select {
+                                class: "channel-select",
+                                onchange: move |evt| {
+                                    let value = evt.value();
+                                    if value.is_empty() {
+                                        is_playing.set(false);
+                                        selected_channel.set(None);
+                                    } else {
+                                        selected_channel.set(Some(value));
+                                        is_playing.set(true);
+                                    }
+                                },
+                                option { value: "", "Select Channel..." }
+
+                                if let Some(Ok(channels)) = channels_resource.read().as_ref() {
+                                    for ch in channels.iter() {
+                                        option {
+                                            value: "{ch.id}",
+                                            "{ch.name}"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Info panel
+                    div {
+                        class: "info-panel",
+
+                        h3 { "Current Program" }
+                        div {
+                            class: "program-info",
+                            if let Some(channel) = selected_channel.read().clone() {
+                                if let Some(Some(playback)) = playback_resource.read().as_ref() {
+                                    if let Some(ref media) = playback.current_media {
+                                        p { "Channel: {channel}" }
+                                        p { "Program: {media.title}" }
+                                        p { "Status: " if playback.is_playing { "Playing" } else { "Paused" } }
+                                        p { "Position: {format_duration(playback.position_seconds)} / {format_duration(playback.duration_seconds)}" }
+                                    } else {
+                                        p { "No media playing" }
+                                    }
+                                } else {
+                                    p { "Loading..." }
+                                }
+                            } else {
+                                p { "Select a channel to start watching" }
+                            }
+                        }
+
+                        h3 { "System Info" }
+                        div {
+                            class: "system-info",
+                            if let Some(Ok(channels)) = channels_resource.read().as_ref() {
+                                div {
+                                    class: "info-row",
+                                    span { class: "label", "Channels:" }
+                                    span { class: "value", "{channels.len()}" }
+                                }
+                            }
+                            div {
+                                class: "info-row",
+                                span { class: "label", "Status:" }
+                                span { class: "value", if *is_playing.read() { "Playing" } else { "Idle" } }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Configuration page
+#[component]
+pub fn Config() -> Element {
+    rsx! {
+        Layout {
+            main {
+                class: "config",
+
+                section {
+                    class: "welcome",
+                    h2 { "Configuration" }
+                    p { "Configuration panel coming soon with Dioxus!" }
+                }
+            }
+        }
+    }
+}
