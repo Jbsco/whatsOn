@@ -157,6 +157,7 @@ async fn create_default_config(path: &PathBuf) -> anyhow::Result<()> {
         timing: TimingConfig::default(),
         audio_language: None,
         subtitle_language: None,
+        transcode_resolution: None,
     };
 
     let config = ConfigBuilder::new().add_channel(default_channel).build();

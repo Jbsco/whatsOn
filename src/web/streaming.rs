@@ -23,11 +23,22 @@ use chrono::Utc;
 use std::collections::HashMap;
 use std::path::Path as FilePath;
 use std::process::Stdio;
+use std::sync::LazyLock;
 use tokio::process::Command;
+use tokio::sync::Semaphore;
 use tokio_util::io::ReaderStream;
 use tracing::{info, warn};
 
 use crate::web::AppState;
+
+/// Limit concurrent VAAPI hardware encode sessions to avoid crashing the
+/// GPU driver (mesa/radeonsi VCN has a low session limit, typically 2-3).
+/// Streams beyond this limit fall back to CPU (libx264) encoding.
+static VAAPI_SLOTS: LazyLock<Semaphore> = LazyLock::new(|| Semaphore::new(2));
+
+/// Limit total concurrent CPU transcode sessions to prevent resource exhaustion.
+/// Each 1080p libx264 encode uses significant CPU and ~1-2GB RAM.
+static CPU_TRANSCODE_SLOTS: LazyLock<Semaphore> = LazyLock::new(|| Semaphore::new(3));
 
 /// Query parameters for the stream endpoint
 #[derive(Debug, Deserialize, Default)]
@@ -38,6 +49,8 @@ pub struct StreamParams {
     pub transcode: Option<String>,
     /// Output format: "mp4" (default fMP4), "ts" (MPEG-TS), or "webm"
     pub format: Option<String>,
+    /// Override resolution (e.g. "720p", "480p"). Clamped to channel max.
+    pub res: Option<String>,
 }
 
 /// Determine MIME type from file extension
@@ -129,8 +142,12 @@ fn analyze_transcode_needs(streams: &[ProbeStream]) -> (bool, bool) {
         .iter()
         .find(|s| s.codec_type == "video")
         .map(|s| {
+            let codec = s.codec_name.as_deref().unwrap_or("");
             let pix_fmt = s.pix_fmt.as_deref().unwrap_or("");
-            pix_fmt.contains("10le") || pix_fmt.contains("10be") || pix_fmt.contains("12")
+            // Transcode if: non-H.264 codec (HEVC/VP9/AV1 — poor mobile support)
+            // or high bit depth (10/12-bit — no browser support)
+            !matches!(codec, "h264" | "mpeg4" | "mpeg2video")
+                || pix_fmt.contains("10le") || pix_fmt.contains("10be") || pix_fmt.contains("12")
         })
         .unwrap_or(false);
 
@@ -183,14 +200,40 @@ fn find_subtitle_stream(streams: &[ProbeStream], language: &str) -> Option<(usiz
     }
 
     // Prefer text subs over bitmap
-    let text_sub = matching.iter().find(|s| {
+    let text_subs: Vec<_> = matching.iter().filter(|s| {
         matches!(
             s.codec_name.as_deref(),
             Some("ass") | Some("ssa") | Some("srt") | Some("subrip") | Some("webvtt")
         )
-    });
+    }).collect();
 
-    let chosen = text_sub.unwrap_or(&matching[0]);
+    // Among text subs, prefer "Full" or "Dialog" tracks over "Signs" or partial tracks.
+    // Common anime convention: "Signs / Songs" = typesetting only, "Full" = dialogue + signs.
+    let best_text = if text_subs.len() > 1 {
+        text_subs.iter().find(|s| {
+            s.tags.get("title")
+                .map(|t| {
+                    let t = t.to_lowercase();
+                    t.contains("full") || t.contains("dialog") || t.contains("dialogue")
+                })
+                .unwrap_or(false)
+        }).or_else(|| {
+            // Avoid tracks that are clearly signs-only
+            text_subs.iter().find(|s| {
+                s.tags.get("title")
+                    .map(|t| {
+                        let t = t.to_lowercase();
+                        !t.contains("sign") && !t.contains("song") && !t.contains("forced")
+                    })
+                    .unwrap_or(true) // no title = probably the main track
+            })
+        }).unwrap_or(&text_subs[0])
+    } else {
+        text_subs.first().copied()
+            .unwrap_or_else(|| &matching[0]) // fallback to bitmap if no text subs
+    };
+
+    let chosen = if !text_subs.is_empty() { best_text } else { &matching[0] };
     Some((
         chosen.index,
         chosen.codec_name.clone().unwrap_or_default(),
@@ -208,6 +251,14 @@ fn subtitle_relative_index(streams: &[ProbeStream], abs_index: usize) -> usize {
 /// Returns true if the codec is a bitmap subtitle format
 fn is_bitmap_subtitle(codec: &str) -> bool {
     matches!(codec, "hdmv_pgs_subtitle" | "dvd_subtitle" | "dvbsub")
+}
+
+/// Parse a resolution string like "720p" or "480p" into a pixel height.
+/// Returns None for unrecognized formats (no scaling applied).
+fn parse_resolution(res: &str) -> Option<u32> {
+    let s = res.trim().to_lowercase();
+    let s = s.strip_suffix('p').unwrap_or(&s);
+    s.parse::<u32>().ok().filter(|h| (240..=2160).contains(h))
 }
 
 // ── Stream endpoint ─────────────────────────────────────────────────────────
@@ -236,6 +287,17 @@ pub async fn stream_channel(
     let channel_config = state.config.get_channel(&channel_id);
     let audio_language = channel_config.and_then(|c| c.audio_language.clone());
     let subtitle_language = channel_config.and_then(|c| c.subtitle_language.clone());
+    // Resolution: channel config sets the max, client can request equal or lower
+    let channel_max_height = channel_config
+        .and_then(|c| c.transcode_resolution.as_deref())
+        .and_then(parse_resolution);
+    let client_height = params.res.as_deref().and_then(parse_resolution);
+    let max_height = match (channel_max_height, client_height) {
+        (Some(ch), Some(cl)) => Some(ch.min(cl)), // client can't exceed channel max
+        (Some(ch), None) => Some(ch),
+        (None, Some(cl)) => Some(cl),
+        (None, None) => None,
+    };
 
     let block = playback.current_block.ok_or(StatusCode::NOT_FOUND)?;
     let file_path = &block.primary_media.path;
@@ -313,23 +375,9 @@ pub async fn stream_channel(
         needs_video_transcode = true;
     }
 
-    let video_mode = if needs_video_transcode { "transcode" } else { "copy" };
-    let audio_mode = if needs_audio_transcode { "transcode" } else { "copy" };
-    let sub_mode = match &subtitle_info {
-        Some((_, codec)) => codec.as_str(),
-        None => "none",
-    };
-
-    info!(
-        "Streaming '{}' for channel '{}': offset={:.1}s, duration={:.0}s, video={}, audio={}, subs={}",
-        block.primary_media.display_name(),
-        channel_id,
-        offset,
-        media_duration,
-        video_mode,
-        audio_mode,
-        sub_mode,
-    );
+    // Detect VAAPI early so we can log it
+    let vaapi_available = needs_video_transcode
+        && std::path::Path::new("/dev/dri/renderD128").exists();
 
     // ── Build ffmpeg command ─────────────────────────────────────────────
 
@@ -342,61 +390,161 @@ pub async fn stream_channel(
         .unwrap_or_else(|| "0:a:0".to_string());
 
     // Build subtitle filter string (must outlive args)
-    let sub_filter = subtitle_info.as_ref().map(|(abs_idx, codec)| {
+    // Subtitle burn-in strategy:
+    //
+    // Text subs (ASS/SRT): use `-vf subtitles=path:si=N` for full ASS
+    // rendering with embedded fonts, styling, and positioning. The subtitles=
+    // filter opens the file independently via libass. To avoid path escaping
+    // nightmares (apostrophes, brackets, spaces, colons — all common in
+    // anime filenames), we create a temp symlink with a clean name and point
+    // the filter at that instead.
+    //
+    // Bitmap subs (PGS/VobSub): use `-filter_complex [0:v:0][0:N]overlay`.
+
+    #[derive(Debug)]
+    enum SubStrategy {
+        /// -vf subtitles=symlink:si=N (full ASS rendering via temp symlink)
+        TextFilter(String),
+        /// -filter_complex [0:v:0][0:N]overlay[vout] (bitmap subs)
+        OverlayComplex(String),
+    }
+
+    // Create symlink for subtitle filter if needed (cleaned up after ffmpeg exits)
+    let sub_symlink: Option<std::path::PathBuf> = subtitle_info.as_ref().and_then(|(_, codec)| {
         if is_bitmap_subtitle(codec) {
-            // Bitmap subs (PGS/VobSub): use filter_complex with overlay
-            format!("[0:v:0][0:{}]overlay", abs_idx)
+            None
         } else {
-            // Text subs (ASS/SRT): use subtitles filter
-            let si = subtitle_relative_index(&streams, *abs_idx);
-            // Escape special characters in file path for ffmpeg filter syntax
-            let escaped = file_str
-                .replace('\\', "\\\\\\\\")
-                .replace(':', "\\\\:")
-                .replace("'", "'\\''");
-            format!("subtitles='{}'\\:si={}", escaped, si)
+            let link_path = std::env::temp_dir().join(format!(
+                "whatson-sub-{}-{}-{}.mkv",
+                channel_id,
+                std::process::id(),
+                Utc::now().timestamp_millis()
+            ));
+            match std::os::unix::fs::symlink(file_path, &link_path) {
+                Ok(_) => Some(link_path),
+                Err(e) => {
+                    warn!("Failed to create subtitle symlink: {}", e);
+                    None
+                }
+            }
         }
     });
 
-    let is_bitmap_sub = subtitle_info
-        .as_ref()
-        .map(|(_, codec)| is_bitmap_subtitle(codec))
-        .unwrap_or(false);
+    let sub_strategy = subtitle_info.as_ref().map(|(abs_idx, codec)| {
+        if is_bitmap_subtitle(codec) {
+            SubStrategy::OverlayComplex(
+                format!("[0:v:0][0:{}]overlay[vout]", abs_idx)
+            )
+        } else if let Some(ref link) = sub_symlink {
+            let si = subtitle_relative_index(&streams, *abs_idx);
+            SubStrategy::TextFilter(
+                format!("subtitles={}:si={}", link.to_string_lossy(), si)
+            )
+        } else {
+            // Symlink failed — fall back to overlay (basic rendering)
+            SubStrategy::OverlayComplex(
+                format!("[0:v:0][0:{}]overlay[vout]", abs_idx)
+            )
+        }
+    });
 
-    // Subtitle burn-in with fast seeking:
-    // -ss before -i gives fast input seeking, but the subtitles filter opens
-    // the file independently and matches subs by PTS. With input seeking,
-    // ffmpeg resets PTS to 0 by default, causing a mismatch. Using -copyts
-    // preserves original timestamps so libass renders the correct subs, then
-    // -start_at_zero resets the output to start from 0.
-    let burning_subs = sub_filter.is_some();
+    let uses_filter_complex = matches!(&sub_strategy, Some(SubStrategy::OverlayComplex(_)));
+
+    // Fast input seeking: -ss before -i skips directly to the offset.
+    // The subtitles= filter opens the file via symlink independently and
+    // libass handles its own seeking to match the video PTS — no -copyts
+    // or -start_at_zero needed.
+
+    // Try to acquire a VAAPI slot; fall back to CPU if all slots are in use.
+    // The permits are held until the ffmpeg process exits (moved into the reaper task).
+    let vaapi_permit = if vaapi_available {
+        VAAPI_SLOTS.try_acquire().ok()
+    } else {
+        None
+    };
+    let use_vaapi = vaapi_permit.is_some();
+
+    // Acquire CPU transcode slot when not using VAAPI (or not transcoding).
+    // Copy-mode streams don't need a slot. Returns 503 if overloaded.
+    let cpu_permit = if needs_video_transcode && !use_vaapi {
+        match CPU_TRANSCODE_SLOTS.try_acquire() {
+            Ok(permit) => Some(permit),
+            Err(_) => {
+                warn!("All transcode slots full for channel '{}', returning 503", channel_id);
+                return Err(StatusCode::SERVICE_UNAVAILABLE);
+            }
+        }
+    } else {
+        None
+    };
+
+    let video_mode = if !needs_video_transcode { "copy" }
+        else if use_vaapi { "vaapi" }
+        else { "cpu" };
+    let audio_mode = if needs_audio_transcode { "transcode" } else { "copy" };
+    let sub_mode = match &subtitle_info {
+        Some((_, codec)) => codec.as_str(),
+        None => "none",
+    };
+
+    let res_mode = max_height.map(|h| format!("{}p", h)).unwrap_or_else(|| "native".into());
+    info!(
+        "Streaming '{}' for channel '{}': offset={:.1}s, duration={:.0}s, video={}, audio={}, subs={}, res={}",
+        block.primary_media.display_name(),
+        channel_id,
+        offset,
+        media_duration,
+        video_mode,
+        audio_mode,
+        sub_mode,
+        res_mode,
+    );
 
     let mut args: Vec<String> = vec![
         "-nostdin".into(),
         "-loglevel".into(), "error".into(),
-        "-ss".into(), offset_str.clone(),
     ];
 
-    if burning_subs {
-        args.extend_from_slice(&["-copyts".into()]);
-    }
-
-    args.extend_from_slice(&["-i".into(), file_str.to_string()]);
-
-    if burning_subs {
-        args.extend_from_slice(&["-start_at_zero".into()]);
-    }
-
-    if let (true, Some(ref _filter)) = (is_bitmap_sub, &sub_filter) {
-        // Bitmap subs: use filter_complex with overlay
+    // Initialize VAAPI device before input when hardware encoding
+    if use_vaapi {
         args.extend_from_slice(&[
-            "-filter_complex".into(),
-            format!("[0:v:0][0:{}]overlay[vout]", subtitle_info.as_ref().unwrap().0),
-            "-map".into(), "[vout]".into(),
-            "-map".into(), audio_map.clone(),
+            "-vaapi_device".into(), "/dev/dri/renderD128".into(),
         ]);
+    }
+
+    let has_subs = subtitle_info.is_some();
+
+    // Always use fast input seeking (-ss before -i) for instant startup.
+    // When subs are active, we fix the timestamp mismatch using setpts in
+    // the filter chain (see below).
+    args.extend_from_slice(&[
+        "-ss".into(), offset_str.clone(),
+        "-i".into(), file_str.to_string(),
+    ]);
+
+    // Scale filter: scale=-2:H keeps aspect ratio (width divisible by 2)
+    let scale_filter = max_height.map(|h| format!("scale=-2:{}", h));
+
+    if uses_filter_complex {
+        // Bitmap subs or unsafe-path text subs: filter_complex with overlay
+        if let Some(SubStrategy::OverlayComplex(ref filter)) = sub_strategy {
+            // With VAAPI: overlay -> [scale] -> format nv12 -> hwupload -> [vout]
+            let scale_part = scale_filter.as_deref().map(|s| format!(",{}", s)).unwrap_or_default();
+            let filter_str = if use_vaapi {
+                filter.replace("[vout]", &format!("{},format=nv12,hwupload[vout]", scale_part))
+            } else if scale_filter.is_some() {
+                filter.replace("[vout]", &format!("{}[vout]", scale_part))
+            } else {
+                filter.clone()
+            };
+            args.extend_from_slice(&[
+                "-filter_complex".into(), filter_str,
+                "-map".into(), "[vout]".into(),
+                "-map".into(), audio_map.clone(),
+            ]);
+        }
     } else {
-        // Normal path: explicit stream maps
+        // Text subs via -vf or no subs: standard stream maps
         args.extend_from_slice(&[
             "-map".into(), "0:v:0".into(),
             "-map".into(), audio_map.clone(),
@@ -404,18 +552,68 @@ pub async fn stream_channel(
     }
 
     // Video codec
-    if needs_video_transcode {
-        args.extend_from_slice(&[
-            "-c:v".into(), "libx264".into(),
-            "-pix_fmt".into(), "yuv420p".into(),
-            "-preset".into(), "veryfast".into(),
-            "-crf".into(), "22".into(),
-        ]);
+    // When using input seeking (-ss before -i) with subtitle burn-in, the
+    // video PTS resets to ~0 but the subtitles= filter reads the file
+    // independently and expects original timestamps. Fix: shift PTS up by
+    // the seek offset before the subtitle filter, then shift back down after.
+    // This gives libass the correct timestamps to match subtitle events.
+    let setpts_pre = if has_subs { Some(format!("setpts=PTS+{}/TB", offset_str)) } else { None };
+    let setpts_post = if has_subs { Some(format!("setpts=PTS-{}/TB", offset_str)) } else { None };
 
-        // Text subtitle filter (non-bitmap): applied as -vf
-        if !is_bitmap_sub {
-            if let Some(ref filter) = sub_filter {
-                args.extend_from_slice(&["-vf".into(), filter.clone()]);
+    if needs_video_transcode {
+        if use_vaapi {
+            // VAAPI hardware encoding: GPU-accelerated H.264 encode.
+            // Filter chain: [setpts+] -> [subs] -> [setpts-] -> [scale] -> nv12 -> hwupload
+            let vf_parts: Vec<String> = {
+                let mut parts = Vec::new();
+                if let Some(ref pre) = setpts_pre {
+                    parts.push(pre.clone());
+                }
+                if let Some(SubStrategy::TextFilter(ref filter)) = sub_strategy {
+                    parts.push(filter.clone());
+                }
+                if let Some(ref post) = setpts_post {
+                    parts.push(post.clone());
+                }
+                if let Some(ref sf) = scale_filter {
+                    parts.push(sf.clone());
+                }
+                parts.push("format=nv12".into());
+                parts.push("hwupload".into());
+                parts
+            };
+            args.extend_from_slice(&[
+                "-vf".into(), vf_parts.join(","),
+                "-c:v".into(), "h264_vaapi".into(),
+                "-qp".into(), "24".into(),
+            ]);
+        } else {
+            // CPU fallback: libx264 software encoding
+            // Limit threads to avoid a single transcode consuming all cores
+            args.extend_from_slice(&[
+                "-c:v".into(), "libx264".into(),
+                "-pix_fmt".into(), "yuv420p".into(),
+                "-preset".into(), "veryfast".into(),
+                "-crf".into(), "22".into(),
+                "-threads".into(), "4".into(),
+            ]);
+
+            // Build -vf chain: [setpts+] -> [subs] -> [setpts-] -> [scale]
+            let mut vf_parts: Vec<String> = Vec::new();
+            if let Some(ref pre) = setpts_pre {
+                vf_parts.push(pre.clone());
+            }
+            if let Some(SubStrategy::TextFilter(ref filter)) = sub_strategy {
+                vf_parts.push(filter.clone());
+            }
+            if let Some(ref post) = setpts_post {
+                vf_parts.push(post.clone());
+            }
+            if let Some(ref sf) = scale_filter {
+                vf_parts.push(sf.clone());
+            }
+            if !vf_parts.is_empty() {
+                args.extend_from_slice(&["-vf".into(), vf_parts.join(",")]);
             }
         }
     } else {
@@ -435,6 +633,7 @@ pub async fn stream_channel(
             // WebM: Firefox-native streaming format (VP8 + Vorbis)
             // Must transcode — override codec args
             args.retain(|a| !matches!(a.as_str(), "-c:v" | "-c:a" | "copy" | "libx264" | "aac"
+                | "h264_vaapi" | "-qp" | "24"
                 | "-pix_fmt" | "yuv420p" | "-preset" | "veryfast" | "-crf" | "22"
                 | "-b:a" | "192k"));
             args.extend_from_slice(&[
@@ -462,6 +661,7 @@ pub async fn stream_channel(
     }
 
     let args_ref: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+    tracing::debug!("ffmpeg args [{}]: {:?}", channel_id, args_ref);
 
     let mut child = Command::new("ffmpeg")
         .args(&args_ref)
@@ -496,12 +696,20 @@ pub async fn stream_channel(
         });
     }
 
-    // Reap the ffmpeg child process to prevent zombies
+    // Reap the ffmpeg child process, release VAAPI slot, and clean up symlink
     let child_pid = child.id();
+    let cleanup_symlink = sub_symlink.clone();
     tokio::spawn(async move {
         match child.wait().await {
             Ok(s) => tracing::debug!("ffmpeg pid {} exited: {}", child_pid.unwrap_or(0), s),
             Err(e) => tracing::warn!("ffmpeg wait error: {}", e),
+        }
+        // Release semaphore permits (drop returns them to the pool)
+        drop(vaapi_permit);
+        drop(cpu_permit);
+        // Clean up temp symlink
+        if let Some(link) = cleanup_symlink {
+            let _ = tokio::fs::remove_file(&link).await;
         }
     });
 
