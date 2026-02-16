@@ -363,29 +363,35 @@ pub async fn stream_channel(
         .map(|(_, codec)| is_bitmap_subtitle(codec))
         .unwrap_or(false);
 
+    // Subtitle burn-in with fast seeking:
+    // -ss before -i gives fast input seeking, but the subtitles filter opens
+    // the file independently and matches subs by PTS. With input seeking,
+    // ffmpeg resets PTS to 0 by default, causing a mismatch. Using -copyts
+    // preserves original timestamps so libass renders the correct subs, then
+    // -start_at_zero resets the output to start from 0.
+    let burning_subs = sub_filter.is_some();
+
     let mut args: Vec<String> = vec![
         "-nostdin".into(),
         "-loglevel".into(), "error".into(),
         "-ss".into(), offset_str.clone(),
-        "-i".into(), file_str.to_string(),
     ];
 
-    if let (true, Some(ref filter)) = (is_bitmap_sub, &sub_filter) {
-        // Bitmap subs: use filter_complex, map the overlay output
+    if burning_subs {
+        args.extend_from_slice(&["-copyts".into()]);
+    }
+
+    args.extend_from_slice(&["-i".into(), file_str.to_string()]);
+
+    if burning_subs {
+        args.extend_from_slice(&["-start_at_zero".into()]);
+    }
+
+    if let (true, Some(ref _filter)) = (is_bitmap_sub, &sub_filter) {
+        // Bitmap subs: use filter_complex with overlay
         args.extend_from_slice(&[
-            "-filter_complex".into(), filter.clone(),
-            "-map".into(), "[0:a]".into(),  // filter_complex doesn't auto-map audio
-        ]);
-        // Map the specific audio track
-        // Note: with filter_complex, the video comes from the overlay output
-        // We need to re-do the mapping:
-        args.clear();
-        args.extend_from_slice(&[
-            "-nostdin".into(),
-            "-loglevel".into(), "error".into(),
-            "-ss".into(), offset_str.clone(),
-            "-i".into(), file_str.to_string(),
-            "-filter_complex".into(), format!("[0:v:0][0:{}]overlay[vout]", subtitle_info.as_ref().unwrap().0),
+            "-filter_complex".into(),
+            format!("[0:v:0][0:{}]overlay[vout]", subtitle_info.as_ref().unwrap().0),
             "-map".into(), "[vout]".into(),
             "-map".into(), audio_map.clone(),
         ]);
