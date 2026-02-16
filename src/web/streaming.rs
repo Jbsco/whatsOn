@@ -5,6 +5,11 @@
  *  using `ffmpeg -c copy`. No re-encoding — just repackages the container
  *  into a format browsers play natively. Seeks to the executor's current
  *  offset via `-ss` so clients receive the live position immediately.
+ *
+ *  Supports per-channel audio track and subtitle selection:
+ *  - Audio: selects the track matching `audio_language` from channel config
+ *  - Subtitles: burns text subs (ASS/SRT) into the video stream via ffmpeg
+ *    filter; bitmap subs (PGS) use overlay filter. Both require transcoding.
  ******************************************************************************/
 
 use axum::{
@@ -15,6 +20,7 @@ use axum::{
 };
 use serde::Deserialize;
 use chrono::Utc;
+use std::collections::HashMap;
 use std::path::Path as FilePath;
 use std::process::Stdio;
 use tokio::process::Command;
@@ -75,60 +81,146 @@ pub fn parse_range(range_header: &str, file_size: u64) -> Option<(u64, u64)> {
     Some((start, end))
 }
 
-/// Check if a video file needs transcoding for browser playback.
-///
-/// Runs ffprobe to detect codecs. Returns (needs_video_transcode, needs_audio_transcode).
-/// - Video: 10-bit H.264, H.265, or non-H.264 codecs need re-encoding
-/// - Audio: anything other than AAC/MP3/Opus needs transcoding
-async fn probe_transcode_needs(path: &std::path::Path) -> (bool, bool) {
+// ── Stream probing ──────────────────────────────────────────────────────────
+
+/// Stream metadata from ffprobe
+#[derive(Debug, Deserialize)]
+struct ProbeStream {
+    index: usize,
+    codec_type: String,
+    codec_name: Option<String>,
+    #[serde(default)]
+    pix_fmt: Option<String>,
+    #[serde(default)]
+    tags: HashMap<String, String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ProbeResult {
+    streams: Vec<ProbeStream>,
+}
+
+/// Probe all streams in a media file
+async fn probe_streams(path: &std::path::Path) -> Vec<ProbeStream> {
     let output = Command::new("ffprobe")
         .args([
             "-v", "quiet",
-            "-select_streams", "v:0",
-            "-show_entries", "stream=pix_fmt",
-            "-of", "csv=p=0",
+            "-show_entries", "stream=index,codec_type,codec_name,pix_fmt:stream_tags=language,title",
+            "-of", "json",
         ])
         .arg(path)
         .output()
         .await;
 
-    let needs_video = match output {
+    match output {
         Ok(out) => {
-            let pix_fmt = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            // 10-bit pixel formats aren't browser-compatible
+            let json_str = String::from_utf8_lossy(&out.stdout);
+            serde_json::from_str::<ProbeResult>(&json_str)
+                .map(|r| r.streams)
+                .unwrap_or_default()
+        }
+        Err(_) => Vec::new(),
+    }
+}
+
+/// Determine transcode needs from probed streams (replaces the two-ffprobe approach)
+fn analyze_transcode_needs(streams: &[ProbeStream]) -> (bool, bool) {
+    let needs_video = streams
+        .iter()
+        .find(|s| s.codec_type == "video")
+        .map(|s| {
+            let pix_fmt = s.pix_fmt.as_deref().unwrap_or("");
             pix_fmt.contains("10le") || pix_fmt.contains("10be") || pix_fmt.contains("12")
-        }
-        Err(_) => false, // If ffprobe fails, try copy and hope for the best
-    };
+        })
+        .unwrap_or(false);
 
-    let output = Command::new("ffprobe")
-        .args([
-            "-v", "quiet",
-            "-select_streams", "a:0",
-            "-show_entries", "stream=codec_name",
-            "-of", "csv=p=0",
-        ])
-        .arg(path)
-        .output()
-        .await;
-
-    let needs_audio = match output {
-        Ok(out) => {
-            let codec = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            // Only AAC, MP3, and Opus play natively in browsers inside MP4
-            !matches!(codec.as_str(), "aac" | "mp3" | "opus")
-        }
-        Err(_) => true, // If ffprobe fails, transcode to be safe
-    };
+    let needs_audio = streams
+        .iter()
+        .find(|s| s.codec_type == "audio")
+        .map(|s| {
+            let codec = s.codec_name.as_deref().unwrap_or("");
+            !matches!(codec, "aac" | "mp3" | "opus")
+        })
+        .unwrap_or(true);
 
     (needs_video, needs_audio)
 }
+
+// ── Track selection ─────────────────────────────────────────────────────────
+
+/// Find the best audio stream matching a language preference.
+/// Returns the absolute stream index for `-map 0:{index}`.
+fn find_audio_stream(streams: &[ProbeStream], language: &str) -> Option<usize> {
+    streams
+        .iter()
+        .filter(|s| s.codec_type == "audio")
+        .find(|s| {
+            s.tags
+                .get("language")
+                .map(|l| l.eq_ignore_ascii_case(language))
+                .unwrap_or(false)
+        })
+        .map(|s| s.index)
+}
+
+/// Find the best subtitle stream matching a language preference.
+/// Prefers text subs (ASS/SRT) over bitmap subs (PGS/VobSub).
+/// Returns (absolute_stream_index, codec_name).
+fn find_subtitle_stream(streams: &[ProbeStream], language: &str) -> Option<(usize, String)> {
+    let matching: Vec<_> = streams
+        .iter()
+        .filter(|s| s.codec_type == "subtitle")
+        .filter(|s| {
+            s.tags
+                .get("language")
+                .map(|l| l.eq_ignore_ascii_case(language))
+                .unwrap_or(false)
+        })
+        .collect();
+
+    if matching.is_empty() {
+        return None;
+    }
+
+    // Prefer text subs over bitmap
+    let text_sub = matching.iter().find(|s| {
+        matches!(
+            s.codec_name.as_deref(),
+            Some("ass") | Some("ssa") | Some("srt") | Some("subrip") | Some("webvtt")
+        )
+    });
+
+    let chosen = text_sub.unwrap_or(&matching[0]);
+    Some((
+        chosen.index,
+        chosen.codec_name.clone().unwrap_or_default(),
+    ))
+}
+
+/// Compute the subtitle-stream-relative index (for `-vf subtitles=si=N`)
+fn subtitle_relative_index(streams: &[ProbeStream], abs_index: usize) -> usize {
+    streams
+        .iter()
+        .filter(|s| s.codec_type == "subtitle" && s.index < abs_index)
+        .count()
+}
+
+/// Returns true if the codec is a bitmap subtitle format
+fn is_bitmap_subtitle(codec: &str) -> bool {
+    matches!(codec, "hdmv_pgs_subtitle" | "dvd_subtitle" | "dvbsub")
+}
+
+// ── Stream endpoint ─────────────────────────────────────────────────────────
 
 /// Stream media file for a channel via ffmpeg.
 ///
 /// Probes the source to decide between transmux (`-c copy`, fast) and
 /// transcode (re-encode incompatible codecs for browser playback).
 /// Seeks to the executor's current offset via `-ss`.
+///
+/// When a channel has `audio_language` configured, the matching audio track
+/// is selected. When `subtitle_language` is set, subtitles are burned into
+/// the video (forces transcode).
 pub async fn stream_channel(
     State(state): State<AppState>,
     Path(channel_id): Path<String>,
@@ -139,6 +231,11 @@ pub async fn stream_channel(
         .get_playback_state(&channel_id)
         .await
         .ok_or(StatusCode::NOT_FOUND)?;
+
+    // Look up channel config for audio/subtitle preferences
+    let channel_config = state.config.get_channel(&channel_id);
+    let audio_language = channel_config.and_then(|c| c.audio_language.clone());
+    let subtitle_language = channel_config.and_then(|c| c.subtitle_language.clone());
 
     let block = playback.current_block.ok_or(StatusCode::NOT_FOUND)?;
     let file_path = &block.primary_media.path;
@@ -176,95 +273,192 @@ pub async fn stream_channel(
 
     let offset = offset_secs;
 
-    // Probe source codecs to determine if transcoding is needed
+    // ── Probe source and determine what needs transcoding ────────────────
+
     let force_transcode = params.transcode.as_deref() == Some("force");
-    let (needs_video_transcode, needs_audio_transcode) = if force_transcode {
+    let streams = probe_streams(file_path).await;
+
+    let (mut needs_video_transcode, needs_audio_transcode) = if force_transcode {
         (true, true)
     } else {
-        probe_transcode_needs(file_path).await
+        analyze_transcode_needs(&streams)
     };
+
+    // Resolve audio track (use language preference or fall back to first)
+    let audio_stream_index = audio_language
+        .as_deref()
+        .and_then(|lang| find_audio_stream(&streams, lang));
+
+    // If we selected a non-default audio track, check if *that* track needs transcode
+    let needs_audio_transcode = if let Some(idx) = audio_stream_index {
+        streams
+            .iter()
+            .find(|s| s.index == idx)
+            .map(|s| {
+                let codec = s.codec_name.as_deref().unwrap_or("");
+                !matches!(codec, "aac" | "mp3" | "opus")
+            })
+            .unwrap_or(needs_audio_transcode)
+    } else {
+        needs_audio_transcode
+    };
+
+    // Resolve subtitle track
+    let subtitle_info = subtitle_language
+        .as_deref()
+        .and_then(|lang| find_subtitle_stream(&streams, lang));
+
+    // Burning subtitles requires video transcoding
+    if subtitle_info.is_some() {
+        needs_video_transcode = true;
+    }
 
     let video_mode = if needs_video_transcode { "transcode" } else { "copy" };
     let audio_mode = if needs_audio_transcode { "transcode" } else { "copy" };
+    let sub_mode = match &subtitle_info {
+        Some((_, codec)) => codec.as_str(),
+        None => "none",
+    };
+
     info!(
-        "Streaming '{}' for channel '{}': offset={:.1}s, duration={:.0}s, video={}, audio={}",
+        "Streaming '{}' for channel '{}': offset={:.1}s, duration={:.0}s, video={}, audio={}, subs={}",
         block.primary_media.display_name(),
         channel_id,
         offset,
         media_duration,
         video_mode,
         audio_mode,
+        sub_mode,
     );
 
-    // Build ffmpeg args based on what needs transcoding
+    // ── Build ffmpeg command ─────────────────────────────────────────────
+
     let offset_str = format!("{:.3}", offset);
     let file_str = file_path.to_string_lossy();
 
-    let mut args: Vec<&str> = vec![
-        "-nostdin",
-        "-loglevel", "error",    // suppress warnings (subtitle probe, fragment estimates)
-        "-ss", &offset_str,
-        "-i", file_str.as_ref(),
-        "-map", "0:v:0",
-        "-map", "0:a:0",
+    // Audio map: use matched track or default to first
+    let audio_map = audio_stream_index
+        .map(|idx| format!("0:{}", idx))
+        .unwrap_or_else(|| "0:a:0".to_string());
+
+    // Build subtitle filter string (must outlive args)
+    let sub_filter = subtitle_info.as_ref().map(|(abs_idx, codec)| {
+        if is_bitmap_subtitle(codec) {
+            // Bitmap subs (PGS/VobSub): use filter_complex with overlay
+            format!("[0:v:0][0:{}]overlay", abs_idx)
+        } else {
+            // Text subs (ASS/SRT): use subtitles filter
+            let si = subtitle_relative_index(&streams, *abs_idx);
+            // Escape special characters in file path for ffmpeg filter syntax
+            let escaped = file_str
+                .replace('\\', "\\\\\\\\")
+                .replace(':', "\\\\:")
+                .replace("'", "'\\''");
+            format!("subtitles='{}'\\:si={}", escaped, si)
+        }
+    });
+
+    let is_bitmap_sub = subtitle_info
+        .as_ref()
+        .map(|(_, codec)| is_bitmap_subtitle(codec))
+        .unwrap_or(false);
+
+    let mut args: Vec<String> = vec![
+        "-nostdin".into(),
+        "-loglevel".into(), "error".into(),
+        "-ss".into(), offset_str.clone(),
+        "-i".into(), file_str.to_string(),
     ];
 
-    // Video: copy 8-bit H.264, re-encode 10-bit/other to browser-safe H.264
-    if needs_video_transcode {
+    if let (true, Some(ref filter)) = (is_bitmap_sub, &sub_filter) {
+        // Bitmap subs: use filter_complex, map the overlay output
         args.extend_from_slice(&[
-            "-c:v", "libx264",
-            "-pix_fmt", "yuv420p",
-            "-preset", "veryfast",
-            "-crf", "22",
+            "-filter_complex".into(), filter.clone(),
+            "-map".into(), "[0:a]".into(),  // filter_complex doesn't auto-map audio
+        ]);
+        // Map the specific audio track
+        // Note: with filter_complex, the video comes from the overlay output
+        // We need to re-do the mapping:
+        args.clear();
+        args.extend_from_slice(&[
+            "-nostdin".into(),
+            "-loglevel".into(), "error".into(),
+            "-ss".into(), offset_str.clone(),
+            "-i".into(), file_str.to_string(),
+            "-filter_complex".into(), format!("[0:v:0][0:{}]overlay[vout]", subtitle_info.as_ref().unwrap().0),
+            "-map".into(), "[vout]".into(),
+            "-map".into(), audio_map.clone(),
         ]);
     } else {
-        args.extend_from_slice(&["-c:v", "copy"]);
+        // Normal path: explicit stream maps
+        args.extend_from_slice(&[
+            "-map".into(), "0:v:0".into(),
+            "-map".into(), audio_map.clone(),
+        ]);
     }
 
-    // Audio: copy AAC/MP3/Opus, transcode everything else to AAC
-    if needs_audio_transcode {
-        args.extend_from_slice(&["-c:a", "aac", "-b:a", "192k"]);
+    // Video codec
+    if needs_video_transcode {
+        args.extend_from_slice(&[
+            "-c:v".into(), "libx264".into(),
+            "-pix_fmt".into(), "yuv420p".into(),
+            "-preset".into(), "veryfast".into(),
+            "-crf".into(), "22".into(),
+        ]);
+
+        // Text subtitle filter (non-bitmap): applied as -vf
+        if !is_bitmap_sub {
+            if let Some(ref filter) = sub_filter {
+                args.extend_from_slice(&["-vf".into(), filter.clone()]);
+            }
+        }
     } else {
-        args.extend_from_slice(&["-c:a", "copy"]);
+        args.extend_from_slice(&["-c:v".into(), "copy".into()]);
+    }
+
+    // Audio codec
+    if needs_audio_transcode {
+        args.extend_from_slice(&["-c:a".into(), "aac".into(), "-b:a".into(), "192k".into()]);
+    } else {
+        args.extend_from_slice(&["-c:a".into(), "copy".into()]);
     }
 
     let output_format = params.format.as_deref().unwrap_or("mp4");
     match output_format {
         "webm" => {
             // WebM: Firefox-native streaming format (VP8 + Vorbis)
-            // Must transcode — override any copy decisions
-            // Remove previously-added video/audio codec args, replace with WebM codecs
-            args.retain(|a| !matches!(*a, "-c:v" | "-c:a" | "copy" | "libx264" | "aac"
+            // Must transcode — override codec args
+            args.retain(|a| !matches!(a.as_str(), "-c:v" | "-c:a" | "copy" | "libx264" | "aac"
                 | "-pix_fmt" | "yuv420p" | "-preset" | "veryfast" | "-crf" | "22"
                 | "-b:a" | "192k"));
             args.extend_from_slice(&[
-                "-c:v", "libvpx", "-crf", "30", "-b:v", "2M",
-                "-c:a", "libvorbis", "-b:a", "128k",
-                "-f", "webm",
-                "pipe:1",
+                "-c:v".into(), "libvpx".into(), "-crf".into(), "30".into(), "-b:v".into(), "2M".into(),
+                "-c:a".into(), "libvorbis".into(), "-b:a".into(), "128k".into(),
+                "-f".into(), "webm".into(),
+                "pipe:1".into(),
             ]);
         }
         "ts" => {
-            // MPEG-TS: streaming-native format (HLS segment format)
             args.extend_from_slice(&[
-                "-avoid_negative_ts", "make_zero",
-                "-f", "mpegts",
-                "pipe:1",
+                "-avoid_negative_ts".into(), "make_zero".into(),
+                "-f".into(), "mpegts".into(),
+                "pipe:1".into(),
             ]);
         }
         _ => {
-            // fMP4: fragmented MP4, works well on desktop browsers
             args.extend_from_slice(&[
-                "-avoid_negative_ts", "make_zero",
-                "-movflags", "frag_keyframe+empty_moov+default_base_moof",
-                "-f", "mp4",
-                "pipe:1",
+                "-avoid_negative_ts".into(), "make_zero".into(),
+                "-movflags".into(), "frag_keyframe+empty_moov+default_base_moof".into(),
+                "-f".into(), "mp4".into(),
+                "pipe:1".into(),
             ]);
         }
     }
 
+    let args_ref: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+
     let mut child = Command::new("ffmpeg")
-        .args(&args)
+        .args(&args_ref)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -279,7 +473,6 @@ pub async fn stream_channel(
         .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?;
 
     // Log ffmpeg stderr in background for diagnostics
-    // "Broken pipe" is expected when the client disconnects (channel switch, page nav)
     if let Some(stderr) = child.stderr.take() {
         let ch_id = channel_id.clone();
         tokio::spawn(async move {
@@ -288,7 +481,6 @@ pub async fn stream_channel(
             let mut reader = tokio::io::BufReader::new(stderr);
             if reader.read_to_string(&mut buf).await.is_ok() && !buf.is_empty() {
                 let trimmed = buf.trim();
-                // Broken pipe is normal when the client disconnects mid-stream
                 if trimmed.contains("Broken pipe") && !trimmed.contains("Error opening") {
                     tracing::debug!("ffmpeg pipe closed [{}] (client disconnected)", ch_id);
                 } else {
@@ -298,9 +490,7 @@ pub async fn stream_channel(
         });
     }
 
-    // Reap the ffmpeg child process to prevent zombies.
-    // When the client disconnects, the ReaderStream drops stdout, ffmpeg gets
-    // SIGPIPE on its next write, and child.wait() completes.
+    // Reap the ffmpeg child process to prevent zombies
     let child_pid = child.id();
     tokio::spawn(async move {
         match child.wait().await {
@@ -337,7 +527,6 @@ pub async fn test_signal() -> Result<Response, StatusCode> {
     let tmp_str = tmp_path.to_string_lossy().to_string();
 
     // Generate 10s SMPTE color bars with tone as fragmented MP4 (MSE-compatible)
-    // Uses H.264 Baseline profile (avc1.42E01E) + AAC-LC (mp4a.40.2)
     if !tmp_path.exists() {
         let status = Command::new("ffmpeg")
             .args([
@@ -451,5 +640,108 @@ mod tests {
     #[test]
     fn test_mime_from_path_case_insensitive() {
         assert_eq!(mime_from_path(FilePath::new("video.MP4")), "video/mp4");
+    }
+
+    #[test]
+    fn test_find_audio_stream_match() {
+        let streams = vec![
+            ProbeStream {
+                index: 0, codec_type: "video".into(), codec_name: Some("h264".into()),
+                pix_fmt: None, tags: HashMap::new(),
+            },
+            ProbeStream {
+                index: 1, codec_type: "audio".into(), codec_name: Some("aac".into()),
+                pix_fmt: None, tags: [("language".into(), "eng".into())].into(),
+            },
+            ProbeStream {
+                index: 2, codec_type: "audio".into(), codec_name: Some("flac".into()),
+                pix_fmt: None, tags: [("language".into(), "jpn".into())].into(),
+            },
+        ];
+        assert_eq!(find_audio_stream(&streams, "jpn"), Some(2));
+        assert_eq!(find_audio_stream(&streams, "eng"), Some(1));
+        assert_eq!(find_audio_stream(&streams, "fra"), None);
+    }
+
+    #[test]
+    fn test_find_subtitle_prefers_text() {
+        let streams = vec![
+            ProbeStream {
+                index: 2, codec_type: "subtitle".into(), codec_name: Some("ass".into()),
+                pix_fmt: None, tags: [("language".into(), "eng".into())].into(),
+            },
+            ProbeStream {
+                index: 3, codec_type: "subtitle".into(), codec_name: Some("hdmv_pgs_subtitle".into()),
+                pix_fmt: None, tags: [("language".into(), "eng".into())].into(),
+            },
+        ];
+        let result = find_subtitle_stream(&streams, "eng");
+        assert_eq!(result, Some((2, "ass".into())));
+    }
+
+    #[test]
+    fn test_find_subtitle_falls_back_to_bitmap() {
+        let streams = vec![
+            ProbeStream {
+                index: 3, codec_type: "subtitle".into(), codec_name: Some("hdmv_pgs_subtitle".into()),
+                pix_fmt: None, tags: [("language".into(), "eng".into())].into(),
+            },
+        ];
+        let result = find_subtitle_stream(&streams, "eng");
+        assert_eq!(result, Some((3, "hdmv_pgs_subtitle".into())));
+    }
+
+    #[test]
+    fn test_subtitle_relative_index() {
+        let streams = vec![
+            ProbeStream {
+                index: 0, codec_type: "video".into(), codec_name: None,
+                pix_fmt: None, tags: HashMap::new(),
+            },
+            ProbeStream {
+                index: 1, codec_type: "audio".into(), codec_name: None,
+                pix_fmt: None, tags: HashMap::new(),
+            },
+            ProbeStream {
+                index: 2, codec_type: "subtitle".into(), codec_name: Some("ass".into()),
+                pix_fmt: None, tags: [("language".into(), "eng".into())].into(),
+            },
+            ProbeStream {
+                index: 3, codec_type: "subtitle".into(), codec_name: Some("ass".into()),
+                pix_fmt: None, tags: [("language".into(), "jpn".into())].into(),
+            },
+        ];
+        assert_eq!(subtitle_relative_index(&streams, 2), 0); // first sub
+        assert_eq!(subtitle_relative_index(&streams, 3), 1); // second sub
+    }
+
+    #[test]
+    fn test_analyze_transcode_needs_copy() {
+        let streams = vec![
+            ProbeStream {
+                index: 0, codec_type: "video".into(), codec_name: Some("h264".into()),
+                pix_fmt: Some("yuv420p".into()), tags: HashMap::new(),
+            },
+            ProbeStream {
+                index: 1, codec_type: "audio".into(), codec_name: Some("aac".into()),
+                pix_fmt: None, tags: HashMap::new(),
+            },
+        ];
+        assert_eq!(analyze_transcode_needs(&streams), (false, false));
+    }
+
+    #[test]
+    fn test_analyze_transcode_needs_10bit() {
+        let streams = vec![
+            ProbeStream {
+                index: 0, codec_type: "video".into(), codec_name: Some("h264".into()),
+                pix_fmt: Some("yuv420p10le".into()), tags: HashMap::new(),
+            },
+            ProbeStream {
+                index: 1, codec_type: "audio".into(), codec_name: Some("flac".into()),
+                pix_fmt: None, tags: HashMap::new(),
+            },
+        ];
+        assert_eq!(analyze_transcode_needs(&streams), (true, true));
     }
 }
