@@ -91,6 +91,7 @@ async fn start_web_server(
             timing: TimingConfig::default(),
             audio_language: None,
             subtitle_language: None,
+            transcode_resolution: None,
         };
 
         CoreConfig::default_with_channels(vec![default_channel])

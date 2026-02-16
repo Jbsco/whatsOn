@@ -291,6 +291,7 @@ mod tests {
             timing: TimingConfig::default(),
             audio_language: None,
             subtitle_language: None,
+            transcode_resolution: None,
         }
     }
 
