@@ -29,8 +29,15 @@ impl MetadataExtractor {
         Ok(Duration::milliseconds((duration_secs * 1000.0) as i64))
     }
 
-    /// Extract complete metadata from media file
+    /// Extract complete metadata from media file (async wrapper).
     pub async fn extract_metadata(path: &Path) -> crate::Result<(Duration, MediaMetadata)> {
+        Self::extract_metadata_sync(path)
+    }
+
+    /// Synchronous metadata extraction. `ffprobe::ffprobe` shells out to the
+    /// ffprobe binary and blocks, so bulk indexing wraps this in
+    /// `spawn_blocking` to run many probes concurrently off the async runtime.
+    pub fn extract_metadata_sync(path: &Path) -> crate::Result<(Duration, MediaMetadata)> {
         let info = ffprobe::ffprobe(path)
             .map_err(|e| crate::WhatsOnError::FFmpeg(format!("ffprobe failed: {}", e)))?;
 

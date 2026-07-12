@@ -1,0 +1,35 @@
+[Unit]
+Description=whatsOn media indexer (scan media_sources into the DB)
+Documentation=https://github.com/Jbsco/whatsOn
+# Media lives on the mounted drives — wait for them.
+RequiresMountsFor=/mnt/media1 /mnt/media2
+# The main service reads the DB this populates.
+Before=whatson.service
+
+[Service]
+Type=oneshot
+User=whatson
+# Probing media metadata is read-only; no render group needed here.
+ExecStart=/opt/whatson/current/whatson \
+    --config /etc/whatson/channels.yaml \
+    --index-only \
+    --web-port 0
+
+WorkingDirectory=/var/lib/whatson
+StateDirectory=whatson
+Environment=WHATSON_LOG=info
+# Indexing thousands of files via ffprobe can take a while.
+TimeoutStartSec=3600
+
+# Same hardening as the main service (reads media, writes only the DB dir).
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/var/lib/whatson
+ProtectControlGroups=true
+ProtectKernelTunables=true
+RestrictSUIDSGID=true
+
+[Install]
+WantedBy=multi-user.target

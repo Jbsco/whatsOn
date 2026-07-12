@@ -46,13 +46,18 @@ else
     echo "    /etc/whatson/channels.yaml exists — left UNTOUCHED"
 fi
 
-# 4. systemd unit (templated with the chosen service user)
-TMP_UNIT="$(mktemp)"
-sed "s/^User=whatson$/User=$WHATSON_USER/" "$REPO_DIR/packaging/whatson.service" > "$TMP_UNIT"
-sudo install -m 0644 "$TMP_UNIT" /etc/systemd/system/whatson.service
-rm -f "$TMP_UNIT"
+# 4. systemd units (templated with the chosen service user)
+for unit in whatson.service whatson-index.service whatson-index.timer; do
+    TMP_UNIT="$(mktemp)"
+    sed "s/^User=whatson$/User=$WHATSON_USER/" "$REPO_DIR/packaging/$unit" > "$TMP_UNIT"
+    sudo install -m 0644 "$TMP_UNIT" "/etc/systemd/system/$unit"
+    rm -f "$TMP_UNIT"
+    echo "    installed /etc/systemd/system/$unit"
+done
 sudo systemctl daemon-reload
-echo "    installed /etc/systemd/system/whatson.service"
+# The timer keeps the media index fresh (daily + shortly after boot).
+sudo systemctl enable whatson-index.timer
+echo "    enabled whatson-index.timer (daily media re-index)"
 
 cat <<EOF
 
@@ -61,7 +66,14 @@ cat <<EOF
          /opt/whatson/current/whatson --config /etc/whatson/channels.yaml --check-config
        (after your first deploy)
     2. From your build machine:  packaging/deploy.sh
-    3. Enable at boot:           sudo systemctl enable --now whatson
+    3. Build the media index (scans media_sources — can take a while on a large
+       library; runs as $WHATSON_USER, writes only the DB):
+         sudo systemctl start whatson-index    # blocks until the scan finishes
+    4. Enable at boot + start:   sudo systemctl enable --now whatson
+
+The index DB persists in /var/lib/whatson, so restarts are fast; the timer
+re-scans daily. NOTE: new media becomes visible to a RUNNING server after its
+next schedule regeneration or a 'systemctl restart whatson'.
 
 Config (/etc/whatson) and data (/var/lib/whatson) live outside the release
 tree — deploy.sh and rollback.sh never touch them.
