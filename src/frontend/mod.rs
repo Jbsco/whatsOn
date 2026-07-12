@@ -520,7 +520,7 @@ fn ChannelContent(props: ChannelContentProps) -> Element {
                         class: "schedule-item",
                         span {
                             class: "schedule-time",
-                            {block.start_time.format("%H:%M").to_string()}
+                            {fmt_local_hm(block.start_time)}
                         }
                         span {
                             class: "schedule-title",
@@ -898,6 +898,12 @@ pub fn Queue() -> Element {
             }
         }
     }
+}
+
+/// Format a UTC timestamp as the VIEWER's local wall-clock HH:MM.
+/// (chrono `Local` works in wasm via the `wasmbind` feature / JS Date.)
+pub fn fmt_local_hm(t: chrono::DateTime<Utc>) -> String {
+    t.with_timezone(&chrono::Local).format("%H:%M").to_string()
 }
 
 /// Format seconds as H:MM:SS or M:SS
