@@ -40,7 +40,11 @@ echo "==> Deploying whatsOn $VERSION to $HOST:$REL"
 # 1. Build (optimized) on this machine
 echo "--> cargo build --release"
 cargo build --release --bin whatson
-echo "--> dx build --release --platform web"
+echo "--> dx build --release --platform web (clean dist)"
+# dx accumulates old hashed assets in the output dir across builds — a stale
+# index.html (or a cached one server-side) can then still resolve against
+# obsolete wasm. Ship exactly one generation.
+rm -rf target/dx/whatson-web/release/web/public
 dx build --release --platform web --bin whatson-web
 
 WASM_DIST="target/dx/whatson-web/release/web/public"
