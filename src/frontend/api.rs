@@ -134,10 +134,12 @@ pub async fn get_schedule(channel_id: String) -> Result<Vec<ScheduleBlockInfo>, 
                 .filter_map(|b| {
                     let start_str = b["start_time"].as_str()?;
                     let end_str = b["end_time"].as_str()?;
-                    let start_time =
-                        DateTime::parse_from_rfc3339(start_str).ok()?.with_timezone(&Utc);
-                    let end_time =
-                        DateTime::parse_from_rfc3339(end_str).ok()?.with_timezone(&Utc);
+                    let start_time = DateTime::parse_from_rfc3339(start_str)
+                        .ok()?
+                        .with_timezone(&Utc);
+                    let end_time = DateTime::parse_from_rfc3339(end_str)
+                        .ok()?
+                        .with_timezone(&Utc);
                     let duration_seconds = b["duration_minutes"].as_i64()? * 60;
 
                     Some(ScheduleBlockInfo {
@@ -190,10 +192,7 @@ pub async fn get_current_playback(channel_id: String) -> Result<PlaybackState, A
     });
 
     let offset_seconds = api_response["offset_seconds"].as_i64().unwrap_or(0) as f64;
-    let duration_seconds = media
-        .as_ref()
-        .map(|m| m.duration_seconds)
-        .unwrap_or(0.0);
+    let duration_seconds = media.as_ref().map(|m| m.duration_seconds).unwrap_or(0.0);
 
     Ok(PlaybackState {
         channel_id: channel_id.clone(),
@@ -349,7 +348,11 @@ pub async fn reorder_queue(order: Vec<u64>) -> Result<(), ApiError> {
 pub async fn browse(path: Option<String>) -> Result<BrowseInfo, ApiError> {
     let client = reqwest::Client::new();
     let url = match path {
-        Some(p) => format!("{}/api/browse?path={}", api_base_url(), urlencoding_lite(&p)),
+        Some(p) => format!(
+            "{}/api/browse?path={}",
+            api_base_url(),
+            urlencoding_lite(&p)
+        ),
         None => format!("{}/api/browse", api_base_url()),
     };
     let response = client
@@ -383,7 +386,11 @@ pub async fn browse(path: Option<String>) -> Result<BrowseInfo, ApiError> {
         .unwrap_or_default();
     let roots = v["roots"]
         .as_array()
-        .map(|a| a.iter().filter_map(|r| r.as_str().map(String::from)).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(|r| r.as_str().map(String::from))
+                .collect()
+        })
         .unwrap_or_default();
     Ok(BrowseInfo {
         path: v["path"].as_str().map(String::from),

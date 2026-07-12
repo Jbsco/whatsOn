@@ -18,8 +18,8 @@ use axum::{
     http::{header, StatusCode},
     response::Response,
 };
-use serde::Deserialize;
 use chrono::Utc;
+use serde::Deserialize;
 use std::collections::HashMap;
 use std::path::Path as FilePath;
 use std::process::Stdio;
@@ -117,9 +117,12 @@ struct ProbeResult {
 async fn probe_streams(path: &std::path::Path) -> Vec<ProbeStream> {
     let output = Command::new("ffprobe")
         .args([
-            "-v", "quiet",
-            "-show_entries", "stream=index,codec_type,codec_name,pix_fmt:stream_tags=language,title",
-            "-of", "json",
+            "-v",
+            "quiet",
+            "-show_entries",
+            "stream=index,codec_type,codec_name,pix_fmt:stream_tags=language,title",
+            "-of",
+            "json",
         ])
         .arg(path)
         .output()
@@ -144,10 +147,14 @@ fn analyze_transcode_needs(streams: &[ProbeStream]) -> (bool, bool) {
         .map(|s| {
             let codec = s.codec_name.as_deref().unwrap_or("");
             let pix_fmt = s.pix_fmt.as_deref().unwrap_or("");
-            // Transcode if: non-H.264 codec (HEVC/VP9/AV1 — poor mobile support)
-            // or high bit depth (10/12-bit — no browser support)
-            !matches!(codec, "h264" | "mpeg4" | "mpeg2video")
-                || pix_fmt.contains("10le") || pix_fmt.contains("10be") || pix_fmt.contains("12")
+            // Copy is only safe for H.264: browsers cannot decode MPEG-4 ASP
+            // (DivX/XviD) or MPEG-2 in fMP4 — passing them through produced an
+            // undecodable stream (grey frame). Also transcode high bit depth
+            // (10/12-bit — no browser support).
+            !matches!(codec, "h264")
+                || pix_fmt.contains("10le")
+                || pix_fmt.contains("10be")
+                || pix_fmt.contains("12")
         })
         .unwrap_or(false);
 
@@ -200,44 +207,53 @@ fn find_subtitle_stream(streams: &[ProbeStream], language: &str) -> Option<(usiz
     }
 
     // Prefer text subs over bitmap
-    let text_subs: Vec<_> = matching.iter().filter(|s| {
-        matches!(
-            s.codec_name.as_deref(),
-            Some("ass") | Some("ssa") | Some("srt") | Some("subrip") | Some("webvtt")
-        )
-    }).collect();
+    let text_subs: Vec<_> = matching
+        .iter()
+        .filter(|s| {
+            matches!(
+                s.codec_name.as_deref(),
+                Some("ass") | Some("ssa") | Some("srt") | Some("subrip") | Some("webvtt")
+            )
+        })
+        .collect();
 
     // Among text subs, prefer "Full" or "Dialog" tracks over "Signs" or partial tracks.
     // Common anime convention: "Signs / Songs" = typesetting only, "Full" = dialogue + signs.
     let best_text = if text_subs.len() > 1 {
-        text_subs.iter().find(|s| {
-            s.tags.get("title")
-                .map(|t| {
-                    let t = t.to_lowercase();
-                    t.contains("full") || t.contains("dialog") || t.contains("dialogue")
-                })
-                .unwrap_or(false)
-        }).or_else(|| {
-            // Avoid tracks that are clearly signs-only
-            text_subs.iter().find(|s| {
-                s.tags.get("title")
+        text_subs
+            .iter()
+            .find(|s| {
+                s.tags
+                    .get("title")
                     .map(|t| {
                         let t = t.to_lowercase();
-                        !t.contains("sign") && !t.contains("song") && !t.contains("forced")
+                        t.contains("full") || t.contains("dialog") || t.contains("dialogue")
                     })
-                    .unwrap_or(true) // no title = probably the main track
+                    .unwrap_or(false)
             })
-        }).unwrap_or(&text_subs[0])
+            .or_else(|| {
+                // Avoid tracks that are clearly signs-only
+                text_subs.iter().find(|s| {
+                    s.tags
+                        .get("title")
+                        .map(|t| {
+                            let t = t.to_lowercase();
+                            !t.contains("sign") && !t.contains("song") && !t.contains("forced")
+                        })
+                        .unwrap_or(true) // no title = probably the main track
+                })
+            })
+            .unwrap_or(&text_subs[0])
     } else {
-        text_subs.first().copied()
-            .unwrap_or_else(|| &matching[0]) // fallback to bitmap if no text subs
+        text_subs.first().copied().unwrap_or_else(|| &matching[0]) // fallback to bitmap if no text subs
     };
 
-    let chosen = if !text_subs.is_empty() { best_text } else { &matching[0] };
-    Some((
-        chosen.index,
-        chosen.codec_name.clone().unwrap_or_default(),
-    ))
+    let chosen = if !text_subs.is_empty() {
+        best_text
+    } else {
+        &matching[0]
+    };
+    Some((chosen.index, chosen.codec_name.clone().unwrap_or_default()))
 }
 
 /// Compute the subtitle-stream-relative index (for `-vf subtitles=si=N`)
@@ -387,8 +403,8 @@ pub async fn stream_channel(
     }
 
     // Detect VAAPI early so we can log it
-    let vaapi_available = needs_video_transcode
-        && std::path::Path::new("/dev/dri/renderD128").exists();
+    let vaapi_available =
+        needs_video_transcode && std::path::Path::new("/dev/dri/renderD128").exists();
 
     // ── Build ffmpeg command ─────────────────────────────────────────────
 
@@ -443,19 +459,13 @@ pub async fn stream_channel(
 
     let sub_strategy = subtitle_info.as_ref().map(|(abs_idx, codec)| {
         if is_bitmap_subtitle(codec) {
-            SubStrategy::OverlayComplex(
-                format!("[0:v:0][0:{}]overlay[vout]", abs_idx)
-            )
+            SubStrategy::OverlayComplex(format!("[0:v:0][0:{}]overlay[vout]", abs_idx))
         } else if let Some(ref link) = sub_symlink {
             let si = subtitle_relative_index(&streams, *abs_idx);
-            SubStrategy::TextFilter(
-                format!("subtitles={}:si={}", link.to_string_lossy(), si)
-            )
+            SubStrategy::TextFilter(format!("subtitles={}:si={}", link.to_string_lossy(), si))
         } else {
             // Symlink failed — fall back to overlay (basic rendering)
-            SubStrategy::OverlayComplex(
-                format!("[0:v:0][0:{}]overlay[vout]", abs_idx)
-            )
+            SubStrategy::OverlayComplex(format!("[0:v:0][0:{}]overlay[vout]", abs_idx))
         }
     });
 
@@ -481,7 +491,10 @@ pub async fn stream_channel(
         match CPU_TRANSCODE_SLOTS.try_acquire() {
             Ok(permit) => Some(permit),
             Err(_) => {
-                warn!("All transcode slots full for channel '{}', returning 503", channel_id);
+                warn!(
+                    "All transcode slots full for channel '{}', returning 503",
+                    channel_id
+                );
                 return Err(StatusCode::SERVICE_UNAVAILABLE);
             }
         }
@@ -489,16 +502,26 @@ pub async fn stream_channel(
         None
     };
 
-    let video_mode = if !needs_video_transcode { "copy" }
-        else if use_vaapi { "vaapi" }
-        else { "cpu" };
-    let audio_mode = if needs_audio_transcode { "transcode" } else { "copy" };
+    let video_mode = if !needs_video_transcode {
+        "copy"
+    } else if use_vaapi {
+        "vaapi"
+    } else {
+        "cpu"
+    };
+    let audio_mode = if needs_audio_transcode {
+        "transcode"
+    } else {
+        "copy"
+    };
     let sub_mode = match &subtitle_info {
         Some((_, codec)) => codec.as_str(),
         None => "none",
     };
 
-    let res_mode = max_height.map(|h| format!("{}p", h)).unwrap_or_else(|| "native".into());
+    let res_mode = max_height
+        .map(|h| format!("{}p", h))
+        .unwrap_or_else(|| "native".into());
     info!(
         "Streaming '{}' for channel '{}': offset={:.1}s, duration={:.0}s, video={}, audio={}, subs={}, res={}",
         block.primary_media.display_name(),
@@ -511,16 +534,11 @@ pub async fn stream_channel(
         res_mode,
     );
 
-    let mut args: Vec<String> = vec![
-        "-nostdin".into(),
-        "-loglevel".into(), "error".into(),
-    ];
+    let mut args: Vec<String> = vec!["-nostdin".into(), "-loglevel".into(), "error".into()];
 
     // Initialize VAAPI device before input when hardware encoding
     if use_vaapi {
-        args.extend_from_slice(&[
-            "-vaapi_device".into(), "/dev/dri/renderD128".into(),
-        ]);
+        args.extend_from_slice(&["-vaapi_device".into(), "/dev/dri/renderD128".into()]);
     }
 
     let has_subs = subtitle_info.is_some();
@@ -529,8 +547,10 @@ pub async fn stream_channel(
     // When subs are active, we fix the timestamp mismatch using setpts in
     // the filter chain (see below).
     args.extend_from_slice(&[
-        "-ss".into(), offset_str.clone(),
-        "-i".into(), file_str.to_string(),
+        "-ss".into(),
+        offset_str.clone(),
+        "-i".into(),
+        file_str.to_string(),
     ]);
 
     // Scale filter: scale=-2:H keeps aspect ratio (width divisible by 2)
@@ -540,25 +560,36 @@ pub async fn stream_channel(
         // Bitmap subs or unsafe-path text subs: filter_complex with overlay
         if let Some(SubStrategy::OverlayComplex(ref filter)) = sub_strategy {
             // With VAAPI: overlay -> [scale] -> format nv12 -> hwupload -> [vout]
-            let scale_part = scale_filter.as_deref().map(|s| format!(",{}", s)).unwrap_or_default();
+            let scale_part = scale_filter
+                .as_deref()
+                .map(|s| format!(",{}", s))
+                .unwrap_or_default();
             let filter_str = if use_vaapi {
-                filter.replace("[vout]", &format!("{},format=nv12,hwupload[vout]", scale_part))
+                filter.replace(
+                    "[vout]",
+                    &format!("{},format=nv12,hwupload[vout]", scale_part),
+                )
             } else if scale_filter.is_some() {
                 filter.replace("[vout]", &format!("{}[vout]", scale_part))
             } else {
                 filter.clone()
             };
             args.extend_from_slice(&[
-                "-filter_complex".into(), filter_str,
-                "-map".into(), "[vout]".into(),
-                "-map".into(), audio_map.clone(),
+                "-filter_complex".into(),
+                filter_str,
+                "-map".into(),
+                "[vout]".into(),
+                "-map".into(),
+                audio_map.clone(),
             ]);
         }
     } else {
         // Text subs via -vf or no subs: standard stream maps
         args.extend_from_slice(&[
-            "-map".into(), "0:v:0".into(),
-            "-map".into(), audio_map.clone(),
+            "-map".into(),
+            "0:v:0".into(),
+            "-map".into(),
+            audio_map.clone(),
         ]);
     }
 
@@ -568,8 +599,16 @@ pub async fn stream_channel(
     // independently and expects original timestamps. Fix: shift PTS up by
     // the seek offset before the subtitle filter, then shift back down after.
     // This gives libass the correct timestamps to match subtitle events.
-    let setpts_pre = if has_subs { Some(format!("setpts=PTS+{}/TB", offset_str)) } else { None };
-    let setpts_post = if has_subs { Some(format!("setpts=PTS-{}/TB", offset_str)) } else { None };
+    let setpts_pre = if has_subs {
+        Some(format!("setpts=PTS+{}/TB", offset_str))
+    } else {
+        None
+    };
+    let setpts_post = if has_subs {
+        Some(format!("setpts=PTS-{}/TB", offset_str))
+    } else {
+        None
+    };
 
     if needs_video_transcode {
         if use_vaapi {
@@ -594,19 +633,27 @@ pub async fn stream_channel(
                 parts
             };
             args.extend_from_slice(&[
-                "-vf".into(), vf_parts.join(","),
-                "-c:v".into(), "h264_vaapi".into(),
-                "-qp".into(), "24".into(),
+                "-vf".into(),
+                vf_parts.join(","),
+                "-c:v".into(),
+                "h264_vaapi".into(),
+                "-qp".into(),
+                "24".into(),
             ]);
         } else {
             // CPU fallback: libx264 software encoding
             // Limit threads to avoid a single transcode consuming all cores
             args.extend_from_slice(&[
-                "-c:v".into(), "libx264".into(),
-                "-pix_fmt".into(), "yuv420p".into(),
-                "-preset".into(), "veryfast".into(),
-                "-crf".into(), "22".into(),
-                "-threads".into(), "4".into(),
+                "-c:v".into(),
+                "libx264".into(),
+                "-pix_fmt".into(),
+                "yuv420p".into(),
+                "-preset".into(),
+                "veryfast".into(),
+                "-crf".into(),
+                "22".into(),
+                "-threads".into(),
+                "4".into(),
             ]);
 
             // Build -vf chain: [setpts+] -> [subs] -> [setpts-] -> [scale]
@@ -643,29 +690,60 @@ pub async fn stream_channel(
         "webm" => {
             // WebM: Firefox-native streaming format (VP8 + Vorbis)
             // Must transcode — override codec args
-            args.retain(|a| !matches!(a.as_str(), "-c:v" | "-c:a" | "copy" | "libx264" | "aac"
-                | "h264_vaapi" | "-qp" | "24"
-                | "-pix_fmt" | "yuv420p" | "-preset" | "veryfast" | "-crf" | "22"
-                | "-b:a" | "192k"));
+            args.retain(|a| {
+                !matches!(
+                    a.as_str(),
+                    "-c:v"
+                        | "-c:a"
+                        | "copy"
+                        | "libx264"
+                        | "aac"
+                        | "h264_vaapi"
+                        | "-qp"
+                        | "24"
+                        | "-pix_fmt"
+                        | "yuv420p"
+                        | "-preset"
+                        | "veryfast"
+                        | "-crf"
+                        | "22"
+                        | "-b:a"
+                        | "192k"
+                )
+            });
             args.extend_from_slice(&[
-                "-c:v".into(), "libvpx".into(), "-crf".into(), "30".into(), "-b:v".into(), "2M".into(),
-                "-c:a".into(), "libvorbis".into(), "-b:a".into(), "128k".into(),
-                "-f".into(), "webm".into(),
+                "-c:v".into(),
+                "libvpx".into(),
+                "-crf".into(),
+                "30".into(),
+                "-b:v".into(),
+                "2M".into(),
+                "-c:a".into(),
+                "libvorbis".into(),
+                "-b:a".into(),
+                "128k".into(),
+                "-f".into(),
+                "webm".into(),
                 "pipe:1".into(),
             ]);
         }
         "ts" => {
             args.extend_from_slice(&[
-                "-avoid_negative_ts".into(), "make_zero".into(),
-                "-f".into(), "mpegts".into(),
+                "-avoid_negative_ts".into(),
+                "make_zero".into(),
+                "-f".into(),
+                "mpegts".into(),
                 "pipe:1".into(),
             ]);
         }
         _ => {
             args.extend_from_slice(&[
-                "-avoid_negative_ts".into(), "make_zero".into(),
-                "-movflags".into(), "frag_keyframe+empty_moov+default_base_moof".into(),
-                "-f".into(), "mp4".into(),
+                "-avoid_negative_ts".into(),
+                "make_zero".into(),
+                "-movflags".into(),
+                "frag_keyframe+empty_moov+default_base_moof".into(),
+                "-f".into(),
+                "mp4".into(),
                 "pipe:1".into(),
             ]);
         }
@@ -761,14 +839,34 @@ pub async fn test_signal() -> Result<Response, StatusCode> {
     if !tmp_path.exists() {
         let status = Command::new("ffmpeg")
             .args([
-                "-y", "-nostdin",
-                "-f", "lavfi", "-i", "smptebars=duration=10:size=640x360:rate=30",
-                "-f", "lavfi", "-i", "sine=frequency=440:duration=10",
-                "-c:v", "libx264", "-profile:v", "baseline", "-level", "3.0",
-                "-pix_fmt", "yuv420p", "-preset", "ultrafast",
-                "-c:a", "aac", "-b:a", "128k",
-                "-movflags", "frag_keyframe+empty_moov+default_base_moof",
-                "-f", "mp4",
+                "-y",
+                "-nostdin",
+                "-f",
+                "lavfi",
+                "-i",
+                "smptebars=duration=10:size=640x360:rate=30",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:duration=10",
+                "-c:v",
+                "libx264",
+                "-profile:v",
+                "baseline",
+                "-level",
+                "3.0",
+                "-pix_fmt",
+                "yuv420p",
+                "-preset",
+                "ultrafast",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "128k",
+                "-movflags",
+                "frag_keyframe+empty_moov+default_base_moof",
+                "-f",
+                "mp4",
                 &tmp_str,
             ])
             .stdout(Stdio::null())
@@ -877,16 +975,25 @@ mod tests {
     fn test_find_audio_stream_match() {
         let streams = vec![
             ProbeStream {
-                index: 0, codec_type: "video".into(), codec_name: Some("h264".into()),
-                pix_fmt: None, tags: HashMap::new(),
+                index: 0,
+                codec_type: "video".into(),
+                codec_name: Some("h264".into()),
+                pix_fmt: None,
+                tags: HashMap::new(),
             },
             ProbeStream {
-                index: 1, codec_type: "audio".into(), codec_name: Some("aac".into()),
-                pix_fmt: None, tags: [("language".into(), "eng".into())].into(),
+                index: 1,
+                codec_type: "audio".into(),
+                codec_name: Some("aac".into()),
+                pix_fmt: None,
+                tags: [("language".into(), "eng".into())].into(),
             },
             ProbeStream {
-                index: 2, codec_type: "audio".into(), codec_name: Some("flac".into()),
-                pix_fmt: None, tags: [("language".into(), "jpn".into())].into(),
+                index: 2,
+                codec_type: "audio".into(),
+                codec_name: Some("flac".into()),
+                pix_fmt: None,
+                tags: [("language".into(), "jpn".into())].into(),
             },
         ];
         assert_eq!(find_audio_stream(&streams, "jpn"), Some(2));
@@ -898,12 +1005,18 @@ mod tests {
     fn test_find_subtitle_prefers_text() {
         let streams = vec![
             ProbeStream {
-                index: 2, codec_type: "subtitle".into(), codec_name: Some("ass".into()),
-                pix_fmt: None, tags: [("language".into(), "eng".into())].into(),
+                index: 2,
+                codec_type: "subtitle".into(),
+                codec_name: Some("ass".into()),
+                pix_fmt: None,
+                tags: [("language".into(), "eng".into())].into(),
             },
             ProbeStream {
-                index: 3, codec_type: "subtitle".into(), codec_name: Some("hdmv_pgs_subtitle".into()),
-                pix_fmt: None, tags: [("language".into(), "eng".into())].into(),
+                index: 3,
+                codec_type: "subtitle".into(),
+                codec_name: Some("hdmv_pgs_subtitle".into()),
+                pix_fmt: None,
+                tags: [("language".into(), "eng".into())].into(),
             },
         ];
         let result = find_subtitle_stream(&streams, "eng");
@@ -912,12 +1025,13 @@ mod tests {
 
     #[test]
     fn test_find_subtitle_falls_back_to_bitmap() {
-        let streams = vec![
-            ProbeStream {
-                index: 3, codec_type: "subtitle".into(), codec_name: Some("hdmv_pgs_subtitle".into()),
-                pix_fmt: None, tags: [("language".into(), "eng".into())].into(),
-            },
-        ];
+        let streams = vec![ProbeStream {
+            index: 3,
+            codec_type: "subtitle".into(),
+            codec_name: Some("hdmv_pgs_subtitle".into()),
+            pix_fmt: None,
+            tags: [("language".into(), "eng".into())].into(),
+        }];
         let result = find_subtitle_stream(&streams, "eng");
         assert_eq!(result, Some((3, "hdmv_pgs_subtitle".into())));
     }
@@ -926,20 +1040,32 @@ mod tests {
     fn test_subtitle_relative_index() {
         let streams = vec![
             ProbeStream {
-                index: 0, codec_type: "video".into(), codec_name: None,
-                pix_fmt: None, tags: HashMap::new(),
+                index: 0,
+                codec_type: "video".into(),
+                codec_name: None,
+                pix_fmt: None,
+                tags: HashMap::new(),
             },
             ProbeStream {
-                index: 1, codec_type: "audio".into(), codec_name: None,
-                pix_fmt: None, tags: HashMap::new(),
+                index: 1,
+                codec_type: "audio".into(),
+                codec_name: None,
+                pix_fmt: None,
+                tags: HashMap::new(),
             },
             ProbeStream {
-                index: 2, codec_type: "subtitle".into(), codec_name: Some("ass".into()),
-                pix_fmt: None, tags: [("language".into(), "eng".into())].into(),
+                index: 2,
+                codec_type: "subtitle".into(),
+                codec_name: Some("ass".into()),
+                pix_fmt: None,
+                tags: [("language".into(), "eng".into())].into(),
             },
             ProbeStream {
-                index: 3, codec_type: "subtitle".into(), codec_name: Some("ass".into()),
-                pix_fmt: None, tags: [("language".into(), "jpn".into())].into(),
+                index: 3,
+                codec_type: "subtitle".into(),
+                codec_name: Some("ass".into()),
+                pix_fmt: None,
+                tags: [("language".into(), "jpn".into())].into(),
             },
         ];
         assert_eq!(subtitle_relative_index(&streams, 2), 0); // first sub
@@ -950,12 +1076,18 @@ mod tests {
     fn test_analyze_transcode_needs_copy() {
         let streams = vec![
             ProbeStream {
-                index: 0, codec_type: "video".into(), codec_name: Some("h264".into()),
-                pix_fmt: Some("yuv420p".into()), tags: HashMap::new(),
+                index: 0,
+                codec_type: "video".into(),
+                codec_name: Some("h264".into()),
+                pix_fmt: Some("yuv420p".into()),
+                tags: HashMap::new(),
             },
             ProbeStream {
-                index: 1, codec_type: "audio".into(), codec_name: Some("aac".into()),
-                pix_fmt: None, tags: HashMap::new(),
+                index: 1,
+                codec_type: "audio".into(),
+                codec_name: Some("aac".into()),
+                pix_fmt: None,
+                tags: HashMap::new(),
             },
         ];
         assert_eq!(analyze_transcode_needs(&streams), (false, false));
@@ -965,12 +1097,18 @@ mod tests {
     fn test_analyze_transcode_needs_10bit() {
         let streams = vec![
             ProbeStream {
-                index: 0, codec_type: "video".into(), codec_name: Some("h264".into()),
-                pix_fmt: Some("yuv420p10le".into()), tags: HashMap::new(),
+                index: 0,
+                codec_type: "video".into(),
+                codec_name: Some("h264".into()),
+                pix_fmt: Some("yuv420p10le".into()),
+                tags: HashMap::new(),
             },
             ProbeStream {
-                index: 1, codec_type: "audio".into(), codec_name: Some("flac".into()),
-                pix_fmt: None, tags: HashMap::new(),
+                index: 1,
+                codec_type: "audio".into(),
+                codec_name: Some("flac".into()),
+                pix_fmt: None,
+                tags: HashMap::new(),
             },
         ];
         assert_eq!(analyze_transcode_needs(&streams), (true, true));

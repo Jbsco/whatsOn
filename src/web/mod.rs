@@ -18,11 +18,7 @@ use axum::{
 };
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use tower_http::{
-    cors::CorsLayer,
-    services::ServeDir,
-    trace::TraceLayer,
-};
+use tower_http::{cors::CorsLayer, services::ServeDir, trace::TraceLayer};
 use tracing::info;
 
 use crate::shared_state::SharedAppState;
@@ -54,10 +50,7 @@ fn create_router(state: AppState) -> Router {
             axum::routing::post(api::refresh_schedule),
         )
         .route("/api/channels", get(api::list_channels))
-        .route(
-            "/api/channels/:channel_id/schedule",
-            get(api::get_schedule),
-        )
+        .route("/api/channels/:channel_id/schedule", get(api::get_schedule))
         .route(
             "/api/channels/:channel_id/current",
             get(api::get_current_media),
@@ -66,7 +59,10 @@ fn create_router(state: AppState) -> Router {
         .route("/api/library", get(queue::list_library))
         .route("/api/browse", get(browse::browse))
         .route("/api/queue", get(queue::get_queue).post(queue::enqueue))
-        .route("/api/queue/files", axum::routing::post(queue::enqueue_files))
+        .route(
+            "/api/queue/files",
+            axum::routing::post(queue::enqueue_files),
+        )
         .route("/api/queue/order", axum::routing::put(queue::reorder))
         .route("/api/queue/:uid", delete(queue::remove))
         .route("/api/stream/:channel_id", get(streaming::stream_channel))

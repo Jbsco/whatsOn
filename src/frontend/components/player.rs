@@ -61,6 +61,24 @@ pub fn VideoPlayer(
     if (v._mseCleanup) {{ try {{ v._mseCleanup(); }} catch(e) {{}} }}
     var useMSE = false;
 
+    // Autoplay helper: browsers may reject unmuted autoplay before any user
+    // gesture — fall back to muted playback and remember we did, so the first
+    // gesture anywhere on the page restores audio automatically.
+    function tryPlay() {{
+        v.play().catch(function() {{
+            v._autoMuted = true;
+            v.muted = true;
+            v.play().catch(function(){{}});
+        }});
+    }}
+    var unmuteOnGesture = function() {{
+        if (v._autoMuted) {{ v.muted = false; v._autoMuted = false; }}
+        document.removeEventListener('pointerdown', unmuteOnGesture, true);
+        document.removeEventListener('keydown', unmuteOnGesture, true);
+    }};
+    document.addEventListener('pointerdown', unmuteOnGesture, true);
+    document.addEventListener('keydown', unmuteOnGesture, true);
+
     // Reload the stream (works for both direct and MSE paths)
     v._reload = function(newUrl) {{
         if (useMSE) {{
@@ -69,7 +87,7 @@ pub fn VideoPlayer(
         }} else {{
             v.src = newUrl;
             v.load();
-            if ({auto}) v.play().catch(function() {{ v.muted=true; v.play().catch(function(){{}}); }});
+            if ({auto}) tryPlay();
         }}
     }};
 
@@ -82,7 +100,7 @@ pub fn VideoPlayer(
     }});
 
     // Try autoplay with the already-set src
-    if ({auto}) v.play().catch(function() {{ v.muted=true; v.play().catch(function(){{}}); }});
+    if ({auto}) tryPlay();
 
     // Check if direct src works — if readyState advances, we're good
     var checks = 0;
@@ -119,7 +137,10 @@ pub fn VideoPlayer(
 
         ms.addEventListener('sourceopen', function() {{
             var sb;
-            try {{ sb = ms.addSourceBuffer(mime); }} catch(e) {{ return; }}
+            // A failed addSourceBuffer/appendBuffer must surface as an error
+            // (codec mismatch etc.) — swallowing it left an unrecoverable
+            // grey frame with no retry.
+            try {{ sb = ms.addSourceBuffer(mime); }} catch(e) {{ v.dispatchEvent(new Event('error')); return; }}
 
             var started = false;
             var queue = [];
@@ -129,7 +150,7 @@ pub fn VideoPlayer(
                 if (appending || queue.length === 0) return;
                 if (ms.readyState !== 'open') return;
                 appending = true;
-                try {{ sb.appendBuffer(queue.shift()); }} catch(e) {{ appending = false; }}
+                try {{ sb.appendBuffer(queue.shift()); }} catch(e) {{ appending = false; v.dispatchEvent(new Event('error')); }}
             }}
 
             // Poll for buffer fill — workaround for Firefox Android where
@@ -140,7 +161,7 @@ pub fn VideoPlayer(
                     started = true;
                     clearInterval(poll);
                     try {{ v.currentTime = 0; }} catch(e) {{}}
-                    if (auto) v.play().catch(function() {{ v.muted=true; v.play().catch(function(){{}}); }});
+                    if (auto) v.play().catch(function() {{ v._autoMuted=true; v.muted=true; v.play().catch(function(){{}}); }});
                 }}
             }}, 200);
 
@@ -150,7 +171,7 @@ pub fn VideoPlayer(
                 if (!started && v.buffered.length > 0 && v.buffered.end(0) > 0.1) {{
                     started = true;
                     clearInterval(poll);
-                    if (auto) v.play().catch(function() {{ v.muted=true; v.play().catch(function(){{}}); }});
+                    if (auto) v.play().catch(function() {{ v._autoMuted=true; v.muted=true; v.play().catch(function(){{}}); }});
                 }}
                 tryAppend();
             }});
@@ -196,20 +217,21 @@ pub fn VideoPlayer(
                     has_error.set(true);
                     let vid = vid_for_error.clone();
                     let ch = ch_for_error.clone();
-                    if retry_count() < 20 {
-                        spawn(async move {
-                            platform::sleep_secs(5).await;
-                            has_error.set(false);
-                            retry_count.set(retry_count() + 1);
-                            let new_url = format!("{}/api/stream/{}?r={}",
-                                api::api_base_url(), ch, retry_count());
-                            document::eval(&format!(
-                                "var v=document.getElementById('{}');\
-                                 if(v&&v._reload)v._reload('{}');",
-                                vid, new_url
-                            ));
-                        });
-                    }
+                    // Retry indefinitely (5 s cadence): a capped retry could
+                    // strand the player on standby past a long outage even
+                    // after the channel came back.
+                    spawn(async move {
+                        platform::sleep_secs(5).await;
+                        has_error.set(false);
+                        retry_count.set(retry_count().wrapping_add(1));
+                        let new_url = format!("{}/api/stream/{}?r={}",
+                            api::api_base_url(), ch, retry_count());
+                        document::eval(&format!(
+                            "var v=document.getElementById('{}');\
+                             if(v&&v._reload)v._reload('{}');",
+                            vid, new_url
+                        ));
+                    });
                 },
                 onplaying: move |_| {
                     has_error.set(false);
@@ -220,13 +242,9 @@ pub fn VideoPlayer(
     }
 }
 
-
 /// PIP (Picture-in-Picture) player component
 #[component]
-pub fn PipPlayer(
-    channel_id: Option<String>,
-    channel_name: Option<String>,
-) -> Element {
+pub fn PipPlayer(channel_id: Option<String>, channel_name: Option<String>) -> Element {
     let mut muted = use_signal(|| false);
     let muted_value = *muted.read();
 
@@ -278,7 +296,23 @@ pub fn PipPlayer(
                 class: "pip-controls",
                 button {
                     class: "btn btn-small",
-                    onclick: move |_| muted.set(!muted_value),
+                    onclick: {
+                        let ch = channel_id.clone();
+                        move |_| {
+                            let m = !muted_value;
+                            muted.set(m);
+                            // The `muted` HTML attribute only sets the INITIAL
+                            // state — toggling it after creation is ignored by
+                            // browsers. Set the DOM property directly.
+                            if let Some(ref id) = ch {
+                                document::eval(&format!(
+                                    "var v=document.getElementById('video-player-{}');\
+                                     if(v){{v.muted={};v._autoMuted=false;}}",
+                                    id, m
+                                ));
+                            }
+                        }
+                    },
                     if muted_value {
                         "Unmute"
                     } else {
@@ -286,7 +320,7 @@ pub fn PipPlayer(
                     }
                 }
                 Link {
-                    to: crate::frontend::Route::Player {},
+                    to: crate::frontend::Route::Player { channel: channel_id.clone().unwrap_or_default() },
                     class: "btn btn-small",
                     "Fullscreen"
                 }

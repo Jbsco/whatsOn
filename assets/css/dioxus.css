@@ -1247,3 +1247,16 @@ main.config {
     font-size: 1.1rem;
     line-height: 1;
 }
+
+/* Queue inline preview */
+.queue-preview {
+    margin-bottom: 0.75rem;
+    border-radius: 6px;
+    overflow: hidden;
+    background: #000;
+}
+.queue-preview video {
+    width: 100%;
+    max-height: 320px;
+    display: block;
+}

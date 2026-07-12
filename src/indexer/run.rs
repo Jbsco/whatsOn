@@ -56,32 +56,43 @@ pub async fn index_media(
     let mut seen_sources: HashSet<(PathBuf, bool, Vec<String>)> = HashSet::new();
     let mut seen_files: HashSet<PathBuf> = HashSet::new();
     let mut files: Vec<DiscoveredFile> = Vec::new();
+    // Every channel's media_sources, plus its commercial pools (bumps need
+    // indexed durations for schedule generation too).
+    let mut sources: Vec<crate::core::media::MediaSource> = Vec::new();
     for channel in &config.channels {
-        for source in &channel.media_sources {
-            let key = (
-                source.path.clone(),
-                source.recursive,
-                source.patterns.clone(),
-            );
-            if !seen_sources.insert(key) {
-                continue; // identical source already scanned
-            }
-            match MediaScanner::scan_source(source) {
-                Ok(scanned) => {
-                    let before = files.len();
-                    for f in scanned {
-                        if seen_files.insert(f.path.clone()) {
-                            files.push(f);
-                        }
+        sources.extend(channel.media_sources.iter().cloned());
+        sources.extend(
+            channel
+                .commercial_config
+                .pools
+                .iter()
+                .map(|p| crate::core::media::MediaSource::new(p.path.clone())),
+        );
+    }
+    for source in &sources {
+        let key = (
+            source.path.clone(),
+            source.recursive,
+            source.patterns.clone(),
+        );
+        if !seen_sources.insert(key) {
+            continue; // identical source already scanned
+        }
+        match MediaScanner::scan_source(source) {
+            Ok(scanned) => {
+                let before = files.len();
+                for f in scanned {
+                    if seen_files.insert(f.path.clone()) {
+                        files.push(f);
                     }
-                    info!(
-                        "Scanned {:?}: +{} new files",
-                        source.path,
-                        files.len() - before
-                    );
                 }
-                Err(e) => warn!("Failed to scan {:?}: {}", source.path, e),
+                info!(
+                    "Scanned {:?}: +{} new files",
+                    source.path,
+                    files.len() - before
+                );
             }
+            Err(e) => warn!("Failed to scan {:?}: {}", source.path, e),
         }
     }
     let mut report = IndexReport {

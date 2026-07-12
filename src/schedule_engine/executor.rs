@@ -5,24 +5,20 @@
 use crate::schedule_engine::generator::{ScheduleBlock, ScheduleGenerator};
 use crate::shared_state::{ChannelPlaybackState, SharedAppState, StateUpdate};
 use chrono::{DateTime, Duration, TimeZone, Utc};
-use std::collections::HashMap;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
 /// The schedule executor drives playback state by tracking which schedule block
-/// is current for each channel and advancing when blocks end.
+/// is current for each channel and advancing when blocks end. Generated
+/// schedules live in `SharedAppState.schedule_cache` so API handlers (guide)
+/// can serve them without regenerating.
 pub struct ScheduleExecutor {
     state: SharedAppState,
-    /// Cached schedules keyed by channel_id -> (date_key, blocks)
-    schedule_cache: HashMap<String, (String, Vec<ScheduleBlock>)>,
 }
 
 impl ScheduleExecutor {
     pub fn new(state: SharedAppState) -> Self {
-        Self {
-            state,
-            schedule_cache: HashMap::new(),
-        }
+        Self { state }
     }
 
     /// Find the current block in a schedule for the given time.
@@ -49,22 +45,42 @@ impl ScheduleExecutor {
     ) -> crate::Result<Vec<ScheduleBlock>> {
         let date_key = now.format("%Y-%m-%d").to_string();
 
-        let needs_generate = match self.schedule_cache.get(channel_id) {
+        let needs_generate = match self.state.schedule_cache.read().await.get(channel_id) {
             Some((cached_date, _)) => cached_date != &date_key,
             None => true,
         };
 
         if needs_generate {
             let media = self.state.db.get_all_media().await?;
-            let generator =
-                ScheduleGenerator::new(self.state.config.channels.clone(), media);
+            let generator = ScheduleGenerator::new(self.state.config.channels.clone(), media);
 
             let day_start = now.date_naive().and_hms_opt(0, 0, 0).unwrap();
             let start = Utc.from_local_datetime(&day_start).unwrap();
 
             let ch_id = crate::core::types::ChannelId::new(channel_id);
             let tomorrow_start = start + Duration::hours(24);
-            let mut blocks = generator.generate_day_schedule(&ch_id, start)?;
+
+            let mut blocks = Vec::new();
+            // Broadcast-day-anchored auto channels generate [anchor, +24h)
+            // windows, so wall-clock hours BEFORE today's anchor belong to
+            // yesterday's chain — generate it too (best effort).
+            let is_broadcast_day = self
+                .state
+                .config
+                .channels
+                .iter()
+                .find(|c| c.id.0 == channel_id)
+                .is_some_and(|c| c.is_broadcast_day_auto());
+            if is_broadcast_day {
+                match generator.generate_day_schedule(&ch_id, start - Duration::hours(24)) {
+                    Ok(prev) => blocks.extend(prev),
+                    Err(e) => warn!(
+                        "Channel '{}': previous broadcast day failed: {}",
+                        channel_id, e
+                    ),
+                }
+            }
+            blocks.extend(generator.generate_day_schedule(&ch_id, start)?);
             blocks.extend(generator.generate_day_schedule(&ch_id, tomorrow_start)?);
 
             info!(
@@ -74,11 +90,21 @@ impl ScheduleExecutor {
                 date_key
             );
 
-            self.schedule_cache
+            self.state
+                .schedule_cache
+                .write()
+                .await
                 .insert(channel_id.to_string(), (date_key, blocks));
         }
 
-        Ok(self.schedule_cache.get(channel_id).unwrap().1.clone())
+        Ok(self
+            .state
+            .schedule_cache
+            .read()
+            .await
+            .get(channel_id)
+            .map(|(_, b)| b.clone())
+            .unwrap_or_default())
     }
 
     /// Initialize: for all channels, generate schedule, find current block,
@@ -96,9 +122,7 @@ impl ScheduleExecutor {
         for channel_id in &channel_ids {
             match self.generate_or_cache(channel_id, now).await {
                 Ok(schedule) => {
-                    if let Some((idx, offset)) =
-                        Self::find_current_block(&schedule, now)
-                    {
+                    if let Some((idx, offset)) = Self::find_current_block(&schedule, now) {
                         let block = &schedule[idx];
                         info!(
                             "Channel '{}': now playing '{}' ({}m into {}m block)",
@@ -165,10 +189,7 @@ impl ScheduleExecutor {
                     let wait = end.signed_duration_since(Utc::now());
                     if wait > Duration::zero() {
                         let wait_ms = wait.num_milliseconds().max(0) as u64;
-                        debug!(
-                            "Sleeping {}s until next block transition",
-                            wait_ms / 1000
-                        );
+                        debug!("Sleeping {}s until next block transition", wait_ms / 1000);
                         tokio::time::Duration::from_millis(wait_ms)
                     } else {
                         tokio::time::Duration::ZERO
@@ -191,7 +212,7 @@ impl ScheduleExecutor {
                 _ = tokio::time::sleep(sleep_duration) => false,
                 _ = refresh_notify.notified() => {
                     info!("Schedule refresh requested — regenerating from the database");
-                    self.schedule_cache.clear();
+                    self.state.schedule_cache.write().await.clear();
                     true
                 }
             };
@@ -221,9 +242,7 @@ impl ScheduleExecutor {
                 if needs_advance {
                     match self.generate_or_cache(channel_id, now).await {
                         Ok(schedule) => {
-                            if let Some((idx, offset)) =
-                                Self::find_current_block(&schedule, now)
-                            {
+                            if let Some((idx, offset)) = Self::find_current_block(&schedule, now) {
                                 let block = &schedule[idx];
                                 info!(
                                     "Channel '{}': advancing to '{}'",
@@ -239,20 +258,13 @@ impl ScheduleExecutor {
                                     last_updated: now,
                                 };
 
-                                self.state
-                                    .update_playback_state(playback_state)
-                                    .await;
-                                self.state.broadcast(
-                                    StateUpdate::PlaybackStarted {
-                                        channel_id: channel_id.clone(),
-                                        block: Box::new(block.clone()),
-                                    },
-                                );
+                                self.state.update_playback_state(playback_state).await;
+                                self.state.broadcast(StateUpdate::PlaybackStarted {
+                                    channel_id: channel_id.clone(),
+                                    block: Box::new(block.clone()),
+                                });
                             } else {
-                                warn!(
-                                    "Channel '{}': no block found after advance",
-                                    channel_id
-                                );
+                                warn!("Channel '{}': no block found after advance", channel_id);
                             }
                         }
                         Err(e) => {
@@ -275,12 +287,7 @@ mod tests {
     use crate::core::types::{BlockId, ChannelId, MediaId, MediaType};
     use std::path::PathBuf;
 
-    fn make_block(
-        channel: &str,
-        start: DateTime<Utc>,
-        minutes: i64,
-        title: &str,
-    ) -> ScheduleBlock {
+    fn make_block(channel: &str, start: DateTime<Utc>, minutes: i64, title: &str) -> ScheduleBlock {
         let mut media = MediaItem::new(
             MediaId::new(title),
             PathBuf::from(format!("/test/{}.mkv", title)),

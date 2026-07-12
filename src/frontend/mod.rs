@@ -11,8 +11,8 @@ use std::path::PathBuf;
 pub mod api;
 pub mod components;
 pub mod platform;
-pub mod types;
 pub mod styles;
+pub mod types;
 pub mod websocket;
 
 use api::get_current_playback;
@@ -50,8 +50,8 @@ pub enum Route {
     Guide {},
     #[route("/channel/:id")]
     Channel { id: String },
-    #[route("/player")]
-    Player {},
+    #[route("/player?:channel")]
+    Player { channel: String },
     #[route("/queue")]
     Queue {},
     #[route("/config")]
@@ -137,7 +137,7 @@ pub fn Home() -> Element {
                             "View Channel Guide"
                         }
                         Link {
-                            to: Route::Player {},
+                            to: Route::Player { channel: String::new() },
                             class: "btn btn-secondary",
                             "Open Player"
                         }
@@ -170,29 +170,30 @@ pub fn Guide() -> Element {
     });
 
     // Fetch schedules for ALL channels
-    let schedules_resource: Resource<Result<HashMap<String, Vec<ScheduleBlockInfo>>, String>> = use_resource(move || {
-        let channels_ref = channels_resource.read().clone();
-        let _refresh = refresh_counter(); // reactive dependency for periodic refresh
-        async move {
-            let mut all_schedules = HashMap::new();
+    let schedules_resource: Resource<Result<HashMap<String, Vec<ScheduleBlockInfo>>, String>> =
+        use_resource(move || {
+            let channels_ref = channels_resource.read().clone();
+            let _refresh = refresh_counter(); // reactive dependency for periodic refresh
+            async move {
+                let mut all_schedules = HashMap::new();
 
-            if let Some(Ok(channels)) = channels_ref.as_ref() {
-                for ch in channels.iter() {
-                    let id = ch.id.clone();
-                    match api::get_schedule(id.clone()).await {
-                        Ok(blocks) => {
-                            all_schedules.insert(id, blocks);
-                        }
-                        Err(e) => {
-                            tracing::warn!("Failed to fetch schedule for {}: {}", id, e);
+                if let Some(Ok(channels)) = channels_ref.as_ref() {
+                    for ch in channels.iter() {
+                        let id = ch.id.clone();
+                        match api::get_schedule(id.clone()).await {
+                            Ok(blocks) => {
+                                all_schedules.insert(id, blocks);
+                            }
+                            Err(e) => {
+                                tracing::warn!("Failed to fetch schedule for {}: {}", id, e);
+                            }
                         }
                     }
                 }
-            }
 
-            Ok(all_schedules)
-        }
-    });
+                Ok(all_schedules)
+            }
+        });
 
     // Tick every second so progress bar advances in real time
     let mut tick = use_signal(|| 0u32);
@@ -226,9 +227,10 @@ pub fn Guide() -> Element {
         let sel_id = selected_channel.read().clone();
         let channels_ref = channels_resource.read();
         match (&sel_id, channels_ref.as_ref()) {
-            (Some(id), Some(Ok(channels))) => {
-                channels.iter().find(|c| c.id == *id).map(|c| c.name.clone())
-            }
+            (Some(id), Some(Ok(channels))) => channels
+                .iter()
+                .find(|c| c.id == *id)
+                .map(|c| c.name.clone()),
             _ => None,
         }
     };
@@ -383,9 +385,7 @@ pub fn Channel(id: String) -> Element {
         move || {
             let channel_id = id.clone();
             let _refresh = refresh_counter(); // reactive dependency
-            async move {
-                get_current_playback(channel_id).await.ok()
-            }
+            async move { get_current_playback(channel_id).await.ok() }
         }
     });
 
@@ -438,7 +438,8 @@ fn ChannelContent(props: ChannelContentProps) -> Element {
     let channel_name = channel.name.clone();
 
     // Get current program name from playback
-    let current_program = playback.as_ref()
+    let current_program = playback
+        .as_ref()
         .and_then(|p| p.current_media.as_ref())
         .map(|m| m.title.clone())
         .unwrap_or_else(|| "No Program".to_string());
@@ -500,11 +501,19 @@ fn ChannelContent(props: ChannelContentProps) -> Element {
     }
 }
 
-/// Player page - regular layout with video player and controls
+/// Player page - regular layout with video player and controls.
+/// `channel` (query param, e.g. /player?channel=queue) preselects and starts
+/// a channel — used by the Queue page's fullscreen link and the PIP expander.
 #[component]
-pub fn Player() -> Element {
-    let mut selected_channel = use_signal(|| Option::<String>::None);
-    let mut is_playing = use_signal(|| false);
+pub fn Player(channel: String) -> Element {
+    let initial = if channel.is_empty() {
+        None
+    } else {
+        Some(channel.clone())
+    };
+    let has_initial = initial.is_some();
+    let mut selected_channel = use_signal(|| initial);
+    let mut is_playing = use_signal(|| has_initial);
 
     // Tick every second so position display advances in real time
     let mut tick = use_signal(|| 0u32);
@@ -597,6 +606,7 @@ pub fn Player() -> Element {
                             // Channel selector
                             select {
                                 class: "channel-select",
+                                value: selected_channel.read().clone().unwrap_or_default(),
                                 onchange: move |evt| {
                                     let value = evt.value();
                                     if value.is_empty() {
@@ -755,7 +765,7 @@ pub fn Queue() -> Element {
                     class: "queue-header",
                     h2 { "Playlist Queue" }
                     Link {
-                        to: Route::Player {},
+                        to: Route::Player { channel: "queue".to_string() },
                         class: "btn btn-small",
                         "Watch fullscreen ▶"
                     }
@@ -913,6 +923,19 @@ pub fn Queue() -> Element {
                     // ── Current queue ──────────────────────────────────
                     section {
                         class: "queue-current",
+
+                        // Inline preview: watch the queue while building it.
+                        // Only mounted once something is playing.
+                        if queue_resource.read().as_ref().is_some_and(|q| q.current.is_some()) {
+                            div {
+                                class: "queue-preview",
+                                VideoPlayer {
+                                    channel_id: "queue".to_string(),
+                                    show_controls: true,
+                                }
+                            }
+                        }
+
                         h3 { "Up next" }
                         match queue_resource.read().as_ref() {
                             Some(q) => {

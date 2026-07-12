@@ -3,10 +3,10 @@
 //! Polls the backend API for live updates. WebSocket transport
 //! planned for a future phase.
 
-use dioxus::prelude::*;
 use crate::frontend::api;
 use crate::frontend::platform;
 use crate::frontend::types::*;
+use dioxus::prelude::*;
 
 /// Connection state for the live update client
 #[derive(Debug, Clone, Copy, PartialEq)]

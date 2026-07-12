@@ -13,7 +13,8 @@ use axum::response::Html;
 /// Shown at localhost:3000 when `dx build --platform web` hasn't been run.
 /// API endpoints (/api/*) still function normally.
 pub async fn setup_instructions() -> Html<&'static str> {
-    Html(r#"<!DOCTYPE html>
+    Html(
+        r#"<!DOCTYPE html>
 <html lang="en">
 <head>
     <meta charset="UTF-8">
@@ -42,7 +43,8 @@ dx build --platform web</pre>
         <p>API is live: <a href="/api/channels">/api/channels</a></p>
     </div>
 </body>
-</html>"#)
+</html>"#,
+    )
 }
 
 /// Diagnostic video test page — plain HTML, no WASM.
@@ -50,7 +52,8 @@ dx build --platform web</pre>
 /// Access at `/test/{channel_id}` to test connectivity and video playback
 /// on a given device/browser without Dioxus in the picture.
 pub async fn video_test_page(Path(channel_id): Path<String>) -> Html<String> {
-    Html(format!(r#"<!DOCTYPE html>
+    Html(format!(
+        r#"<!DOCTYPE html>
 <html lang="en">
 <head>
     <meta charset="UTF-8">
@@ -242,5 +245,7 @@ pub async fn video_test_page(Path(channel_id): Path<String>) -> Html<String> {
     function playMSESignal() {{ playMSE('/test/signal', 'SIGNAL'); }}
     </script>
 </body>
-</html>"#, channel_id = channel_id))
+</html>"#,
+        channel_id = channel_id
+    ))
 }

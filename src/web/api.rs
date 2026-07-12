@@ -118,23 +118,38 @@ pub async fn get_schedule(
         .find(|c| c.id.0 == channel_id)
         .ok_or("Channel not found")?;
 
-    let media = state.db.get_all_media().await.map_err(|e| e.to_string())?;
-
-    let generator = ScheduleGenerator::new(state.config.channels.clone(), media);
-    // Generate from midnight UTC to align with the executor's cached schedule
     let now = Utc::now();
-    let day_start = now.date_naive().and_hms_opt(0, 0, 0).unwrap();
-    let start = Utc.from_local_datetime(&day_start).unwrap();
 
-    let tomorrow_start = start + chrono::Duration::hours(24);
-    let mut all_blocks = generator
-        .generate_day_schedule(&ChannelId::new(&channel_id), start)
-        .map_err(|e| e.to_string())?;
-    all_blocks.extend(
-        generator
-            .generate_day_schedule(&ChannelId::new(&channel_id), tomorrow_start)
-            .map_err(|e| e.to_string())?,
-    );
+    // Serve the executor's cached schedule (written at generation time) —
+    // regenerating here cost a full library load + day generation PER REQUEST
+    // (~4.5 s on a 25k-file library; the guide makes one per channel).
+    let cached = state
+        .schedule_cache
+        .read()
+        .await
+        .get(&channel_id)
+        .map(|(_, b)| b.clone());
+
+    let all_blocks = match cached {
+        Some(blocks) => blocks,
+        None => {
+            // Fallback (executor hasn't generated this channel yet)
+            let media = state.db.get_all_media().await.map_err(|e| e.to_string())?;
+            let generator = ScheduleGenerator::new(state.config.channels.clone(), media);
+            let day_start = now.date_naive().and_hms_opt(0, 0, 0).unwrap();
+            let start = Utc.from_local_datetime(&day_start).unwrap();
+            let tomorrow_start = start + chrono::Duration::hours(24);
+            let mut blocks = generator
+                .generate_day_schedule(&ChannelId::new(&channel_id), start)
+                .map_err(|e| e.to_string())?;
+            blocks.extend(
+                generator
+                    .generate_day_schedule(&ChannelId::new(&channel_id), tomorrow_start)
+                    .map_err(|e| e.to_string())?,
+            );
+            blocks
+        }
+    };
 
     let blocks = all_blocks
         .into_iter()
@@ -176,9 +191,7 @@ pub async fn get_current_media(
     let (media, offset_seconds) = match playback {
         Some(ps) => match ps.current_block {
             Some(block) => {
-                let offset = now
-                    .signed_duration_since(block.start_time)
-                    .num_seconds();
+                let offset = now.signed_duration_since(block.start_time).num_seconds();
                 (
                     Some(MediaApiInfo {
                         id: block.primary_media.id.0.clone(),
