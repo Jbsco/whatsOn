@@ -180,14 +180,21 @@ impl ScheduleExecutor {
                 }
             };
 
-            // Sleep until next transition or cancellation
-            tokio::select! {
+            // Sleep until the next transition, a refresh request (e.g. a
+            // re-index finished), or cancellation.
+            let refresh_notify = self.state.schedule_refresh.clone();
+            let refreshed = tokio::select! {
                 _ = cancel.cancelled() => {
                     info!("Schedule executor shutting down");
                     return;
                 }
-                _ = tokio::time::sleep(sleep_duration) => {}
-            }
+                _ = tokio::time::sleep(sleep_duration) => false,
+                _ = refresh_notify.notified() => {
+                    info!("Schedule refresh requested — regenerating from the database");
+                    self.schedule_cache.clear();
+                    true
+                }
+            };
 
             // Advance channels whose blocks have ended
             let now = Utc::now();
@@ -200,7 +207,7 @@ impl ScheduleExecutor {
                 .collect();
 
             for channel_id in &channel_ids {
-                let needs_advance = {
+                let needs_advance = refreshed || {
                     let ps = self.state.get_playback_state(channel_id).await;
                     match ps {
                         Some(ref s) => match s.current_block {

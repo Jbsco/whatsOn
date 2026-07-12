@@ -81,6 +81,14 @@ pub async fn health(State(state): State<AppState>) -> Json<HealthResponse> {
     })
 }
 
+/// POST /api/schedule/refresh — regenerate schedules from a fresh DB read.
+/// Called by the indexer when a re-index completes so new media applies live
+/// (no restart, viewers uninterrupted). Config changes still need a restart.
+pub async fn refresh_schedule(State(state): State<AppState>) -> axum::http::StatusCode {
+    state.request_schedule_refresh();
+    axum::http::StatusCode::NO_CONTENT
+}
+
 /// List all channels API
 pub async fn list_channels(State(state): State<AppState>) -> Json<ChannelListResponse> {
     let channels: Vec<ChannelApiInfo> = state
