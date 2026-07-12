@@ -41,6 +41,15 @@ pub struct AppSettings {
     /// Check interval for schedule updates (seconds)
     #[serde(default = "default_check_interval")]
     pub check_interval: u64,
+    /// Preferred audio track language for the ad-hoc playlist queue (the
+    /// queue is not a configured channel, so it needs its own defaults).
+    /// Falls back to the first audio track when absent from the media.
+    #[serde(default)]
+    pub queue_audio_language: Option<String>,
+    /// Subtitle language burned in for queue playback (None = no subtitles;
+    /// gracefully ignored when the media lacks a matching track).
+    #[serde(default)]
+    pub queue_subtitle_language: Option<String>,
 }
 
 impl Default for AppSettings {
@@ -51,6 +60,8 @@ impl Default for AppSettings {
             time_sync: true,
             ntp_server: default_ntp_server(),
             check_interval: default_check_interval(),
+            queue_audio_language: None,
+            queue_subtitle_language: None,
         }
     }
 }

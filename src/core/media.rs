@@ -113,6 +113,13 @@ pub struct MediaSource {
     pub recursive: bool,
     #[serde(default = "default_patterns")]
     pub patterns: Vec<String>,
+    /// Per-channel path narrowing: a file whose FULL PATH contains any of
+    /// these strings (case-insensitive) is excluded from THIS channel's view
+    /// of the source. The file stays indexed and available to other channels
+    /// and the queue — e.g. exclude "Trigun Stampede" so a franchise dir's
+    /// modern entries never air on a retro channel.
+    #[serde(default)]
+    pub exclude: Vec<String>,
 }
 
 impl MediaSource {
@@ -121,7 +128,17 @@ impl MediaSource {
             path,
             recursive: true,
             patterns: default_patterns(),
+            exclude: Vec::new(),
         }
+    }
+
+    /// True if `path` trips one of this source's exclude strings
+    pub fn is_excluded(&self, path: &std::path::Path) -> bool {
+        if self.exclude.is_empty() {
+            return false;
+        }
+        let p = path.to_string_lossy().to_lowercase();
+        self.exclude.iter().any(|e| p.contains(&e.to_lowercase()))
     }
 }
 

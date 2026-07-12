@@ -169,7 +169,9 @@ pub fn Guide() -> Element {
         }
     });
 
-    // Fetch schedules for ALL channels
+    // Fetch schedules for ALL channels — concurrently: fetching 8 channels
+    // one-by-one serialized the round trips and made the guide feel seconds
+    // slow even with fast responses.
     let schedules_resource: Resource<Result<HashMap<String, Vec<ScheduleBlockInfo>>, String>> =
         use_resource(move || {
             let channels_ref = channels_resource.read().clone();
@@ -178,9 +180,12 @@ pub fn Guide() -> Element {
                 let mut all_schedules = HashMap::new();
 
                 if let Some(Ok(channels)) = channels_ref.as_ref() {
-                    for ch in channels.iter() {
+                    let fetches = channels.iter().map(|ch| {
                         let id = ch.id.clone();
-                        match api::get_schedule(id.clone()).await {
+                        async move { (id.clone(), api::get_schedule(id).await) }
+                    });
+                    for (id, result) in futures::future::join_all(fetches).await {
+                        match result {
                             Ok(blocks) => {
                                 all_schedules.insert(id, blocks);
                             }

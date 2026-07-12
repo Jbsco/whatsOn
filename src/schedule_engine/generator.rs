@@ -360,7 +360,7 @@ impl ScheduleGenerator {
                 channel
                     .media_sources
                     .iter()
-                    .any(|src| m.path.starts_with(&src.path))
+                    .any(|src| m.path.starts_with(&src.path) && !src.is_excluded(&m.path))
             })
             .collect()
     }
@@ -637,6 +637,7 @@ mod tests {
                 path: PathBuf::from("/test/media"),
                 recursive: true,
                 patterns: vec!["*.mkv".to_string()],
+                exclude: Vec::new(),
             }],
             commercial_config: CommercialConfig::default(),
             timing: TimingConfig::default(),
@@ -765,6 +766,7 @@ mod tests {
                 path: PathBuf::from("/test/media"),
                 recursive: true,
                 patterns: vec!["*.mkv".to_string()],
+                exclude: Vec::new(),
             }],
             commercial_config: CommercialConfig::default(),
             timing: TimingConfig::default(),
@@ -798,6 +800,7 @@ mod tests {
                 path: PathBuf::from("/test/bumps"),
                 recursive: true,
                 patterns: vec![],
+                exclude: Vec::new(),
             });
         }
         ch
@@ -896,6 +899,29 @@ mod tests {
         assert!(blocks
             .iter()
             .any(|b| b.primary_media.path.to_string_lossy().contains("Show B")));
+    }
+
+    #[test]
+    fn test_source_exclude_narrows_channel_view() {
+        // The franchise dir contains classic episodes AND a modern series;
+        // the exclude keeps the modern one off this channel entirely.
+        let mut channel = make_serialized_channel(vec![(Weekday::Sunday, vec!["trigun"])]);
+        channel.media_sources[0].exclude = vec!["Trigun Stampede".to_string()];
+        let media = vec![
+            make_episode_at("/test/media/trigun/trigun.01.avi", 1400),
+            make_episode_at("/test/media/trigun/Trigun Stampede/ep1.mkv", 1400),
+        ];
+        let generator = ScheduleGenerator::new(vec![channel], media);
+        let start = Utc.with_ymd_and_hms(2026, 2, 8, 0, 0, 0).unwrap(); // Sunday
+        let blocks = generator
+            .generate_day_schedule(&ChannelId::new("test-serialized"), start)
+            .unwrap();
+        assert!(!blocks.is_empty());
+        assert!(blocks.iter().all(|b| !b
+            .primary_media
+            .path
+            .to_string_lossy()
+            .contains("Stampede")));
     }
 
     #[test]
