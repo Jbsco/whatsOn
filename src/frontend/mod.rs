@@ -683,6 +683,8 @@ pub fn Queue() -> Element {
     let mut results = use_signal(Vec::<types::LibraryItemInfo>::new);
     let mut refresh = use_signal(|| 0u32);
     let mut status = use_signal(String::new);
+    // uid of the pending item currently being dragged (for reorder)
+    let mut dragged = use_signal(|| Option::<u64>::None);
 
     // Poll the queue every 3s so "now playing" and the list stay live
     use_future(move || async move {
@@ -783,6 +785,7 @@ pub fn Queue() -> Element {
                         match queue_resource.read().as_ref() {
                             Some(q) => {
                                 let has_current = q.current.is_some();
+                                let pending_uids: Vec<u64> = q.items.iter().map(|i| i.uid).collect();
                                 rsx! {
                                     if let Some(cur) = q.current.clone() {
                                         div {
@@ -807,21 +810,48 @@ pub fn Queue() -> Element {
                                         }
                                     }
                                     for entry in q.items.iter().cloned() {
-                                        div {
-                                            class: "queue-item-row",
-                                            key: "{entry.uid}",
-                                            div { class: "queue-item-title", "{entry.title}" }
-                                            span { class: "queue-dur", "{format_hms(entry.duration_seconds)}" }
-                                            button {
-                                                class: "btn btn-small btn-danger",
-                                                onclick: move |_| {
-                                                    let uid = entry.uid;
-                                                    spawn(async move {
-                                                        let _ = api::remove_queued(uid).await;
-                                                        refresh.set(refresh() + 1);
-                                                    });
-                                                },
-                                                "Remove"
+                                        {
+                                            let row_uid = entry.uid;
+                                            let is_dragged = *dragged.read() == Some(row_uid);
+                                            let pending = pending_uids.clone();
+                                            rsx! {
+                                                div {
+                                                    class: if is_dragged { "queue-item-row dragging" } else { "queue-item-row" },
+                                                    key: "{entry.uid}",
+                                                    draggable: true,
+                                                    ondragstart: move |_| dragged.set(Some(row_uid)),
+                                                    ondragover: move |e| e.prevent_default(),
+                                                    ondragend: move |_| dragged.set(None),
+                                                    ondrop: move |_| {
+                                                        let src = *dragged.read();
+                                                        dragged.set(None);
+                                                        if let Some(src) = src {
+                                                            if src != row_uid {
+                                                                let mut order: Vec<u64> =
+                                                                    pending.iter().cloned().filter(|u| *u != src).collect();
+                                                                let idx = order.iter().position(|u| *u == row_uid).unwrap_or(order.len());
+                                                                order.insert(idx, src);
+                                                                spawn(async move {
+                                                                    let _ = api::reorder_queue(order).await;
+                                                                    refresh.set(refresh() + 1);
+                                                                });
+                                                            }
+                                                        }
+                                                    },
+                                                    span { class: "drag-handle", "⠿" }
+                                                    div { class: "queue-item-title", "{entry.title}" }
+                                                    span { class: "queue-dur", "{format_hms(entry.duration_seconds)}" }
+                                                    button {
+                                                        class: "btn btn-small btn-danger",
+                                                        onclick: move |_| {
+                                                            spawn(async move {
+                                                                let _ = api::remove_queued(row_uid).await;
+                                                                refresh.set(refresh() + 1);
+                                                            });
+                                                        },
+                                                        "Remove"
+                                                    }
+                                                }
                                             }
                                         }
                                     }
