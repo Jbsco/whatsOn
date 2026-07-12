@@ -700,7 +700,21 @@ pub async fn stream_channel(
     // Always use fast input seeking (-ss before -i) for instant startup.
     // When subs are active, we fix the timestamp mismatch using setpts in
     // the filter chain (see below).
+    //
+    // PACE the stream near realtime (broadcast semantics): unpaced, ffmpeg
+    // blasts the file at encode speed (measured 9-10x realtime), the browser
+    // hits its buffering limit and CLOSES the connection intending to resume
+    // via a Range request later — but a live transcode can't resume by byte
+    // offset, so the retry landed at the current wall position and the
+    // element choked on the discontinuity (grey frame → standby → retry,
+    // re-muting audio each cycle). A 10 s initial burst keeps startup
+    // instant; 1.5x steady-state keeps the client comfortably ahead while
+    // the connection stays open for the whole block.
     args.extend_from_slice(&[
+        "-readrate".into(),
+        "1.5".into(),
+        "-readrate_initial_burst".into(),
+        "10".into(),
         "-ss".into(),
         offset_str.clone(),
         "-i".into(),
