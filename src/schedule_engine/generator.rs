@@ -135,12 +135,15 @@ impl ScheduleGenerator {
                 } else {
                     self.calculate_slot_index(channel, time)
                 };
+                let entry_index = slot_index % day_schedule.len();
                 let show_name = day_schedule
-                    .get(slot_index % day_schedule.len())
+                    .get(entry_index)
                     .ok_or_else(|| crate::WhatsOnError::Scheduling("Empty schedule".into()))?;
 
-                // Find media for this show
-                self.find_media_by_show(channel, show_name)
+                // Airing ordinal: every scheduled airing of this show advances
+                // one episode, week over week, computed from config + date alone.
+                let airing = airing_ordinal(schedule, show_name, time.date_naive(), entry_index);
+                self.find_media_by_show(channel, show_name, airing)
             }
             ScheduleTemplate::Marathon { .. } => {
                 let slot_index = if is_auto {
@@ -148,14 +151,14 @@ impl ScheduleGenerator {
                 } else {
                     self.calculate_slot_index(channel, time)
                 };
-                self.find_next_episode(channel, slot_index)
+                self.find_next_episode(channel, slot_index, time.date_naive())
             }
             ScheduleTemplate::Movies {
                 min_duration,
                 max_duration,
             } => {
                 let slot_index = self.calculate_slot_index(channel, time);
-                self.find_movie(channel, *min_duration, *max_duration, slot_index)
+                self.find_movie(channel, *min_duration, *max_duration, slot_index, time.date_naive())
             }
         }
     }
@@ -184,8 +187,15 @@ impl ScheduleGenerator {
             .collect()
     }
 
-    /// Find media for a specific show, filtered by channel source paths
-    fn find_media_by_show(&self, channel: &Channel, show_name: &str) -> crate::Result<MediaItem> {
+    /// Find media for a specific show, filtered by channel source paths.
+    /// `airing` selects the episode: episodes are path-ordered and advance
+    /// one per airing, wrapping when the show runs out.
+    fn find_media_by_show(
+        &self,
+        channel: &Channel,
+        show_name: &str,
+        airing: usize,
+    ) -> crate::Result<MediaItem> {
         let mut episodes = self.show_episodes(channel, show_name);
 
         if episodes.is_empty() {
@@ -193,7 +203,7 @@ impl ScheduleGenerator {
         }
 
         episodes.sort_by(|a, b| a.path.cmp(&b.path));
-        Ok(episodes[0].clone())
+        Ok(episodes[airing % episodes.len()].clone())
     }
 
     /// Collect all episodes matching a show name, best match rank only.
@@ -237,9 +247,17 @@ impl ScheduleGenerator {
             .collect()
     }
 
-    /// Find next episode for marathon mode, filtered by channel source paths
-    fn find_next_episode(&self, channel: &Channel, slot_index: usize) -> crate::Result<MediaItem> {
-        let candidates = self.channel_media(channel);
+    /// Find next episode for marathon mode, filtered by channel source paths.
+    /// Rotation continues across days: each date offsets the sequence by the
+    /// (estimated) number of blocks per day, so midnight doesn't reset to the
+    /// same episodes.
+    fn find_next_episode(
+        &self,
+        channel: &Channel,
+        slot_index: usize,
+        date: chrono::NaiveDate,
+    ) -> crate::Result<MediaItem> {
+        let mut candidates = self.channel_media(channel);
 
         if candidates.is_empty() {
             return Err(crate::WhatsOnError::MediaNotFound(format!(
@@ -248,30 +266,44 @@ impl ScheduleGenerator {
             )));
         }
 
-        // Deterministic rotation based on slot index
-        let idx = slot_index % candidates.len();
-        Ok(candidates[idx].clone())
+        candidates.sort_by(|a, b| a.path.cmp(&b.path));
+
+        // Blocks per day: exact for fixed durations, estimated from the mean
+        // episode length for auto. Only used as a deterministic daily stride.
+        let blocks_per_day = match channel.block_duration() {
+            Some(d) => (86_400 / d.num_seconds().max(30)) as usize,
+            None => {
+                let total: i64 = candidates.iter().map(|m| m.duration.num_seconds()).sum();
+                let avg = (total / candidates.len() as i64).max(30);
+                (86_400 / avg) as usize
+            }
+        };
+
+        let idx = day_ordinal(date) * blocks_per_day.max(1) + slot_index;
+        Ok(candidates[idx % candidates.len()].clone())
     }
 
-    /// Find a movie within duration constraints, filtered by channel source paths
+    /// Find a movie within duration constraints, filtered by channel source paths.
+    /// Rotation is offset per day so the lineup changes across days.
     fn find_movie(
         &self,
         channel: &Channel,
         min_duration: Duration,
         max_duration: Duration,
         slot_index: usize,
+        date: chrono::NaiveDate,
     ) -> crate::Result<MediaItem> {
         let channel_items = self.channel_media(channel);
 
-        let candidates: Vec<_> = channel_items
+        let mut candidates: Vec<_> = channel_items
             .into_iter()
             .filter(|m| m.duration >= min_duration && m.duration <= max_duration)
             .collect();
 
         if candidates.is_empty() {
             // Fallback: if no items match duration constraints, use any channel media
-            let fallback = self.channel_media(channel);
-            if fallback.is_empty() {
+            candidates = self.channel_media(channel);
+            if candidates.is_empty() {
                 return Err(crate::WhatsOnError::MediaNotFound(format!(
                     "No movies between {}m and {}m for channel {}",
                     min_duration.num_minutes(),
@@ -279,14 +311,73 @@ impl ScheduleGenerator {
                     channel.name
                 )));
             }
-            let idx = slot_index % fallback.len();
-            return Ok(fallback[idx].clone());
         }
 
-        // Rotate through candidates based on slot index
-        let idx = slot_index % candidates.len();
-        Ok(candidates[idx].clone())
+        candidates.sort_by(|a, b| a.path.cmp(&b.path));
+
+        let slots_per_day = (86_400 / min_duration.num_seconds().max(60)) as usize;
+        let idx = day_ordinal(date) * slots_per_day.max(1) + slot_index;
+        Ok(candidates[idx % candidates.len()].clone())
     }
+}
+
+/// Days since the common era, as a rotation seed. Deterministic from the date.
+fn day_ordinal(date: chrono::NaiveDate) -> usize {
+    use chrono::Datelike;
+    date.num_days_from_ce().max(0) as usize
+}
+
+/// Ordinal of this airing of `show_name`: total airings that occur before the
+/// given weekday + entry position, plus all airings in prior weeks. Every
+/// scheduled airing advances one episode, computed from config + date alone.
+fn airing_ordinal(
+    schedule: &std::collections::HashMap<Weekday, Vec<String>>,
+    show_name: &str,
+    date: chrono::NaiveDate,
+    entry_index: usize,
+) -> usize {
+    use chrono::Datelike;
+
+    const WEEK: [Weekday; 7] = [
+        Weekday::Monday,
+        Weekday::Tuesday,
+        Weekday::Wednesday,
+        Weekday::Thursday,
+        Weekday::Friday,
+        Weekday::Saturday,
+        Weekday::Sunday,
+    ];
+
+    let weekly: usize = WEEK
+        .iter()
+        .filter_map(|d| schedule.get(d))
+        .flatten()
+        .filter(|s| s.as_str() == show_name)
+        .count();
+    if weekly == 0 {
+        return 0;
+    }
+
+    let today_pos = date.weekday().num_days_from_monday() as usize;
+    let prior_days: usize = WEEK[..today_pos]
+        .iter()
+        .filter_map(|d| schedule.get(d))
+        .flatten()
+        .filter(|s| s.as_str() == show_name)
+        .count();
+    let prior_today = schedule
+        .get(&WEEK[today_pos])
+        .map(|day| {
+            day[..entry_index.min(day.len())]
+                .iter()
+                .filter(|s| s.as_str() == show_name)
+                .count()
+        })
+        .unwrap_or(0);
+
+    // Monday-anchored week ordinal keeps the weekly cycle aligned to the schedule
+    let week_ordinal = (day_ordinal(date) - today_pos) / 7;
+    week_ordinal * weekly + prior_days + prior_today
 }
 
 /// Normalize a show name or path component for slug comparison:
@@ -526,6 +617,95 @@ mod tests {
         assert!(blocks
             .iter()
             .all(|b| b.primary_media.path.to_string_lossy().contains("/Gundam/")));
+    }
+
+    #[test]
+    fn test_serialized_airings_advance_episodes() {
+        // Two airings back-to-back in one day: second airing = next episode
+        let channel = make_serialized_channel(vec![(
+            Weekday::Sunday,
+            vec!["frieren", "frieren"],
+        )]);
+        let media = vec![
+            make_episode_at("/test/media/Frieren/Frieren - 01.mkv", 1400),
+            make_episode_at("/test/media/Frieren/Frieren - 02.mkv", 1400),
+            make_episode_at("/test/media/Frieren/Frieren - 03.mkv", 1400),
+        ];
+        let generator = ScheduleGenerator::new(vec![channel], media);
+
+        let start = Utc.with_ymd_and_hms(2026, 2, 8, 0, 0, 0).unwrap(); // Sunday
+        let blocks = generator
+            .generate_day_schedule(&ChannelId::new("test-serialized"), start)
+            .unwrap();
+
+        // Progression is phase-free (epoch-anchored): assert the second airing
+        // is the episode cyclically after the first, not any absolute episode.
+        let eps = ["01", "02", "03"];
+        let ep_of = |b: &ScheduleBlock| {
+            let p = b.primary_media.path.to_string_lossy().to_string();
+            eps.iter().position(|e| p.contains(&format!("- {}.mkv", e))).unwrap()
+        };
+        let first = ep_of(&blocks[0]);
+        let second = ep_of(&blocks[1]);
+        assert_eq!(
+            second,
+            (first + 1) % eps.len(),
+            "second airing should be the next episode after {}",
+            eps[first]
+        );
+    }
+
+    #[test]
+    fn test_serialized_airings_advance_across_weeks() {
+        let channel = make_serialized_channel(vec![(Weekday::Sunday, vec!["frieren"])]);
+        let media = vec![
+            make_episode_at("/test/media/Frieren/Frieren - 01.mkv", 1400),
+            make_episode_at("/test/media/Frieren/Frieren - 02.mkv", 1400),
+            make_episode_at("/test/media/Frieren/Frieren - 03.mkv", 1400),
+        ];
+        let generator = ScheduleGenerator::new(vec![channel], media);
+
+        let week1 = Utc.with_ymd_and_hms(2026, 2, 8, 0, 0, 0).unwrap(); // Sunday
+        let week2 = Utc.with_ymd_and_hms(2026, 2, 15, 0, 0, 0).unwrap(); // next Sunday
+        let id = ChannelId::new("test-serialized");
+        let b1 = generator.generate_day_schedule(&id, week1).unwrap();
+        let b2 = generator.generate_day_schedule(&id, week2).unwrap();
+
+        // One airing per week over 3 episodes: next week must be the next episode
+        let eps = ["01", "02", "03"];
+        let ep_of = |b: &ScheduleBlock| {
+            let p = b.primary_media.path.to_string_lossy().to_string();
+            eps.iter().position(|e| p.contains(&format!("- {}.mkv", e))).unwrap()
+        };
+        let e1 = ep_of(&b1[0]);
+        let e2 = ep_of(&b2[0]);
+        assert_eq!(
+            e2,
+            (e1 + 1) % eps.len(),
+            "week 2 should air the episode after {}",
+            eps[e1]
+        );
+    }
+
+    #[test]
+    fn test_marathon_continues_across_days() {
+        // Consecutive days must not both start at the first episode
+        let channel = make_marathon_channel(Some(Duration::minutes(30)));
+        let media: Vec<_> = (1..=99)
+            .map(|i| make_episode(&format!("ep{:02}", i), 1470))
+            .collect();
+        let generator = ScheduleGenerator::new(vec![channel], media);
+
+        let day1 = Utc.with_ymd_and_hms(2026, 2, 8, 0, 0, 0).unwrap();
+        let day2 = Utc.with_ymd_and_hms(2026, 2, 9, 0, 0, 0).unwrap();
+        let id = ChannelId::new("test-marathon");
+        let b1 = generator.generate_day_schedule(&id, day1).unwrap();
+        let b2 = generator.generate_day_schedule(&id, day2).unwrap();
+
+        assert_ne!(
+            b1[0].primary_media.path, b2[0].primary_media.path,
+            "consecutive days started at the same episode"
+        );
     }
 
     #[test]
