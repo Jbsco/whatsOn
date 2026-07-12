@@ -1,11 +1,13 @@
-//! Persistent player shell
+//! Persistent player shell — SLOT-BASED
 //!
 //! ONE always-mounted `<video>` element lives in the app shell (router
-//! layout), so navigation never kills the stream — the interface reshapes
-//! around it instead. Modes are derived from the current route:
-//!   • `/player`  → full: fills the content area with a control strip
-//!   • elsewhere  → docked: floating mini-player, full native controls
-//!   • no channel → hidden (element kept alive, src cleared)
+//! layout), so navigation never kills the stream. Pages that show video
+//! render a placeholder `div#player-slot` wherever their layout wants the
+//! frame (the guide's preview corner, the player page's main area…); a
+//! positioner glues the persistent player onto that slot's rectangle and
+//! follows it through resizes and layout changes. The page's frame position
+//! is authoritative — there is no floating window. On pages without a slot
+//! the player hides and pauses (and resumes when a slot reappears).
 //!
 //! Channel switching happens by JS `_reload` on the SAME element (stable id),
 //! preserving MSE state machinery, the audio-unlock gesture state, and the
@@ -23,7 +25,6 @@ pub const SHELL_VIDEO_ID: &str = "shell-video";
 #[component]
 pub fn ShellPlayer() -> Element {
     let mut shell = use_context::<Signal<ShellPlayerState>>();
-    let route = use_route::<Route>();
     let mut retry_count = use_signal(|| 0u32);
     let mut has_error = use_signal(|| false);
     let mut error_streak = use_signal(|| 0u32);
@@ -35,13 +36,6 @@ pub fn ShellPlayer() -> Element {
     let mut sub_override = use_signal(|| Option::<String>::None);
 
     let channel = shell.read().channel.clone();
-    let is_full = matches!(route, Route::Player { .. });
-    let mode_class = match (&channel, is_full) {
-        (Some(_), true) => "shell-player mode-full",
-        (Some(_), false) => "shell-player mode-docked",
-        (None, true) => "shell-player mode-full mode-empty",
-        (None, false) => "shell-player mode-hidden",
-    };
 
     // Channels for the full-mode selector
     let channels_resource = use_resource(api::get_channels);
@@ -116,46 +110,31 @@ pub fn ShellPlayer() -> Element {
 
     let error_state = *has_error.read() && *error_streak.read() >= 2;
     let channel_label = channel.clone().unwrap_or_default();
-    let display_name = if channel_label == "queue" {
-        "Playlist Queue".to_string()
-    } else {
-        // Prefer the configured channel name when we have it
-        channels_resource
-            .read()
-            .as_ref()
-            .and_then(|r| r.as_ref().ok())
-            .and_then(|chs| chs.iter().find(|c| c.id == channel_label))
-            .map(|c| c.name.clone())
-            .unwrap_or_else(|| channel_label.clone())
-    };
 
     rsx! {
         div {
-            class: "{mode_class}",
+            id: "shell-player-box",
+            class: "shell-player",
 
-            // ── Header strip (docked shows compact; full shows selector) ──
+            // ── Control bar (always present; sized into the page's slot) ──
             div {
                 class: "shell-bar",
 
-                if is_full {
-                    select {
-                        class: "channel-select",
-                        value: "{channel_label}",
-                        onchange: move |evt| {
-                            let value = evt.value();
-                            let mut st = shell.write();
-                            st.channel = if value.is_empty() { None } else { Some(value) };
-                        },
-                        option { value: "", "Select Channel..." }
-                        option { value: "queue", "▶ Playlist Queue" }
-                        if let Some(Ok(channels)) = channels_resource.read().as_ref() {
-                            for ch in channels.iter() {
-                                option { value: "{ch.id}", "{ch.name}" }
-                            }
+                select {
+                    class: "channel-select shell-channel-select",
+                    value: "{channel_label}",
+                    onchange: move |evt| {
+                        let value = evt.value();
+                        let mut st = shell.write();
+                        st.channel = if value.is_empty() { None } else { Some(value) };
+                    },
+                    option { value: "", "Select Channel..." }
+                    option { value: "queue", "▶ Playlist Queue" }
+                    if let Some(Ok(channels)) = channels_resource.read().as_ref() {
+                        for ch in channels.iter() {
+                            option { value: "{ch.id}", "{ch.name}" }
                         }
                     }
-                } else {
-                    span { class: "shell-channel-name", "{display_name}" }
                 }
 
                 span {
@@ -209,11 +188,11 @@ pub fn ShellPlayer() -> Element {
                     }
                 }
 
-                if !is_full && channel.is_some() {
+                if channel.is_some() {
                     Link {
                         to: Route::Player { channel: channel_label.clone() },
                         class: "btn btn-small",
-                        title: "Expand",
+                        title: "Open in the large player frame",
                         "⤢"
                     }
                 }
@@ -233,7 +212,7 @@ pub fn ShellPlayer() -> Element {
                 if error_state {
                     div { class: "video-standby", "Please stand by" }
                 }
-                if channel.is_none() && is_full {
+                if channel.is_none() {
                     div {
                         class: "video-placeholder",
                         "Select a channel to start watching"
@@ -260,9 +239,11 @@ pub fn ShellPlayer() -> Element {
                         spawn(async move {
                             platform::sleep_secs(5).await;
                             if shell.read().channel.is_none() {
+                                has_error.set(false);
                                 return;
                             }
-                            has_error.set(false);
+                            // Keep the standby card up through the retry —
+                            // clearing it here made it flash every cycle.
                             retry_count.set(retry_count().wrapping_add(1));
                             document::eval(&format!(
                                 "var v=document.getElementById('{id}');\
@@ -320,6 +301,35 @@ fn shell_mount_js() -> String {
             tryPlay();
         }}
     }};
+
+    // ── Slot positioner ─────────────────────────────────────────────
+    // Pages render div#player-slot where their layout wants the video frame;
+    // the persistent box tracks that rectangle (absolute, document coords).
+    var box = document.getElementById('shell-player-box');
+    function positionToSlot() {{
+        if (!box) {{ box = document.getElementById('shell-player-box'); if (!box) return; }}
+        var slot = document.getElementById('player-slot');
+        if (!slot) {{
+            if (box.style.display !== 'none') {{
+                box.style.display = 'none';
+                if (v._channelId && !v.paused) {{ v._slotPaused = true; v.pause(); }}
+            }}
+            return;
+        }}
+        var r = slot.getBoundingClientRect();
+        box.style.display = 'flex';
+        box.style.top = (r.top + window.scrollY) + 'px';
+        box.style.left = (r.left + window.scrollX) + 'px';
+        box.style.width = r.width + 'px';
+        box.style.height = r.height + 'px';
+        if (v._slotPaused && v._channelId) {{
+            v._slotPaused = false;
+            v.play().catch(function(){{}});
+        }}
+    }}
+    setInterval(positionToSlot, 200);
+    window.addEventListener('resize', positionToSlot);
+    positionToSlot();
 
     v.addEventListener('ended', function() {{
         if (!v._channelId) return;

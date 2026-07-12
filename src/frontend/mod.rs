@@ -274,15 +274,11 @@ pub fn Guide() -> Element {
                 section {
                     class: "guide-upper",
 
-                    // The persistent docked player (bottom-right) previews the
-                    // selection — full controls, survives navigation.
+                    // The guide's preview frame: the persistent player is
+                    // positioned INTO this slot (same stream across pages).
                     div {
-                        class: "guide-preview-hint",
-                        if let Some(name) = selected_channel_name.clone() {
-                            span { "Previewing " b { "{name}" } " in the docked player" }
-                        } else {
-                            span { "Select a channel to preview it in the docked player" }
-                        }
+                        id: "player-slot",
+                        class: "guide-player-slot",
                     }
 
                     {
@@ -498,8 +494,8 @@ fn ChannelContent(props: ChannelContentProps) -> Element {
         div {
             class: "player-container",
             div {
-                class: "channel-preview-hint",
-                "Playing in the docked player — expand it for fullscreen."
+                id: "player-slot",
+                class: "channel-player-slot",
             }
             div {
                 class: "now-playing-bar",
@@ -550,9 +546,15 @@ pub fn Player(channel: String) -> Element {
         }
     });
 
-    // The shell (mode-full) overlays the content area; reserve the page.
+    // The page's main frame — the persistent player fills this slot.
     rsx! {
-        main { class: "player-page-reserved" }
+        main {
+            class: "player-page",
+            div {
+                id: "player-slot",
+                class: "player-page-slot",
+            }
+        }
     }
 }
 
@@ -641,7 +643,7 @@ pub fn Queue() -> Element {
                         onclick: move |_| {
                             shell.write().channel = Some("queue".to_string());
                         },
-                        "▶ Preview docked"
+                        "▶ Preview here"
                     }
                     Link {
                         to: Route::Player { channel: "queue".to_string() },
@@ -802,6 +804,13 @@ pub fn Queue() -> Element {
                     // ── Current queue ──────────────────────────────────
                     section {
                         class: "queue-current",
+
+                        // Preview frame: the persistent player slots in here
+                        // while building the queue.
+                        div {
+                            id: "player-slot",
+                            class: "queue-player-slot",
+                        }
 
                         h3 { "Up next" }
                         match queue_resource.read().as_ref() {
