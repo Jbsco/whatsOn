@@ -294,27 +294,57 @@ pub async fn stream_channel(
     Query(params): Query<StreamParams>,
 ) -> Result<Response, StatusCode> {
     // Resolve the current block: the reserved "queue" channel plays the
-    // ad-hoc playlist head; everything else comes from the executor.
+    // ad-hoc playlist head; everything else resolves the block covering NOW
+    // from the shared schedule cache. (The executor's playback_state lags a
+    // beat at block transitions — its wakeup vs. the client's immediate
+    // reload after `ended` — which returned dead blocks and flashed
+    // "please stand by" between programs. The cache is always exact.)
+    let now = Utc::now();
     let block = if channel_id == crate::shared_state::QUEUE_CHANNEL_ID {
         state
             .queue
             .write()
             .await
-            .current_block(Utc::now())
+            .current_block(now)
             .ok_or(StatusCode::NOT_FOUND)?
     } else {
-        state
-            .get_playback_state(&channel_id)
+        let cached = state
+            .schedule_cache
+            .read()
             .await
-            .ok_or(StatusCode::NOT_FOUND)?
-            .current_block
-            .ok_or(StatusCode::NOT_FOUND)?
+            .get(&channel_id)
+            .and_then(|(_, blocks)| {
+                blocks
+                    .iter()
+                    .find(|b| b.start_time <= now && now < b.end_time)
+                    .cloned()
+            });
+        match cached {
+            Some(b) => b,
+            None => state
+                .get_playback_state(&channel_id)
+                .await
+                .ok_or(StatusCode::NOT_FOUND)?
+                .current_block
+                .ok_or(StatusCode::NOT_FOUND)?,
+        }
     };
 
-    // Look up channel config for audio/subtitle preferences (None for the queue)
+    // Audio/subtitle preferences: channel config, or the app-level queue
+    // defaults for the ad-hoc queue (it has no channel entry).
     let channel_config = state.config.get_channel(&channel_id);
-    let audio_language = channel_config.and_then(|c| c.audio_language.clone());
-    let subtitle_language = channel_config.and_then(|c| c.subtitle_language.clone());
+    let (audio_language, subtitle_language) = if channel_id == crate::shared_state::QUEUE_CHANNEL_ID
+    {
+        (
+            state.config.app.queue_audio_language.clone(),
+            state.config.app.queue_subtitle_language.clone(),
+        )
+    } else {
+        (
+            channel_config.and_then(|c| c.audio_language.clone()),
+            channel_config.and_then(|c| c.subtitle_language.clone()),
+        )
+    };
     // Resolution: channel config sets the max, client can request equal or lower
     let channel_max_height = channel_config
         .and_then(|c| c.transcode_resolution.as_deref())
@@ -789,13 +819,51 @@ pub async fn stream_channel(
     // process — deploy tooling reads this to avoid restarting mid-stream.
     let stream_guard = crate::shared_state::StreamGuard::new(state.active_streams.clone());
 
-    // Reap the ffmpeg child process, release VAAPI slot, and clean up symlink
+    // Reap the ffmpeg child process, release VAAPI slot, and clean up symlink.
+    // For the queue channel, also watchdog the playlist head: when the viewer
+    // skips/removes the playing item, the old ffmpeg would happily pipe the
+    // rest of the file — kill it so the client's stream ends and its reload
+    // picks up the new head.
     let child_pid = child.id();
     let cleanup_symlink = sub_symlink.clone();
+    let watchdog_state = if channel_id == crate::shared_state::QUEUE_CHANNEL_ID {
+        Some((state.clone(), block.primary_media.path.clone()))
+    } else {
+        None
+    };
     tokio::spawn(async move {
-        match child.wait().await {
-            Ok(s) => tracing::debug!("ffmpeg pid {} exited: {}", child_pid.unwrap_or(0), s),
-            Err(e) => tracing::warn!("ffmpeg wait error: {}", e),
+        if let Some((wd_state, streamed_path)) = watchdog_state {
+            let mut ticker = tokio::time::interval(std::time::Duration::from_secs(1));
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                tokio::select! {
+                    status = child.wait() => {
+                        match status {
+                            Ok(s) => tracing::debug!("ffmpeg pid {} exited: {}", child_pid.unwrap_or(0), s),
+                            Err(e) => tracing::warn!("ffmpeg wait error: {}", e),
+                        }
+                        break;
+                    }
+                    _ = ticker.tick() => {
+                        let head = wd_state.queue.write().await.current_block(Utc::now());
+                        let superseded = match head {
+                            Some(b) => b.primary_media.path != streamed_path,
+                            None => true, // queue emptied
+                        };
+                        if superseded {
+                            tracing::info!("queue head changed — stopping superseded stream");
+                            let _ = child.start_kill();
+                            let _ = child.wait().await;
+                            break;
+                        }
+                    }
+                }
+            }
+        } else {
+            match child.wait().await {
+                Ok(s) => tracing::debug!("ffmpeg pid {} exited: {}", child_pid.unwrap_or(0), s),
+                Err(e) => tracing::warn!("ffmpeg wait error: {}", e),
+            }
         }
         // Release semaphore permits (drop returns them to the pool)
         drop(vaapi_permit);

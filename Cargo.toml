@@ -97,6 +97,7 @@ http = "1.0"
 gloo-timers = { version = "0.3", features = ["futures"] }
 getrandom = { version = "0.2", features = ["js"] }
 web-sys = { version = "0.3", features = ["Window", "Location"] }
+futures = "0.3"
 
 [features]
 default = []

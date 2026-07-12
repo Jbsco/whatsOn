@@ -19,13 +19,17 @@ pub fn VideoPlayer(
 ) -> Element {
     let mut retry_count = use_signal(|| 0u32);
     let mut has_error = use_signal(|| false);
+    // Consecutive errors without a successful 'playing' in between — the
+    // standby card only shows from the second one, so momentary transition
+    // hiccups don't flash it.
+    let mut error_streak = use_signal(|| 0u32);
 
     let stream_url = format!("{}/api/stream/{}", api::api_base_url(), channel_id);
     let video_id = format!("video-player-{}", channel_id);
     let vid_for_mount = video_id.clone();
     let vid_for_error = video_id.clone();
     let ch_for_error = channel_id.clone();
-    let error_state = *has_error.read();
+    let error_state = *has_error.read() && *error_streak.read() >= 2;
 
     rsx! {
         div {
@@ -71,10 +75,10 @@ pub fn VideoPlayer(
             v.play().catch(function(){{}});
         }});
     }}
+    // Persistent (never removed): block transitions reload the stream with
+    // no gesture in flight, which can re-mute — any later click/key restores.
     var unmuteOnGesture = function() {{
         if (v._autoMuted) {{ v.muted = false; v._autoMuted = false; }}
-        document.removeEventListener('pointerdown', unmuteOnGesture, true);
-        document.removeEventListener('keydown', unmuteOnGesture, true);
     }};
     document.addEventListener('pointerdown', unmuteOnGesture, true);
     document.addEventListener('keydown', unmuteOnGesture, true);
@@ -96,7 +100,7 @@ pub fn VideoPlayer(
         setTimeout(function() {{
             var newUrl = '{base_url}/api/stream/{ch_id}?r=' + Date.now();
             if (v._reload) v._reload(newUrl);
-        }}, 1000);
+        }}, 400);
     }});
 
     // Try autoplay with the already-set src
@@ -215,6 +219,7 @@ pub fn VideoPlayer(
                 },
                 onerror: move |_| {
                     has_error.set(true);
+                    error_streak.set(error_streak() + 1);
                     let vid = vid_for_error.clone();
                     let ch = ch_for_error.clone();
                     // Retry indefinitely (5 s cadence): a capped retry could
@@ -235,6 +240,7 @@ pub fn VideoPlayer(
                 },
                 onplaying: move |_| {
                     has_error.set(false);
+                    error_streak.set(0);
                     retry_count.set(0);
                 },
             }
