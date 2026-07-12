@@ -47,6 +47,7 @@ pub async fn start_server(state: AppState, port: u16) -> crate::Result<()> {
 fn create_router(state: AppState) -> Router {
     // API + WebSocket routes (these take priority over static files)
     let mut router = Router::new()
+        .route("/health", get(api::health))
         .route("/api/channels", get(api::list_channels))
         .route(
             "/api/channels/:channel_id/schedule",

@@ -9,6 +9,7 @@ use crate::indexer::database::MediaDatabase;
 use crate::schedule_engine::generator::ScheduleBlock;
 use chrono::{DateTime, Duration, Utc};
 use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use tokio::sync::{broadcast, RwLock};
 
@@ -30,8 +31,29 @@ pub struct SharedAppState {
     /// Ad-hoc playlist queue (ephemeral — cleared on restart)
     pub queue: Arc<RwLock<PlaylistQueue>>,
 
+    /// Count of in-flight client stream sessions (active ffmpeg pipes).
+    /// Used by deploy tooling to avoid restarting mid-stream.
+    pub active_streams: Arc<AtomicUsize>,
+
     /// Broadcast channel for real-time updates
     pub update_tx: broadcast::Sender<StateUpdate>,
+}
+
+/// RAII guard: increments the active-stream count on creation and decrements
+/// it when dropped (i.e. when the ffmpeg reaper task finishes).
+pub struct StreamGuard(Arc<AtomicUsize>);
+
+impl StreamGuard {
+    pub fn new(counter: Arc<AtomicUsize>) -> Self {
+        counter.fetch_add(1, Ordering::SeqCst);
+        StreamGuard(counter)
+    }
+}
+
+impl Drop for StreamGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 /// One enqueued item, identified by a stable uid for removal
@@ -199,8 +221,14 @@ impl SharedAppState {
             db,
             playback_states: Arc::new(RwLock::new(HashMap::new())),
             queue: Arc::new(RwLock::new(PlaylistQueue::default())),
+            active_streams: Arc::new(AtomicUsize::new(0)),
             update_tx,
         }
+    }
+
+    /// Number of client stream sessions currently in flight
+    pub fn active_stream_count(&self) -> usize {
+        self.active_streams.load(Ordering::SeqCst)
     }
 
     /// Get playback state for a channel
@@ -312,6 +340,21 @@ mod tests {
             Duration::seconds(secs),
             MediaType::Episode,
         )
+    }
+
+    #[test]
+    fn test_stream_guard_tracks_active_count() {
+        let counter = Arc::new(AtomicUsize::new(0));
+        assert_eq!(counter.load(Ordering::SeqCst), 0);
+
+        let g1 = StreamGuard::new(counter.clone());
+        let g2 = StreamGuard::new(counter.clone());
+        assert_eq!(counter.load(Ordering::SeqCst), 2);
+
+        drop(g1);
+        assert_eq!(counter.load(Ordering::SeqCst), 1);
+        drop(g2);
+        assert_eq!(counter.load(Ordering::SeqCst), 0);
     }
 
     #[test]

@@ -10,6 +10,9 @@
 # config (/etc/whatson) and database (/var/lib/whatson) are never touched, so
 # upgrades cannot lose configured channels.
 #
+# The restart is gated on active viewers: if any stream is playing, the
+# deploy aborts before touching the service. Pass --force to restart anyway.
+#
 # Env overrides:
 #   WHATSON_HOST   ssh target for the server (default: nodelab-srv)
 #   WHATSON_BASE   remote install base (default: /opt/whatson)
@@ -19,8 +22,15 @@ set -euo pipefail
 HOST="${WHATSON_HOST:-nodelab-srv}"
 BASE="${WHATSON_BASE:-/opt/whatson}"
 KEEP="${KEEP_RELEASES:-5}"
+FORCE=0
+[ "${1:-}" = "--force" ] && FORCE=1
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_DIR"
+
+# Resolve the dx CLI (often in ~/.cargo/bin, which non-login shells may miss)
+DX="$(command -v dx || true)"
+[ -n "$DX" ] || DX="$HOME/.cargo/bin/dx"
+[ -x "$DX" ] || { echo "ERROR: dx CLI not found (cargo install dioxus-cli)"; exit 1; }
 
 VERSION="$(git describe --tags --always --dirty 2>/dev/null || git rev-parse --short HEAD)"
 REL="$BASE/releases/$VERSION"
@@ -47,10 +57,32 @@ cp -r "$WASM_DIST/." "$STAGE/web/"
 ssh "$HOST" "mkdir -p '$REL'"
 rsync -a --delete "$STAGE/" "$HOST:$REL/"
 
-# 4. Atomic symlink flip
+# 4. Preflight: refuse to upgrade while clients are streaming (unless --force).
+# Queries the running service's /health over server-side loopback, so it works
+# regardless of how the web port is firewalled externally. Done BEFORE the
+# symlink flip so an abort leaves the running release fully consistent — the
+# staged payload just sits unreferenced until the next deploy reuses/prunes it.
+echo "--> checking for active viewers"
+ACTIVE="$(ssh "$HOST" "curl -fs --max-time 3 http://127.0.0.1:${WHATSON_PORT:-3000}/health 2>/dev/null | sed -n 's/.*\"active_streams\":\([0-9]*\).*/\1/p'" || true)"
+if [ -z "$ACTIVE" ]; then
+    echo "    (could not read /health — service may be down or pre-upgrade; proceeding)"
+elif [ "$ACTIVE" -gt 0 ] 2>/dev/null; then
+    if [ "$FORCE" -eq 1 ]; then
+        echo "    $ACTIVE active stream(s) — --force given, upgrading anyway"
+    else
+        echo "ERROR: $ACTIVE client stream(s) in flight. Aborting to avoid interrupting playback."
+        echo "       Nothing was changed on $HOST (release $VERSION is staged but not activated)."
+        echo "       Re-run with --force to upgrade anyway, or wait for viewers to finish."
+        exit 3
+    fi
+else
+    echo "    no active viewers"
+fi
+
+# 5. Atomic symlink flip
 ssh "$HOST" "ln -sfn '$REL' '$BASE/current.new' && mv -Tf '$BASE/current.new' '$BASE/current'"
 
-# 5. Restart (the one privileged step)
+# 6. Restart (the one privileged step)
 echo "--> restarting whatson (sudo on $HOST)"
 ssh -t "$HOST" "sudo systemctl restart whatson"
 
