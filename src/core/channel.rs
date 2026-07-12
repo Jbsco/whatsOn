@@ -19,6 +19,11 @@ pub enum ScheduleTemplate {
         /// Duration of each block (e.g., "30m" or "auto")
         #[serde(with = "option_duration_serde")]
         block_duration: Option<chrono::Duration>,
+        /// Wall-clock time (server local) the broadcast day is anchored to,
+        /// e.g. "07:00" — slot 0 plays at this time and hours before it belong
+        /// to the previous day's lineup. None keeps UTC-midnight anchoring.
+        #[serde(default, with = "option_time_serde", skip_serializing_if = "Option::is_none")]
+        schedule_start: Option<chrono::NaiveTime>,
         /// Programming schedule per day
         schedule: HashMap<Weekday, Vec<String>>,
     },
@@ -124,6 +129,38 @@ mod option_duration_serde {
             super::duration_serde::parse_duration(&value)
                 .map(Some)
                 .map_err(D::Error::custom)
+        }
+    }
+}
+
+/// Option<NaiveTime> serialization: "HH:MM" or "HH:MM:SS" wall-clock strings
+mod option_time_serde {
+    use chrono::NaiveTime;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S>(time: &Option<NaiveTime>, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        match time {
+            None => serializer.serialize_none(),
+            Some(t) => serializer.serialize_str(&t.format("%H:%M").to_string()),
+        }
+    }
+
+    pub fn deserialize<'de, D>(deserializer: D) -> Result<Option<NaiveTime>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        use serde::de::Error;
+
+        let value = Option::<String>::deserialize(deserializer)?;
+        match value {
+            None => Ok(None),
+            Some(s) => NaiveTime::parse_from_str(&s, "%H:%M")
+                .or_else(|_| NaiveTime::parse_from_str(&s, "%H:%M:%S"))
+                .map(Some)
+                .map_err(|e| D::Error::custom(format!("Invalid schedule_start '{}': {}", s, e))),
         }
     }
 }

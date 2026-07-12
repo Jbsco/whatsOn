@@ -145,18 +145,40 @@ impl ScheduleGenerator {
         let is_auto = channel.block_duration().is_none();
 
         match &channel.template {
-            ScheduleTemplate::Serialized { schedule, .. } => {
-                let weekday = Weekday::from_chrono(time.weekday());
+            ScheduleTemplate::Serialized {
+                schedule,
+                schedule_start,
+                ..
+            } => {
+                // Anchored channels do slot math on the local wall clock with
+                // slot 0 = schedule_start (the broadcast-day model: hours
+                // before the anchor belong to the previous day's lineup).
+                // Unanchored channels keep the original UTC-midnight slots.
+                let (weekday, slot_index, airing_date) = match schedule_start {
+                    Some(anchor) => {
+                        let local = time.with_timezone(&chrono::Local).naive_local();
+                        let block_secs = channel.block_duration().map(|d| d.num_seconds());
+                        let (wd, slot, date) =
+                            anchored_slot(local, *anchor, block_secs, block_index);
+                        (wd, slot, date)
+                    }
+                    None => {
+                        let slot = if is_auto {
+                            block_index
+                        } else {
+                            self.calculate_slot_index(channel, time)
+                        };
+                        (
+                            Weekday::from_chrono(time.weekday()),
+                            slot,
+                            time.date_naive(),
+                        )
+                    }
+                };
+
                 let day_schedule = schedule.get(&weekday).ok_or_else(|| {
                     crate::WhatsOnError::Scheduling(format!("No schedule for {:?}", weekday))
                 })?;
-
-                // Auto: use block_index directly; fixed: calculate from time
-                let slot_index = if is_auto {
-                    block_index
-                } else {
-                    self.calculate_slot_index(channel, time)
-                };
                 let entry_index = slot_index % day_schedule.len();
                 let show_name = day_schedule
                     .get(entry_index)
@@ -164,7 +186,7 @@ impl ScheduleGenerator {
 
                 // Airing ordinal: every scheduled airing of this show advances
                 // one episode, week over week, computed from config + date alone.
-                let airing = airing_ordinal(schedule, show_name, time.date_naive(), entry_index);
+                let airing = airing_ordinal(schedule, show_name, airing_date, entry_index);
                 self.find_media_by_show(channel, show_name, airing)
             }
             ScheduleTemplate::Marathon { .. } => {
@@ -347,6 +369,27 @@ impl ScheduleGenerator {
 fn day_ordinal(date: chrono::NaiveDate) -> usize {
     use chrono::Datelike;
     date.num_days_from_ce().max(0) as usize
+}
+
+/// Slot math for an anchored broadcast day: shift the wall clock back by the
+/// anchor so slot 0 lands at `schedule_start`, then derive the weekday, slot
+/// index (fixed durations only — auto uses `block_index`), and airing date
+/// from the shifted time. Pure so it is testable without a timezone.
+fn anchored_slot(
+    local: chrono::NaiveDateTime,
+    anchor: chrono::NaiveTime,
+    block_secs: Option<i64>,
+    block_index: usize,
+) -> (Weekday, usize, chrono::NaiveDate) {
+    use chrono::Timelike;
+
+    let shifted = local - Duration::seconds(anchor.num_seconds_from_midnight() as i64);
+    let weekday = Weekday::from_chrono(shifted.weekday());
+    let slot = match block_secs {
+        Some(secs) => (shifted.time().num_seconds_from_midnight() as i64 / secs.max(30)) as usize,
+        None => block_index,
+    };
+    (weekday, slot, shifted.date())
 }
 
 /// Ordinal of this airing of `show_name`: total airings that occur before the
@@ -574,6 +617,7 @@ mod tests {
             name: "Test Serialized".to_string(),
             template: ScheduleTemplate::Serialized {
                 block_duration: Some(Duration::minutes(30)),
+                schedule_start: None,
                 schedule: schedule
                     .into_iter()
                     .map(|(d, s)| (d, s.into_iter().map(String::from).collect()))
@@ -707,6 +751,65 @@ mod tests {
             "week 2 should air the episode after {}",
             eps[e1]
         );
+    }
+
+    #[test]
+    fn test_anchored_slot_shifts_day_boundary() {
+        use chrono::{NaiveDate, NaiveTime};
+
+        let anchor = NaiveTime::from_hms_opt(7, 0, 0).unwrap();
+        let block = Some(1800i64); // 30m
+
+        // Sunday 08:00 with a 07:00 anchor = Sunday's slot 2
+        let sun_morning = NaiveDate::from_ymd_opt(2026, 2, 8)
+            .unwrap()
+            .and_hms_opt(8, 0, 0)
+            .unwrap();
+        let (wd, slot, date) = anchored_slot(sun_morning, anchor, block, 0);
+        assert_eq!(wd, Weekday::Sunday);
+        assert_eq!(slot, 2);
+        assert_eq!(date, NaiveDate::from_ymd_opt(2026, 2, 8).unwrap());
+
+        // Monday 03:00 with a 07:00 anchor is still SUNDAY's broadcast day
+        // (overnight tail), at slot 40 (20h after the anchor)
+        let mon_overnight = NaiveDate::from_ymd_opt(2026, 2, 9)
+            .unwrap()
+            .and_hms_opt(3, 0, 0)
+            .unwrap();
+        let (wd, slot, date) = anchored_slot(mon_overnight, anchor, block, 0);
+        assert_eq!(wd, Weekday::Sunday);
+        assert_eq!(slot, 40);
+        assert_eq!(date, NaiveDate::from_ymd_opt(2026, 2, 8).unwrap());
+
+        // Exactly at the anchor = slot 0 of the new broadcast day
+        let mon_anchor = NaiveDate::from_ymd_opt(2026, 2, 9)
+            .unwrap()
+            .and_hms_opt(7, 0, 0)
+            .unwrap();
+        let (wd, slot, _) = anchored_slot(mon_anchor, anchor, block, 0);
+        assert_eq!(wd, Weekday::Monday);
+        assert_eq!(slot, 0);
+    }
+
+    #[test]
+    fn test_schedule_start_parses_from_yaml() {
+        let yaml = r#"
+type: serialized
+block_duration: "30m"
+schedule_start: "07:00"
+schedule:
+  monday: ["show-a"]
+"#;
+        let template: ScheduleTemplate = serde_yaml::from_str(yaml).unwrap();
+        match template {
+            ScheduleTemplate::Serialized { schedule_start, .. } => {
+                assert_eq!(
+                    schedule_start,
+                    Some(chrono::NaiveTime::from_hms_opt(7, 0, 0).unwrap())
+                );
+            }
+            _ => panic!("expected serialized template"),
+        }
     }
 
     #[test]
