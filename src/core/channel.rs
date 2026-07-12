@@ -255,6 +255,11 @@ pub struct CommercialConfig {
     /// Deduplication settings
     #[serde(default)]
     pub deduplication: DedupConfig,
+    /// Show-affinity aliases for bump matching: normalized show key →
+    /// extra names/acronyms that mark a bump as referencing that show
+    /// (e.g. "space-ghost-coast-to-coast": ["space-ghost", "sgc2c"]).
+    #[serde(default)]
+    pub show_aliases: HashMap<String, Vec<String>>,
     /// Trimming settings
     #[serde(default)]
     pub trimming: TrimConfig,
@@ -266,6 +271,7 @@ impl Default for CommercialConfig {
             strategy: CommercialStrategy::Random,
             pools: Vec::new(),
             deduplication: DedupConfig::default(),
+            show_aliases: HashMap::new(),
             trimming: TrimConfig::default(),
         }
     }

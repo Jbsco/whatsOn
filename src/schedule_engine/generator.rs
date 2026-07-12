@@ -127,41 +127,94 @@ impl ScheduleGenerator {
 
     /// Sequential chain: every block is sized to its media, back to back —
     /// dead air is structurally impossible. One bump plays between programs
-    /// when the channel has commercial pools. An unresolvable entry is
-    /// skipped WITHOUT advancing time (the next entry starts immediately).
+    /// when the channel has commercial pools, chosen SHOW-AFFINE: the bump at
+    /// the junction of show X → show Y prefers Y-affinity ("up next"), then
+    /// X-affinity, then generic — and a bump referencing any other show is
+    /// never eligible there. An unresolvable entry is skipped WITHOUT
+    /// advancing time (the next entry starts immediately).
     fn generate_auto_chain(
         &self,
         channel: &Channel,
         start: DateTime<Utc>,
         end_time: DateTime<Utc>,
     ) -> Vec<ScheduleBlock> {
-        let bumps = self.pool_media(channel);
+        use crate::schedule_engine::bumps;
+
+        let bump_items = self.pool_media(channel);
+        let source_roots: Vec<std::path::PathBuf> = channel
+            .media_sources
+            .iter()
+            .map(|s| s.path.clone())
+            .collect();
+        // Classify the pool once per chain: which show(s) each bump references
+        let affinities = if bump_items.is_empty() {
+            Vec::new()
+        } else {
+            let library = self.channel_media(channel);
+            let corpus = bumps::build_show_corpus(
+                &library,
+                &source_roots,
+                &channel.commercial_config.show_aliases,
+            );
+            bumps::BumpClassifier::new(corpus).classify_all(&bump_items)
+        };
+
         let mut blocks = Vec::new();
         let mut current_time = start;
         let mut content_index = 0usize;
         let mut consecutive_failures = 0usize;
+        // The last program block, held back until we know what FOLLOWS it —
+        // the junction bump wants the next show's identity ("up next").
+        let mut pending: Option<ScheduleBlock> = None;
 
         while current_time < end_time {
             match self.generate_block(channel, current_time, content_index) {
-                Ok(block) => {
+                Ok(next) => {
                     consecutive_failures = 0;
-                    current_time = block.end_time;
-                    blocks.push(block);
-
-                    // One bump between programs (not past the day window)
-                    if !bumps.is_empty() && current_time < end_time {
-                        let bump = Self::pick_bump(&bumps, &channel.id, current_time);
-                        let bump_end = current_time + bump.duration.max(Duration::seconds(1));
-                        blocks.push(ScheduleBlock {
-                            id: BlockId::generate(),
-                            channel_id: channel.id.clone(),
-                            start_time: current_time,
-                            end_time: bump_end,
-                            primary_media: bump,
-                            fill_media: Vec::new(),
-                        });
-                        current_time = bump_end;
-                    }
+                    let next = if let Some(prev) = pending.take() {
+                        let mut next_start = prev.end_time;
+                        if !bump_items.is_empty() {
+                            let prev_show = bumps::show_key_of(&prev.primary_media, &source_roots);
+                            let next_show = bumps::show_key_of(&next.primary_media, &source_roots);
+                            let seed = Self::bump_seed(&channel.id, prev.end_time);
+                            if let Some(bi) = bumps::pick_affine_bump(
+                                &affinities,
+                                prev_show.as_deref(),
+                                next_show.as_deref(),
+                                seed,
+                            ) {
+                                let bump = bump_items[bi].clone();
+                                let bump_end = next_start + bump.duration.max(Duration::seconds(1));
+                                blocks.push(prev);
+                                blocks.push(ScheduleBlock {
+                                    id: BlockId::generate(),
+                                    channel_id: channel.id.clone(),
+                                    start_time: next_start,
+                                    end_time: bump_end,
+                                    primary_media: bump,
+                                    fill_media: Vec::new(),
+                                });
+                                next_start = bump_end;
+                            } else {
+                                blocks.push(prev);
+                            }
+                        } else {
+                            blocks.push(prev);
+                        }
+                        // Shift the lookahead block to its true start (after
+                        // the junction bump). Media choice is index+date
+                        // driven, so a sub-minute shift never changes it.
+                        let dur = next.end_time - next.start_time;
+                        ScheduleBlock {
+                            start_time: next_start,
+                            end_time: next_start + dur,
+                            ..next
+                        }
+                    } else {
+                        next
+                    };
+                    current_time = next.end_time;
+                    pending = Some(next);
                 }
                 Err(e) => {
                     warn!(
@@ -177,8 +230,21 @@ impl ScheduleGenerator {
             }
             content_index += 1;
         }
+        if let Some(last) = pending {
+            blocks.push(last);
+        }
 
         blocks
+    }
+
+    /// Deterministic per-junction seed (stable across regenerations)
+    fn bump_seed(channel_id: &ChannelId, at: DateTime<Utc>) -> u64 {
+        use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash, Hasher};
+        let mut h = DefaultHasher::new();
+        channel_id.0.hash(&mut h);
+        at.timestamp().hash(&mut h);
+        h.finish()
     }
 
     /// Media items in the channel's commercial pools (path-ordered)
@@ -194,18 +260,6 @@ impl ScheduleGenerator {
             .collect();
         items.sort_by(|a, b| a.path.cmp(&b.path));
         items
-    }
-
-    /// Deterministic bump selection: hash of (channel, wall-clock start) —
-    /// stable across schedule regenerations, pseudo-random across slots.
-    fn pick_bump(bumps: &[&MediaItem], channel_id: &ChannelId, at: DateTime<Utc>) -> MediaItem {
-        use std::collections::hash_map::DefaultHasher;
-        use std::hash::{Hash, Hasher};
-        let mut h = DefaultHasher::new();
-        channel_id.0.hash(&mut h);
-        at.timestamp().hash(&mut h);
-        let idx = (h.finish() as usize) % bumps.len();
-        bumps[idx].clone()
     }
 
     /// Generate a single schedule block
@@ -899,6 +953,55 @@ mod tests {
         assert!(blocks
             .iter()
             .any(|b| b.primary_media.path.to_string_lossy().contains("Show B")));
+    }
+
+    #[test]
+    fn test_auto_chain_bumps_are_show_affine() {
+        // Pool: a bump for a show NOT at any junction (dirty pair), one for
+        // the next show, and a generic. The wrong-show bump must never air.
+        let mut channel =
+            make_auto_serialized(vec![(Weekday::Sunday, vec!["show-a", "show-b"])], true);
+        channel.commercial_config.show_aliases = Default::default();
+        let media = vec![
+            make_episode_at("/test/media/Show A/a1.mkv", 1400),
+            make_episode_at("/test/media/Show B/b1.mkv", 1700),
+            make_episode_at("/test/media/Dirty Pair/d1.mkv", 1400), // library only
+            make_episode_at("/test/bumps/Dirty_Pair_Up_Next.mp4", 15),
+            make_episode_at("/test/bumps/Show_B_Coming_Up.mp4", 12),
+            make_episode_at("/test/bumps/Generic_Bump.mp4", 10),
+        ];
+        let generator = ScheduleGenerator::new(vec![channel], media);
+        let start = Utc.with_ymd_and_hms(2026, 2, 8, 0, 0, 0).unwrap(); // Sunday
+        let blocks = generator
+            .generate_day_schedule(&ChannelId::new("test-serialized"), start)
+            .unwrap();
+
+        let bump_names: Vec<String> = blocks
+            .iter()
+            .filter(|b| b.primary_media.path.starts_with("/test/bumps"))
+            .map(|b| b.primary_media.path.to_string_lossy().to_string())
+            .collect();
+        assert!(!bump_names.is_empty(), "bumps should air");
+        // HARD RULE: the Dirty Pair bump references a show never adjacent
+        assert!(
+            bump_names.iter().all(|n| !n.contains("Dirty_Pair")),
+            "wrong-show bump aired: {:?}",
+            bump_names
+        );
+        // Junctions INTO show-b should prefer the Show B bump
+        for w in blocks.windows(3) {
+            let is_bump = |b: &ScheduleBlock| b.primary_media.path.starts_with("/test/bumps");
+            if !is_bump(&w[0])
+                && is_bump(&w[1])
+                && !is_bump(&w[2])
+                && w[2].primary_media.path.to_string_lossy().contains("Show B")
+            {
+                assert!(
+                    w[1].primary_media.path.to_string_lossy().contains("Show_B"),
+                    "junction into Show B did not prefer its affine bump"
+                );
+            }
+        }
     }
 
     #[test]
