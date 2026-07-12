@@ -63,6 +63,24 @@ pub struct MediaApiInfo {
     pub media_type: String,
 }
 
+/// Health / liveness response — includes the active client-stream count so
+/// deploy tooling can avoid restarting the service mid-stream.
+#[derive(Serialize)]
+pub struct HealthResponse {
+    pub status: &'static str,
+    pub active_streams: usize,
+    pub channels: usize,
+}
+
+/// Health endpoint (unauthenticated, cheap). Reports active stream sessions.
+pub async fn health(State(state): State<AppState>) -> Json<HealthResponse> {
+    Json(HealthResponse {
+        status: "ok",
+        active_streams: state.active_stream_count(),
+        channels: state.config.channels.len(),
+    })
+}
+
 /// List all channels API
 pub async fn list_channels(State(state): State<AppState>) -> Json<ChannelListResponse> {
     let channels: Vec<ChannelApiInfo> = state

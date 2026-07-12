@@ -6,6 +6,9 @@
 # With a version argument, flips to that specific release.
 # Lists available releases with --list. Never touches config or data.
 #
+# Like deploy, the restart is gated on active viewers unless --force is given.
+# A rollback is usually reactive to a broken release, so --force is common here.
+#
 # Env: WHATSON_HOST (default nodelab-srv), WHATSON_BASE (default /opt/whatson)
 set -euo pipefail
 
@@ -17,7 +20,27 @@ if [ "${1:-}" = "--list" ]; then
     exit 0
 fi
 
-TARGET="${1:-}"
+# Parse args: an optional version target and/or --force, in any order.
+FORCE=0
+TARGET=""
+for a in "$@"; do
+    case "$a" in
+        --force) FORCE=1 ;;
+        *) TARGET="$a" ;;
+    esac
+done
+
+# Preflight: don't interrupt active viewers unless forced.
+echo "--> checking for active viewers"
+ACTIVE="$(ssh "$HOST" "curl -fs --max-time 3 http://127.0.0.1:${WHATSON_PORT:-3000}/health 2>/dev/null | sed -n 's/.*\"active_streams\":\([0-9]*\).*/\1/p'" || true)"
+if [ -n "$ACTIVE" ] && [ "$ACTIVE" -gt 0 ] 2>/dev/null; then
+    if [ "$FORCE" -eq 1 ]; then
+        echo "    $ACTIVE active stream(s) — --force given, rolling back anyway"
+    else
+        echo "ERROR: $ACTIVE client stream(s) in flight. Aborting. Re-run with --force to roll back now."
+        exit 3
+    fi
+fi
 ssh -t "$HOST" "bash -s" <<EOF
 set -euo pipefail
 BASE='$BASE'

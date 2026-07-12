@@ -707,6 +707,10 @@ pub async fn stream_channel(
         });
     }
 
+    // Count this as an active client stream for the duration of the ffmpeg
+    // process — deploy tooling reads this to avoid restarting mid-stream.
+    let stream_guard = crate::shared_state::StreamGuard::new(state.active_streams.clone());
+
     // Reap the ffmpeg child process, release VAAPI slot, and clean up symlink
     let child_pid = child.id();
     let cleanup_symlink = sub_symlink.clone();
@@ -718,6 +722,8 @@ pub async fn stream_channel(
         // Release semaphore permits (drop returns them to the pool)
         drop(vaapi_permit);
         drop(cpu_permit);
+        // Decrement the active-stream count now the pipe is closed
+        drop(stream_guard);
         // Clean up temp symlink
         if let Some(link) = cleanup_symlink {
             let _ = tokio::fs::remove_file(&link).await;
