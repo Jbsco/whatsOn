@@ -167,6 +167,7 @@ mod option_time_serde {
 
 /// A channel definition
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Channel {
     pub id: ChannelId,
     pub name: String,
@@ -223,6 +224,7 @@ impl Channel {
 
 /// Commercial/filler configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CommercialConfig {
     /// Commercial strategy type
     #[serde(default)]
@@ -266,6 +268,7 @@ pub enum CommercialStrategy {
 
 /// Commercial pool configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CommercialPool {
     pub path: std::path::PathBuf,
     #[serde(default = "default_weight")]
@@ -280,6 +283,7 @@ fn default_weight() -> f32 {
 
 /// Deduplication configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DedupConfig {
     /// Time window to avoid repeats (e.g., "4h")
     #[serde(with = "duration_serde", default = "default_dedup_window")]
@@ -308,6 +312,7 @@ fn default_max_repeats() -> u32 {
 
 /// Trimming configuration for timing adjustments
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TrimConfig {
     /// Whether trimming is enabled
     #[serde(default = "default_true")]

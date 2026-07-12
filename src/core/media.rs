@@ -106,6 +106,7 @@ impl MediaItem {
 
 /// Source of media files (directory with scan configuration)
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct MediaSource {
     pub path: PathBuf,
     #[serde(default = "default_true")]
