@@ -633,6 +633,72 @@ fn airing_ordinal(
     week_ordinal * weekly + prior_days + prior_today
 }
 
+/// Preview how a slug resolves against the library for a proposed set of
+/// media sources — the SAME matching the schedule generator uses. Returns
+/// (file count at best rank, rank name, distinct top dirs with counts).
+/// More than one dir means the slug is ambiguous.
+pub fn preview_slug_matches(
+    media: &[MediaItem],
+    sources: &[crate::core::media::MediaSource],
+    slug: &str,
+) -> (usize, String, Vec<(String, usize)>) {
+    let slug = normalize_show_name(slug);
+    if slug.is_empty() {
+        return (0, "miss".into(), Vec::new());
+    }
+
+    let mut best_rank = usize::MAX;
+    let mut matched: Vec<(usize, &MediaItem)> = Vec::new();
+    for item in media {
+        let in_view = sources
+            .iter()
+            .any(|src| item.path.starts_with(&src.path) && !src.is_excluded(&item.path));
+        if !in_view {
+            continue;
+        }
+        let rank = item
+            .path
+            .components()
+            .filter_map(|c| c.as_os_str().to_str())
+            .map(normalize_show_name)
+            .chain(item.metadata.title.iter().map(|t| normalize_show_name(t)))
+            .filter_map(|n| match_rank(&n, &slug))
+            .min();
+        if let Some(rank) = rank {
+            best_rank = best_rank.min(rank);
+            matched.push((rank, item));
+        }
+    }
+    if matched.is_empty() {
+        return (0, "miss".into(), Vec::new());
+    }
+
+    let mut dirs: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut files = 0usize;
+    for (rank, item) in matched {
+        if rank != best_rank {
+            continue;
+        }
+        files += 1;
+        let top = sources
+            .iter()
+            .find(|src| item.path.starts_with(&src.path))
+            .and_then(|src| item.path.strip_prefix(&src.path).ok())
+            .and_then(|rel| rel.components().next())
+            .map(|c| c.as_os_str().to_string_lossy().to_string())
+            .unwrap_or_else(|| "?".into());
+        *dirs.entry(top).or_insert(0) += 1;
+    }
+    let mut dirs: Vec<(String, usize)> = dirs.into_iter().collect();
+    dirs.sort_by(|a, b| b.1.cmp(&a.1));
+    let rank_name = match best_rank {
+        0 => "exact",
+        1 => "prefix",
+        _ => "contains",
+    };
+    (files, rank_name.to_string(), dirs)
+}
+
 /// Normalize a show name or path component for slug comparison:
 /// lowercase, non-alphanumeric runs collapsed to single hyphens, trimmed.
 /// "Sailor Moon" and "sailor-moon" both normalize to "sailor-moon".

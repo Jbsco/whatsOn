@@ -262,3 +262,140 @@ channels:
         );
     }
 }
+
+/// Static configuration lints: conditions that parse fine but won't behave
+/// the way the config author probably intended. Returns human-readable warnings.
+impl AppConfig {
+    /// Static config lints shared by `--check-config` and the config API
+    pub fn collect_warnings(&self) -> Vec<String> {
+        use crate::core::channel::ScheduleTemplate;
+        use std::collections::HashSet;
+
+        let mut warnings = Vec::new();
+        let mut seen_ids: HashSet<&str> = HashSet::new();
+
+        for channel in &self.channels {
+            let id = channel.id.0.as_str();
+            if !seen_ids.insert(id) {
+                warnings.push(format!("duplicate channel id '{}'", id));
+            }
+
+            if channel.media_sources.is_empty() {
+                warnings.push(format!("channel '{}': no media_sources configured", id));
+            }
+            for source in &channel.media_sources {
+                if !source.path.exists() {
+                    warnings.push(format!(
+                        "channel '{}': media source {:?} does not exist on this host",
+                        id, source.path
+                    ));
+                }
+            }
+
+            // Commercial pools: bumps play between programs on auto-duration
+            // channels. Fixed-grid gap-filling (timed breaks) is not implemented.
+            if !channel.commercial_config.pools.is_empty() {
+                if channel.block_duration().is_some() {
+                    warnings.push(format!(
+                        "channel '{}': commercial pools only take effect with \
+                         block_duration: \"auto\" (sequential scheduling) — fixed-grid \
+                         break insertion is not implemented; pools are ignored and \
+                         short episodes leave dead air",
+                        id
+                    ));
+                }
+                for pool in &channel.commercial_config.pools {
+                    if !pool.path.exists() {
+                        warnings.push(format!(
+                            "channel '{}': commercial pool {:?} does not exist on this host",
+                            id, pool.path
+                        ));
+                    }
+                }
+            }
+
+            if let ScheduleTemplate::Serialized {
+                block_duration,
+                schedule,
+                ..
+            } = &channel.template
+            {
+                if schedule.is_empty() {
+                    warnings.push(format!("channel '{}': serialized schedule has no days", id));
+                }
+                for (day, entries) in schedule {
+                    if entries.is_empty() {
+                        warnings.push(format!(
+                            "channel '{}': {:?} has an empty slot list",
+                            id, day
+                        ));
+                    } else if let Some(block) = block_duration {
+                        let slots_per_day = (86_400 / block.num_seconds().max(30)) as usize;
+                        if entries.len() < slots_per_day {
+                            warnings.push(format!(
+                                "channel '{}': {:?} fills {} of {} slots — remaining slots wrap \
+                                 back to the start of the day's list",
+                                id,
+                                day,
+                                entries.len(),
+                                slots_per_day
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+
+        warnings
+    }
+}
+
+#[cfg(test)]
+mod roundtrip_tests {
+    use super::*;
+
+    #[test]
+    fn test_config_yaml_roundtrip() {
+        let yaml = r#"
+channels:
+  - id: "rt"
+    name: "RT"
+    template:
+      type: serialized
+      block_duration: "30m"
+      schedule_start: "07:00"
+      schedule:
+        monday: ["show-a"]
+    media_sources:
+      - path: "/m"
+        recursive: true
+        exclude: ["Nope"]
+    commercials:
+      pools:
+        - path: "/bumps"
+      show_aliases:
+        athf: ["aqua-teen"]
+  - id: "rt2"
+    name: "RT2"
+    template:
+      type: marathon
+      block_duration: "auto"
+    media_sources:
+      - path: "/m2"
+app:
+  queue_subtitle_language: "eng"
+"#;
+        let cfg = AppConfig::from_yaml_str(yaml).expect("initial parse");
+        let out = serde_yaml::to_string(&cfg).expect("serialize");
+        let back = AppConfig::from_yaml_str(&out)
+            .unwrap_or_else(|e| panic!("re-parse failed: {e}\n---\n{out}"));
+        assert_eq!(back.channels.len(), 2);
+        assert_eq!(
+            back.channels[0].block_duration(),
+            Some(chrono::Duration::minutes(30))
+        );
+        assert_eq!(back.channels[1].block_duration(), None);
+        assert_eq!(back.channels[0].media_sources[0].exclude, vec!["Nope"]);
+        assert_eq!(back.app.queue_subtitle_language.as_deref(), Some("eng"));
+    }
+}

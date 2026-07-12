@@ -36,6 +36,9 @@ sudo mkdir -p /opt/whatson/releases /etc/whatson /var/lib/whatson
 sudo chown -R "$DEPLOY_USER" /opt/whatson
 # Service user owns its state dir
 sudo chown "$WHATSON_USER" /var/lib/whatson
+# ...and the config dir: the in-GUI channel builder writes channels.yaml
+# there (atomic tmp+rename plus a .bak needs directory write permission)
+sudo chown "$WHATSON_USER" /etc/whatson
 
 # 3. Seed config ONLY if absent — never clobber a configured install
 if [ ! -f /etc/whatson/channels.yaml ]; then

@@ -97,8 +97,8 @@ mod duration_serde {
     where
         S: Serializer,
     {
-        let seconds = duration.num_seconds();
-        serializer.serialize_i64(seconds)
+        // String form so serialized configs re-load (deserializer is string-only)
+        serializer.serialize_str(&format!("{}s", duration.num_seconds()))
     }
 
     pub fn deserialize<'de, D>(deserializer: D) -> Result<Duration, D::Error>

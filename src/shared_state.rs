@@ -28,6 +28,10 @@ pub struct SharedAppState {
     /// Database connection
     pub db: MediaDatabase,
 
+    /// Path of the loaded config file (None for in-memory/demo runs) —
+    /// the config API writes edits back here.
+    pub config_path: Option<std::path::PathBuf>,
+
     /// Current playback states for all channels
     pub playback_states: Arc<RwLock<HashMap<String, ChannelPlaybackState>>>,
 
@@ -239,6 +243,7 @@ impl SharedAppState {
         Self {
             config,
             db,
+            config_path: None,
             playback_states: Arc::new(RwLock::new(HashMap::new())),
             queue: Arc::new(RwLock::new(PlaylistQueue::default())),
             active_streams: Arc::new(AtomicUsize::new(0)),
