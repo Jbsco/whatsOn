@@ -1381,3 +1381,15 @@ main.config {
     border: 1px dashed var(--border, #333);
     border-radius: 8px;
 }
+
+/* Shell track dropdowns (audio/subs) */
+.shell-track-select {
+    max-width: 160px;
+    background: var(--bg, #111);
+    color: var(--text, #eee);
+    border: 1px solid var(--border, #333);
+    border-radius: 4px;
+    font-size: 0.78rem;
+    padding: 0.2rem 0.3rem;
+    flex: none;
+}

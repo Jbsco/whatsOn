@@ -422,6 +422,46 @@ pub async fn enqueue_files(paths: Vec<String>) -> Result<(usize, usize), ApiErro
     Ok((enqueued, failed))
 }
 
+/// Audio/subtitle tracks of the media playing now on a channel
+pub async fn get_tracks(channel_id: String) -> Result<TracksInfo, ApiError> {
+    let client = reqwest::Client::new();
+    let url = format!("{}/api/stream/{}/tracks", api_base_url(), channel_id);
+    let response = client
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| ApiError::Request(e.to_string()))?;
+    if !response.status().is_success() {
+        return Err(ApiError::Request(format!("status: {}", response.status())));
+    }
+    let v: Value = response
+        .json()
+        .await
+        .map_err(|e| ApiError::Parse(e.to_string()))?;
+    let parse = |arr: &Value| -> Vec<TrackInfo> {
+        arr.as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|t| {
+                        Some(TrackInfo {
+                            index: t["index"].as_u64()? as usize,
+                            codec: t["codec"].as_str().unwrap_or("").to_string(),
+                            language: t["language"].as_str().unwrap_or("").to_string(),
+                            title: t["title"].as_str().unwrap_or("").to_string(),
+                            selected: t["selected"].as_bool().unwrap_or(false),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    Ok(TracksInfo {
+        media_title: v["media_title"].as_str().unwrap_or("").to_string(),
+        audio: parse(&v["audio"]),
+        subtitles: parse(&v["subtitles"]),
+    })
+}
+
 /// Minimal query-string encoder (spaces + a few reserved chars) — avoids
 /// pulling a urlencoding crate for one call site.
 fn urlencoding_lite(s: &str) -> String {

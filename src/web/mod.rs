@@ -66,6 +66,10 @@ fn create_router(state: AppState) -> Router {
         .route("/api/queue/order", axum::routing::put(queue::reorder))
         .route("/api/queue/:uid", delete(queue::remove))
         .route("/api/stream/:channel_id", get(streaming::stream_channel))
+        .route(
+            "/api/stream/:channel_id/tracks",
+            get(streaming::stream_tracks),
+        )
         .route("/ws", get(websocket::ws_handler))
         .route("/test/:channel_id", get(handlers::video_test_page))
         .route("/test/signal", get(streaming::test_signal))
