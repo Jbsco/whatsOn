@@ -118,6 +118,16 @@ Seamless episode-to-episode playback and real-time progress tracking.
   whole class of interruptions: guide PIP lacking fullscreen/volume, the
   fullscreen button restarting the stream, mode changes dropping audio
   unlock state.
+- **Channel Chat / Watch Parties** (user-requested): chat with other
+  viewers tuned to the SAME channel, right in the Player window. Deliberately
+  minimal: pick any display name (default to the last one used, e.g.
+  localStorage), plain text strings only, per-channel rooms. The WebSocket
+  layer and shared state already exist — a `chat` message type keyed by
+  channel id plus a small overlay/sidebar in the player shell covers v1.
+  LAN-only at first; if the service ever gets secure WAN access, this
+  becomes remote "movie/shows night" for distant friend groups — everyone
+  watching the same synchronized broadcast schedule with a chat rail, which
+  is the strongest possible use of the shared-wall-clock design.
 - **Subtitle/Audio Track Detection + UI Selection** (user-requested): the
   server already probes every stream's tracks; expose them (e.g.
   `GET /api/media/:id/tracks` or on the current-block payload) and add a
