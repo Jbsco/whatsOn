@@ -26,11 +26,21 @@ pub struct AppConfig {
     pub web_port: u16,
 }
 
+/// Global state for the persistent player shell: which channel (or the
+/// queue) the one always-mounted player is tuned to. Mode (full vs docked)
+/// derives from the current route, not from state.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ShellPlayerState {
+    pub channel: Option<String>,
+}
+
 /// Main App component with routing
 #[component]
 pub fn App() -> Element {
     // Provide config via context
     use_context_provider(|| Signal::new(AppConfig::default()));
+    // The persistent player's tuned channel — shared by every page
+    use_context_provider(|| Signal::new(ShellPlayerState::default()));
 
     rsx! {
         // Inject CSS inline to ensure it works in both web and desktop
@@ -44,6 +54,7 @@ pub fn App() -> Element {
 /// Application routes
 #[derive(Clone, Routable, Debug, PartialEq)]
 pub enum Route {
+    #[layout(AppShell)]
     #[route("/")]
     Home {},
     #[route("/guide")]
@@ -153,6 +164,14 @@ pub fn Home() -> Element {
 pub fn Guide() -> Element {
     let mut scale = use_signal(|| TimelineScale::FourHours);
     let mut selected_channel = use_signal(|| Option::<String>::None);
+    // Selecting a channel in the guide tunes the persistent docked player
+    let mut shell = use_context::<Signal<ShellPlayerState>>();
+    use_effect(move || {
+        let sel = selected_channel.read().clone();
+        if sel.is_some() && shell.read().channel != sel {
+            shell.write().channel = sel;
+        }
+    });
 
     // Fetch channels from backend
     let channels_resource = use_resource(api::get_channels);
@@ -255,9 +274,15 @@ pub fn Guide() -> Element {
                 section {
                     class: "guide-upper",
 
-                    PipPlayer {
-                        channel_id: selected_channel.read().clone(),
-                        channel_name: selected_channel_name.clone(),
+                    // The persistent docked player (bottom-right) previews the
+                    // selection — full controls, survives navigation.
+                    div {
+                        class: "guide-preview-hint",
+                        if let Some(name) = selected_channel_name.clone() {
+                            span { "Previewing " b { "{name}" } " in the docked player" }
+                        } else {
+                            span { "Select a channel to preview it in the docked player" }
+                        }
                     }
 
                     {
@@ -362,6 +387,17 @@ pub fn Channel(id: String) -> Element {
     // Refresh counter for periodic playback updates
     let mut refresh_counter = use_signal(|| 0u32);
 
+    // Tune the persistent (docked) player to this channel
+    let mut shell = use_context::<Signal<ShellPlayerState>>();
+    use_effect({
+        let id = id.clone();
+        move || {
+            if shell.read().channel.as_deref() != Some(id.as_str()) {
+                shell.write().channel = Some(id.clone());
+            }
+        }
+    });
+
     // Auto-refresh playback state every 15 seconds
     // use_future is lifecycle-aware: cancelled when the component unmounts
     use_future(move || async move {
@@ -462,13 +498,8 @@ fn ChannelContent(props: ChannelContentProps) -> Element {
         div {
             class: "player-container",
             div {
-                class: "video-wrapper",
-
-                VideoPlayer {
-                    channel_id: channel_id.clone(),
-                    autoplay: true,
-                    show_controls: true,
-                }
+                class: "channel-preview-hint",
+                "Playing in the docked player — expand it for fullscreen."
             }
             div {
                 class: "now-playing-bar",
@@ -506,187 +537,22 @@ fn ChannelContent(props: ChannelContentProps) -> Element {
     }
 }
 
-/// Player page - regular layout with video player and controls.
-/// `channel` (query param, e.g. /player?channel=queue) preselects and starts
-/// a channel — used by the Queue page's fullscreen link and the PIP expander.
+/// Player page: a thin route — the persistent shell player goes FULL on
+/// this route and hosts the video, selector, and controls itself. This page
+/// only applies the optional ?channel= preselect (deep links from the queue
+/// and the docked player's expand button).
 #[component]
 pub fn Player(channel: String) -> Element {
-    let initial = if channel.is_empty() {
-        None
-    } else {
-        Some(channel.clone())
-    };
-    let has_initial = initial.is_some();
-    let mut selected_channel = use_signal(|| initial);
-    let mut is_playing = use_signal(|| has_initial);
-
-    // Tick every second so position display advances in real time
-    let mut tick = use_signal(|| 0u32);
-    use_future(move || async move {
-        loop {
-            platform::sleep_secs(1).await;
-            tick.set(tick() + 1);
+    let mut shell = use_context::<Signal<ShellPlayerState>>();
+    use_effect(move || {
+        if !channel.is_empty() && shell.read().channel.as_deref() != Some(channel.as_str()) {
+            shell.write().channel = Some(channel.clone());
         }
     });
 
-    // Fetch channels for channel selector
-    let channels_resource = use_resource(api::get_channels);
-
-    // Get playback for selected channel
-    let playback_resource = use_resource(move || {
-        let channel_id = selected_channel.read().clone();
-        async move {
-            if let Some(id) = channel_id {
-                get_current_playback(id).await.ok()
-            } else {
-                None
-            }
-        }
-    });
-
-    // Compute live position for info panel (tick drives re-render)
-    let _tick = tick();
-    let player_position_info = match playback_resource.read().as_ref() {
-        Some(Some(playback)) => {
-            let elapsed = Utc::now()
-                .signed_duration_since(playback.block_start)
-                .num_seconds()
-                .max(0) as f64;
-            let position = elapsed.min(playback.duration_seconds);
-            Some((position, playback.duration_seconds))
-        }
-        _ => None,
-    };
-
+    // The shell (mode-full) overlays the content area; reserve the page.
     rsx! {
-        Layout {
-            main {
-                class: "player",
-
-                div {
-                    class: "player-main",
-
-                    // Video container with controls
-                    div {
-                        class: "video-container",
-
-                        // Video player — always autoplay when a channel is selected
-                        if let Some(channel_id) = selected_channel.read().clone() {
-                            VideoPlayer {
-                                channel_id: channel_id,
-                                autoplay: true,
-                                show_controls: true,
-                            }
-                        } else {
-                            div {
-                                class: "video-placeholder",
-                                style: "background: #000; color: #fff; display: flex; align-items: center; justify-content: center; height: 100%;",
-                                "Select a channel to start watching"
-                            }
-                        }
-
-                        // Player controls
-                        div {
-                            class: "player-controls",
-
-                            button {
-                                class: "btn",
-                                onclick: move |_| is_playing.set(true),
-                                "Play"
-                            }
-                            button {
-                                class: "btn",
-                                onclick: move |_| is_playing.set(false),
-                                "Pause"
-                            }
-                            button {
-                                class: "btn",
-                                onclick: move |_| {
-                                    is_playing.set(false);
-                                    selected_channel.set(None);
-                                },
-                                "Stop"
-                            }
-
-                            // Channel selector
-                            select {
-                                class: "channel-select",
-                                value: selected_channel.read().clone().unwrap_or_default(),
-                                onchange: move |evt| {
-                                    let value = evt.value();
-                                    if value.is_empty() {
-                                        is_playing.set(false);
-                                        selected_channel.set(None);
-                                    } else {
-                                        selected_channel.set(Some(value));
-                                        is_playing.set(true);
-                                    }
-                                },
-                                option { value: "", "Select Channel..." }
-
-                                // The ad-hoc playlist plays through the same
-                                // path as any channel under the reserved id.
-                                option { value: "queue", "▶ Playlist Queue" }
-
-                                if let Some(Ok(channels)) = channels_resource.read().as_ref() {
-                                    for ch in channels.iter() {
-                                        option {
-                                            value: "{ch.id}",
-                                            "{ch.name}"
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // Info panel
-                    div {
-                        class: "info-panel",
-
-                        h3 { "Current Program" }
-                        div {
-                            class: "program-info",
-                            if let Some(channel) = selected_channel.read().clone() {
-                                if let Some(Some(playback)) = playback_resource.read().as_ref() {
-                                    if let Some(ref media) = playback.current_media {
-                                        p { "Channel: {channel}" }
-                                        p { "Program: {media.title}" }
-                                        p { "Status: " if playback.is_playing { "Playing" } else { "Paused" } }
-                                        if let Some((pos, dur)) = player_position_info {
-                                            p { "Position: {format_duration(pos)} / {format_duration(dur)}" }
-                                        }
-                                    } else {
-                                        p { "No media playing" }
-                                    }
-                                } else {
-                                    p { "Loading..." }
-                                }
-                            } else {
-                                p { "Select a channel to start watching" }
-                            }
-                        }
-
-                        h3 { "System Info" }
-                        div {
-                            class: "system-info",
-                            if let Some(Ok(channels)) = channels_resource.read().as_ref() {
-                                div {
-                                    class: "info-row",
-                                    span { class: "label", "Channels:" }
-                                    span { class: "value", "{channels.len()}" }
-                                }
-                            }
-                            div {
-                                class: "info-row",
-                                span { class: "label", "Status:" }
-                                span { class: "value", if *is_playing.read() { "Playing" } else { "Idle" } }
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        main { class: "player-page-reserved" }
     }
 }
 
@@ -694,6 +560,7 @@ pub fn Player(channel: String) -> Element {
 /// the queue play through the standard streaming path (fullscreen via Player).
 #[component]
 pub fn Queue() -> Element {
+    let mut shell = use_context::<Signal<ShellPlayerState>>();
     let mut search = use_signal(String::new);
     let mut results = use_signal(Vec::<types::LibraryItemInfo>::new);
     let mut refresh = use_signal(|| 0u32);
@@ -769,6 +636,13 @@ pub fn Queue() -> Element {
                 div {
                     class: "queue-header",
                     h2 { "Playlist Queue" }
+                    button {
+                        class: "btn btn-small",
+                        onclick: move |_| {
+                            shell.write().channel = Some("queue".to_string());
+                        },
+                        "▶ Preview docked"
+                    }
                     Link {
                         to: Route::Player { channel: "queue".to_string() },
                         class: "btn btn-small",
@@ -928,18 +802,6 @@ pub fn Queue() -> Element {
                     // ── Current queue ──────────────────────────────────
                     section {
                         class: "queue-current",
-
-                        // Inline preview: watch the queue while building it.
-                        // Only mounted once something is playing.
-                        if queue_resource.read().as_ref().is_some_and(|q| q.current.is_some()) {
-                            div {
-                                class: "queue-preview",
-                                VideoPlayer {
-                                    channel_id: "queue".to_string(),
-                                    show_controls: true,
-                                }
-                            }
-                        }
 
                         h3 { "Up next" }
                         match queue_resource.read().as_ref() {

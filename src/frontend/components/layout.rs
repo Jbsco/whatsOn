@@ -3,16 +3,29 @@
 use crate::frontend::Route;
 use dioxus::prelude::*;
 
-/// Main layout wrapper with header and navigation
+/// Router-level app shell: header, routed page content, footer, and the
+/// PERSISTENT player. Because this is a `#[layout]` component, it (and the
+/// player's video element) survives navigation — pages render inside the
+/// Outlet and the player just changes size/position around them.
 #[component]
-pub fn Layout(children: Element) -> Element {
+pub fn AppShell() -> Element {
     rsx! {
         div {
             class: "app-container",
             Header {}
-            {children}
+            Outlet::<Route> {}
             Footer {}
+            crate::frontend::components::ShellPlayer {}
         }
+    }
+}
+
+/// Legacy per-page wrapper (pre-shell). Pages now render bare content under
+/// the router layout; this remains only for any straggler usage.
+#[component]
+pub fn Layout(children: Element) -> Element {
+    rsx! {
+        {children}
     }
 }
 
