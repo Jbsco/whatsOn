@@ -186,28 +186,55 @@ impl ScheduleGenerator {
 
     /// Find media for a specific show, filtered by channel source paths
     fn find_media_by_show(&self, channel: &Channel, show_name: &str) -> crate::Result<MediaItem> {
-        let channel_items = self.channel_media(channel);
-
-        let episodes: Vec<_> = channel_items
-            .into_iter()
-            .filter(|m| {
-                m.path
-                    .to_string_lossy()
-                    .to_lowercase()
-                    .contains(&show_name.to_lowercase())
-                    || m.metadata
-                        .title
-                        .as_ref()
-                        .map(|t| t.to_lowercase().contains(&show_name.to_lowercase()))
-                        .unwrap_or(false)
-            })
-            .collect();
+        let mut episodes = self.show_episodes(channel, show_name);
 
         if episodes.is_empty() {
             return Err(crate::WhatsOnError::MediaNotFound(show_name.into()));
         }
 
+        episodes.sort_by(|a, b| a.path.cmp(&b.path));
         Ok(episodes[0].clone())
+    }
+
+    /// Collect all episodes matching a show name, best match rank only.
+    ///
+    /// Schedule entries are slugs ("sailor-moon"); on-disk names are free-form
+    /// ("Sailor Moon"). Both sides are normalized (lowercase, non-alphanumeric
+    /// runs collapsed to hyphens) and compared per path component, so a slug
+    /// matches its directory or file name regardless of separator style.
+    ///
+    /// Rank prefers exact component matches over prefixes over substrings, so
+    /// "gundam" selects a "Gundam" directory over "Gundam Wing" when both exist.
+    fn show_episodes(&self, channel: &Channel, show_name: &str) -> Vec<&MediaItem> {
+        let slug = normalize_show_name(show_name);
+        if slug.is_empty() {
+            return Vec::new();
+        }
+
+        let mut best_rank = usize::MAX;
+        let mut matched: Vec<(usize, &MediaItem)> = Vec::new();
+
+        for item in self.channel_media(channel) {
+            let rank = item
+                .path
+                .components()
+                .filter_map(|c| c.as_os_str().to_str())
+                .map(normalize_show_name)
+                .chain(item.metadata.title.iter().map(|t| normalize_show_name(t)))
+                .filter_map(|n| match_rank(&n, &slug))
+                .min();
+
+            if let Some(rank) = rank {
+                best_rank = best_rank.min(rank);
+                matched.push((rank, item));
+            }
+        }
+
+        matched
+            .into_iter()
+            .filter(|(rank, _)| *rank == best_rank)
+            .map(|(_, item)| item)
+            .collect()
     }
 
     /// Find next episode for marathon mode, filtered by channel source paths
@@ -259,6 +286,40 @@ impl ScheduleGenerator {
         // Rotate through candidates based on slot index
         let idx = slot_index % candidates.len();
         Ok(candidates[idx].clone())
+    }
+}
+
+/// Normalize a show name or path component for slug comparison:
+/// lowercase, non-alphanumeric runs collapsed to single hyphens, trimmed.
+/// "Sailor Moon" and "sailor-moon" both normalize to "sailor-moon".
+fn normalize_show_name(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    let mut pending_hyphen = false;
+    for c in name.chars() {
+        if c.is_alphanumeric() {
+            if pending_hyphen && !out.is_empty() {
+                out.push('-');
+            }
+            pending_hyphen = false;
+            out.extend(c.to_lowercase());
+        } else {
+            pending_hyphen = true;
+        }
+    }
+    out
+}
+
+/// Rank a normalized component against a normalized slug.
+/// 0 = exact, 1 = component starts with slug, 2 = contains. None = no match.
+fn match_rank(component: &str, slug: &str) -> Option<usize> {
+    if component == slug {
+        Some(0)
+    } else if component.starts_with(slug) {
+        Some(1)
+    } else if component.contains(slug) {
+        Some(2)
+    } else {
+        None
     }
 }
 
@@ -383,6 +444,88 @@ mod tests {
                 block_dur
             );
         }
+    }
+
+    #[test]
+    fn test_normalize_show_name() {
+        assert_eq!(normalize_show_name("Sailor Moon"), "sailor-moon");
+        assert_eq!(normalize_show_name("sailor-moon"), "sailor-moon");
+        assert_eq!(normalize_show_name("Lupin III (2)"), "lupin-iii-2");
+        assert_eq!(normalize_show_name("Miss Kobayashi's Dragon Maid"), "miss-kobayashi-s-dragon-maid");
+        assert_eq!(normalize_show_name("  __  "), "");
+    }
+
+    fn make_serialized_channel(schedule: Vec<(Weekday, Vec<&str>)>) -> Channel {
+        Channel {
+            id: ChannelId::new("test-serialized"),
+            name: "Test Serialized".to_string(),
+            template: ScheduleTemplate::Serialized {
+                block_duration: Some(Duration::minutes(30)),
+                schedule: schedule
+                    .into_iter()
+                    .map(|(d, s)| (d, s.into_iter().map(String::from).collect()))
+                    .collect(),
+            },
+            media_sources: vec![MediaSource {
+                path: PathBuf::from("/test/media"),
+                recursive: true,
+                patterns: vec!["*.mkv".to_string()],
+            }],
+            commercial_config: CommercialConfig::default(),
+            timing: TimingConfig::default(),
+            audio_language: None,
+            subtitle_language: None,
+            transcode_resolution: None,
+        }
+    }
+
+    fn make_episode_at(path: &str, duration_secs: i64) -> MediaItem {
+        MediaItem::new(
+            MediaId::new(path),
+            PathBuf::from(path),
+            Duration::seconds(duration_secs),
+            MediaType::Episode,
+        )
+    }
+
+    #[test]
+    fn test_slug_matches_spaced_directory_name() {
+        // "sailor-moon" slug must match ".../Sailor Moon/..." on disk
+        let channel = make_serialized_channel(vec![(Weekday::Sunday, vec!["sailor-moon"])]);
+        let media = vec![
+            make_episode_at("/test/media/Sailor Moon/Sailor Moon - 01.mkv", 1400),
+            make_episode_at("/test/media/Dragon Ball/Dragon Ball - 01.mkv", 1400),
+        ];
+        let generator = ScheduleGenerator::new(vec![channel], media);
+
+        let start = Utc.with_ymd_and_hms(2026, 2, 8, 0, 0, 0).unwrap(); // a Sunday
+        let blocks = generator
+            .generate_day_schedule(&ChannelId::new("test-serialized"), start)
+            .unwrap();
+
+        assert!(blocks
+            .iter()
+            .all(|b| b.primary_media.path.to_string_lossy().contains("Sailor Moon")));
+    }
+
+    #[test]
+    fn test_slug_prefers_exact_directory_over_superstring() {
+        // "gundam" must select the "Gundam" show, not "Gundam Wing"
+        let channel = make_serialized_channel(vec![(Weekday::Sunday, vec!["gundam"])]);
+        let media = vec![
+            make_episode_at("/test/media/Gundam Wing/Gundam Wing - 01.mkv", 1400),
+            make_episode_at("/test/media/Gundam/Gundam - 01.mkv", 1400),
+        ];
+        let generator = ScheduleGenerator::new(vec![channel], media);
+
+        let start = Utc.with_ymd_and_hms(2026, 2, 8, 0, 0, 0).unwrap();
+        let blocks = generator
+            .generate_day_schedule(&ChannelId::new("test-serialized"), start)
+            .unwrap();
+
+        assert!(blocks
+            .iter()
+            .all(|b| b.primary_media.path.to_string_lossy().contains("/Gundam/")));
     }
 
     #[test]
