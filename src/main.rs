@@ -22,9 +22,15 @@ struct Cli {
     #[arg(short, long, value_name = "FILE")]
     config: Option<PathBuf>,
 
-    /// Index media and exit
+    /// Index media and exit (incremental: only new files are probed,
+    /// vanished files are pruned)
     #[arg(long)]
     index_only: bool,
+
+    /// With --index-only: re-probe every file, not just new ones (use after
+    /// replacing media files in place)
+    #[arg(long)]
+    index_full: bool,
 
     /// Validate the configuration file and exit
     #[arg(long)]
@@ -111,7 +117,7 @@ async fn main() -> anyhow::Result<()> {
 
     if cli.index_only {
         info!("Running in index-only mode...");
-        index_all_channels(&config, &db).await?;
+        whatson::indexer::run::index_media(&config, &db, cli.index_full).await?;
         info!(
             "Indexing complete. Database has {} items.",
             db.count().await?
@@ -127,6 +133,30 @@ async fn main() -> anyhow::Result<()> {
 
     // Create shared application state
     let state = SharedAppState::new(config.clone(), db.clone());
+
+    // Backfill the index in the background: an incremental scan probes only
+    // files not yet in the DB (a no-op walk when nothing changed), then nudges
+    // the executor so new media — e.g. a freshly configured channel's source
+    // dir — appears without any manual index step or second restart.
+    {
+        let idx_config = config.clone();
+        let idx_db = db.clone();
+        let idx_state = state.clone();
+        tokio::spawn(async move {
+            match whatson::indexer::run::index_media(&idx_config, &idx_db, false).await {
+                Ok(report) => {
+                    if report.stored > 0 || report.pruned > 0 {
+                        info!(
+                            "Startup index: +{} new, -{} pruned — refreshing schedules",
+                            report.stored, report.pruned
+                        );
+                        idx_state.request_schedule_refresh();
+                    }
+                }
+                Err(e) => warn!("Startup index failed: {}", e),
+            }
+        });
+    }
 
     // Start web server if enabled
     let web_handle = if cli.web_port != 0 {
@@ -279,115 +309,6 @@ async fn create_default_config(path: &PathBuf) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Index media for all channels
-async fn index_all_channels(config: &AppConfig, db: &MediaDatabase) -> anyhow::Result<()> {
-    use std::collections::HashSet;
-    use std::sync::Arc;
-    use tokio::sync::Semaphore;
-    use tokio::task::JoinSet;
-    use whatson::core::media::MediaItem;
-    use whatson::core::types::{MediaId, MediaType};
-    use whatson::indexer::metadata::MetadataExtractor;
-    use whatson::indexer::scanner::{DiscoveredFile, MediaScanner};
-
-    info!("Starting media indexing...");
-
-    // 1. Gather the UNIQUE set of files across every channel's media_sources.
-    // Multiple channels commonly share one source (e.g. /mnt/media1/shows), and
-    // the same file can appear under overlapping sources — dedup both so each
-    // file is probed exactly once instead of once per channel.
-    let mut seen_sources: HashSet<(PathBuf, bool, Vec<String>)> = HashSet::new();
-    let mut seen_files: HashSet<PathBuf> = HashSet::new();
-    let mut files: Vec<DiscoveredFile> = Vec::new();
-    for channel in &config.channels {
-        for source in &channel.media_sources {
-            let key = (source.path.clone(), source.recursive, source.patterns.clone());
-            if !seen_sources.insert(key) {
-                continue; // identical source already scanned
-            }
-            match MediaScanner::scan_source(source) {
-                Ok(scanned) => {
-                    let before = files.len();
-                    for f in scanned {
-                        if seen_files.insert(f.path.clone()) {
-                            files.push(f);
-                        }
-                    }
-                    info!(
-                        "Scanned {:?}: +{} new files",
-                        source.path,
-                        files.len() - before
-                    );
-                }
-                Err(e) => warn!("Failed to scan {:?}: {}", source.path, e),
-            }
-        }
-    }
-    let total = files.len();
-    info!(
-        "Discovered {} unique media file(s) across {} source(s)",
-        total,
-        seen_sources.len()
-    );
-
-    // 2. Probe metadata concurrently. ffprobe is a blocking subprocess, so each
-    // probe runs on the blocking pool; a semaphore bounds how many run at once.
-    let concurrency = std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(4)
-        .clamp(2, 16);
-    info!("Probing metadata with {} concurrent workers...", concurrency);
-    let sem = Arc::new(Semaphore::new(concurrency));
-    let mut set: JoinSet<bool> = JoinSet::new();
-    for file in files {
-        let permit = sem.clone().acquire_owned().await?;
-        let db = db.clone();
-        set.spawn(async move {
-            let _permit = permit; // released on task completion
-            let path = file.path.clone();
-            let probe =
-                tokio::task::spawn_blocking(move || MetadataExtractor::extract_metadata_sync(&path))
-                    .await;
-            match probe {
-                Ok(Ok((duration, metadata))) => {
-                    let media_type =
-                        MediaScanner::get_media_type(&file.path).unwrap_or(MediaType::Video);
-                    let mut item =
-                        MediaItem::new(MediaId::generate(), file.path.clone(), duration, media_type);
-                    item.metadata = metadata;
-                    if let Err(e) = db.upsert_media(&item).await {
-                        warn!("Failed to store {:?}: {}", file.path, e);
-                        return false;
-                    }
-                    true
-                }
-                Ok(Err(e)) => {
-                    warn!("Failed to extract metadata for {:?}: {}", file.path, e);
-                    false
-                }
-                Err(e) => {
-                    warn!("Probe task panicked for {:?}: {}", file.path, e);
-                    false
-                }
-            }
-        });
-    }
-
-    let mut indexed = 0usize;
-    let mut done = 0usize;
-    while let Some(res) = set.join_next().await {
-        done += 1;
-        if matches!(res, Ok(true)) {
-            indexed += 1;
-        }
-        if done.is_multiple_of(500) {
-            info!("  indexed {}/{}...", done, total);
-        }
-    }
-    info!("Indexing complete: {}/{} files stored.", indexed, total);
-
-    Ok(())
-}
 
 /// Display schedule for a channel
 async fn display_schedule(

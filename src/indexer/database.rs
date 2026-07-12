@@ -206,6 +206,33 @@ impl MediaDatabase {
         Ok(count)
     }
 
+    /// All indexed file paths (cheap — used for incremental index skip/prune)
+    pub async fn get_all_paths(&self) -> crate::Result<Vec<String>> {
+        let paths: Vec<String> = sqlx::query_scalar("SELECT path FROM media_items")
+            .fetch_all(&self.pool)
+            .await?;
+        Ok(paths)
+    }
+
+    /// Delete rows for the given paths (used to prune files gone from disk)
+    pub async fn delete_paths(&self, paths: &[String]) -> crate::Result<u64> {
+        let mut deleted = 0u64;
+        // Batch to stay under SQLite's bind-parameter limit.
+        for chunk in paths.chunks(500) {
+            let placeholders = (1..=chunk.len())
+                .map(|i| format!("?{}", i))
+                .collect::<Vec<_>>()
+                .join(",");
+            let sql = format!("DELETE FROM media_items WHERE path IN ({})", placeholders);
+            let mut q = sqlx::query(&sql);
+            for p in chunk {
+                q = q.bind(p);
+            }
+            deleted += q.execute(&self.pool).await?.rows_affected();
+        }
+        Ok(deleted)
+    }
+
     /// Close database connection
     pub async fn close(&self) {
         self.pool.close().await;
@@ -290,3 +317,37 @@ fn parse_media_type(s: &str) -> MediaType {
 }
 
 use std::path::PathBuf;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::Duration;
+
+    fn item(path: &str) -> MediaItem {
+        MediaItem::new(
+            MediaId::generate(),
+            PathBuf::from(path),
+            Duration::seconds(60),
+            MediaType::Video,
+        )
+    }
+
+    #[tokio::test]
+    async fn test_paths_roundtrip_and_prune() {
+        let db = MediaDatabase::new_in_memory().await.unwrap();
+        for p in ["/m/a.mkv", "/m/b.mkv", "/m/c.mkv"] {
+            db.upsert_media(&item(p)).await.unwrap();
+        }
+        let mut paths = db.get_all_paths().await.unwrap();
+        paths.sort();
+        assert_eq!(paths, vec!["/m/a.mkv", "/m/b.mkv", "/m/c.mkv"]);
+
+        // prune two (one nonexistent — must not error)
+        let deleted = db
+            .delete_paths(&["/m/a.mkv".into(), "/m/c.mkv".into(), "/nope".into()])
+            .await
+            .unwrap();
+        assert_eq!(deleted, 2);
+        assert_eq!(db.get_all_paths().await.unwrap(), vec!["/m/b.mkv"]);
+    }
+}
