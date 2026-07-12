@@ -173,7 +173,8 @@ pub struct Channel {
     pub name: String,
     pub template: ScheduleTemplate,
     pub media_sources: Vec<MediaSource>,
-    #[serde(default)]
+    /// Commercial configuration — the YAML key is `commercials`
+    #[serde(default, rename = "commercials")]
     pub commercial_config: CommercialConfig,
     #[serde(default)]
     pub timing: TimingConfig,
@@ -355,6 +356,36 @@ mod tests {
 
         assert_eq!(channel.name, "Test Channel");
         assert!(!channel.accepts_movies());
+    }
+
+    #[test]
+    fn test_commercials_key_parses() {
+        let yaml = r#"
+id: "test"
+name: "Test"
+media_sources:
+  - path: "/media/test"
+template:
+  type: marathon
+  block_duration: "30m"
+commercials:
+  strategy:
+    type: themed
+    theme_tags: ["anime"]
+  pools:
+    - path: "/media/commercials"
+      tags: ["anime"]
+  deduplication:
+    window: "6h"
+    max_repeats: 0
+"#;
+        let channel: Channel = serde_yaml::from_str(yaml).unwrap();
+        assert_eq!(channel.commercial_config.pools.len(), 1);
+        assert!(matches!(
+            channel.commercial_config.strategy,
+            CommercialStrategy::Themed { .. }
+        ));
+        assert_eq!(channel.commercial_config.deduplication.max_repeats, 0);
     }
 
     #[test]
