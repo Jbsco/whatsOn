@@ -35,6 +35,10 @@ pub struct SharedAppState {
     /// Used by deploy tooling to avoid restarting mid-stream.
     pub active_streams: Arc<AtomicUsize>,
 
+    /// Wakes the schedule executor to drop its cache and regenerate from a
+    /// fresh DB read — lets a re-index apply live without a service restart.
+    pub schedule_refresh: Arc<tokio::sync::Notify>,
+
     /// Broadcast channel for real-time updates
     pub update_tx: broadcast::Sender<StateUpdate>,
 }
@@ -222,6 +226,7 @@ impl SharedAppState {
             playback_states: Arc::new(RwLock::new(HashMap::new())),
             queue: Arc::new(RwLock::new(PlaylistQueue::default())),
             active_streams: Arc::new(AtomicUsize::new(0)),
+            schedule_refresh: Arc::new(tokio::sync::Notify::new()),
             update_tx,
         }
     }
@@ -229,6 +234,13 @@ impl SharedAppState {
     /// Number of client stream sessions currently in flight
     pub fn active_stream_count(&self) -> usize {
         self.active_streams.load(Ordering::SeqCst)
+    }
+
+    /// Ask the executor to regenerate schedules from a fresh DB read (e.g.
+    /// after a re-index). Buffered: a request made while the executor is busy
+    /// is honored on its next wait.
+    pub fn request_schedule_refresh(&self) {
+        self.schedule_refresh.notify_one();
     }
 
     /// Get playback state for a channel
