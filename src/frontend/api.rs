@@ -217,6 +217,132 @@ pub async fn get_channel(id: String) -> Result<ChannelInfo, ApiError> {
         .ok_or(ApiError::NotFound)
 }
 
+/// Search the indexed library for the queue picker
+pub async fn search_library(query: String) -> Result<Vec<LibraryItemInfo>, ApiError> {
+    let client = reqwest::Client::new();
+    let encoded = urlencoding_lite(&query);
+    let url = format!("{}/api/library?limit=200&q={}", api_base_url(), encoded);
+
+    let response = client
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| ApiError::Request(e.to_string()))?;
+    if !response.status().is_success() {
+        return Err(ApiError::Request(format!("status: {}", response.status())));
+    }
+    let v: Value = response
+        .json()
+        .await
+        .map_err(|e| ApiError::Parse(e.to_string()))?;
+
+    let items = v["items"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|i| {
+                    Some(LibraryItemInfo {
+                        id: i["id"].as_str()?.to_string(),
+                        title: i["title"].as_str()?.to_string(),
+                        path: i["path"].as_str()?.to_string(),
+                        duration_seconds: i["duration_seconds"].as_i64().unwrap_or(0),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(items)
+}
+
+/// Get the current ad-hoc queue snapshot
+pub async fn get_queue() -> Result<QueueInfo, ApiError> {
+    let client = reqwest::Client::new();
+    let url = format!("{}/api/queue", api_base_url());
+
+    let response = client
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| ApiError::Request(e.to_string()))?;
+    if !response.status().is_success() {
+        return Err(ApiError::Request(format!("status: {}", response.status())));
+    }
+    let v: Value = response
+        .json()
+        .await
+        .map_err(|e| ApiError::Parse(e.to_string()))?;
+
+    let current = v["current"].as_object().map(|c| QueueCurrentInfo {
+        uid: c["uid"].as_u64().unwrap_or(0),
+        title: c["title"].as_str().unwrap_or("").to_string(),
+        duration_seconds: c["duration_seconds"].as_i64().unwrap_or(0),
+        offset_seconds: c["offset_seconds"].as_i64().unwrap_or(0),
+    });
+    let items = v["items"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|i| {
+                    Some(QueueItemInfo {
+                        uid: i["uid"].as_u64()?,
+                        title: i["title"].as_str()?.to_string(),
+                        duration_seconds: i["duration_seconds"].as_i64().unwrap_or(0),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(QueueInfo { current, items })
+}
+
+/// Enqueue a media item by id
+pub async fn enqueue_media(media_id: String) -> Result<(), ApiError> {
+    let client = reqwest::Client::new();
+    let url = format!("{}/api/queue", api_base_url());
+
+    let response = client
+        .post(&url)
+        .json(&serde_json::json!({ "media_id": media_id }))
+        .send()
+        .await
+        .map_err(|e| ApiError::Request(e.to_string()))?;
+    if !response.status().is_success() {
+        return Err(ApiError::Request(format!("status: {}", response.status())));
+    }
+    Ok(())
+}
+
+/// Remove a queued item by uid
+pub async fn remove_queued(uid: u64) -> Result<(), ApiError> {
+    let client = reqwest::Client::new();
+    let url = format!("{}/api/queue/{}", api_base_url(), uid);
+
+    let response = client
+        .delete(&url)
+        .send()
+        .await
+        .map_err(|e| ApiError::Request(e.to_string()))?;
+    if !response.status().is_success() {
+        return Err(ApiError::Request(format!("status: {}", response.status())));
+    }
+    Ok(())
+}
+
+/// Minimal query-string encoder (spaces + a few reserved chars) — avoids
+/// pulling a urlencoding crate for one call site.
+fn urlencoding_lite(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char)
+            }
+            _ => out.push_str(&format!("%{:02X}", b)),
+        }
+    }
+    out
+}
+
 /// Get system status
 pub async fn get_system_status() -> Result<SystemStatus, ApiError> {
     let channels = get_channels().await?;

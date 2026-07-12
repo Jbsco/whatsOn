@@ -49,6 +49,39 @@ pub struct MediaInfo {
     pub media_type: String,
 }
 
+/// One entry in the ad-hoc playlist queue
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct QueueItemInfo {
+    pub uid: u64,
+    pub title: String,
+    pub duration_seconds: i64,
+}
+
+/// Snapshot of the ad-hoc playlist queue
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct QueueInfo {
+    pub current: Option<QueueCurrentInfo>,
+    pub items: Vec<QueueItemInfo>,
+}
+
+/// The currently-playing queue item with live offset
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct QueueCurrentInfo {
+    pub uid: u64,
+    pub title: String,
+    pub duration_seconds: i64,
+    pub offset_seconds: i64,
+}
+
+/// A library item offered by the queue picker
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct LibraryItemInfo {
+    pub id: String,
+    pub title: String,
+    pub path: String,
+    pub duration_seconds: i64,
+}
+
 /// WebSocket message types for real-time updates
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum WsClientMessage {

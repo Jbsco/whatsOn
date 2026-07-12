@@ -52,6 +52,8 @@ pub enum Route {
     Channel { id: String },
     #[route("/player")]
     Player {},
+    #[route("/queue")]
+    Queue {},
     #[route("/config")]
     Config {},
 }
@@ -607,6 +609,10 @@ pub fn Player() -> Element {
                                 },
                                 option { value: "", "Select Channel..." }
 
+                                // The ad-hoc playlist plays through the same
+                                // path as any channel under the reserved id.
+                                option { value: "queue", "▶ Playlist Queue" }
+
                                 if let Some(Ok(channels)) = channels_resource.read().as_ref() {
                                     for ch in channels.iter() {
                                         option {
@@ -666,6 +672,183 @@ pub fn Player() -> Element {
                 }
             }
         }
+    }
+}
+
+/// Ad-hoc playlist queue page: search the library, enqueue files, and watch
+/// the queue play through the standard streaming path (fullscreen via Player).
+#[component]
+pub fn Queue() -> Element {
+    let mut search = use_signal(String::new);
+    let mut results = use_signal(Vec::<types::LibraryItemInfo>::new);
+    let mut refresh = use_signal(|| 0u32);
+    let mut status = use_signal(String::new);
+
+    // Poll the queue every 3s so "now playing" and the list stay live
+    use_future(move || async move {
+        loop {
+            platform::sleep_secs(3).await;
+            refresh.set(refresh() + 1);
+        }
+    });
+
+    let queue_resource = use_resource(move || {
+        let _ = refresh();
+        async move { api::get_queue().await.ok().unwrap_or_default() }
+    });
+
+    let run_search = move || {
+        spawn(async move {
+            let q = search.read().clone();
+            match api::search_library(q).await {
+                Ok(items) => {
+                    status.set(format!("{} result(s)", items.len()));
+                    results.set(items);
+                }
+                Err(e) => status.set(format!("Search failed: {}", e)),
+            }
+        });
+    };
+
+    rsx! {
+        Layout {
+            main {
+                class: "queue-page",
+
+                div {
+                    class: "queue-header",
+                    h2 { "Playlist Queue" }
+                    Link {
+                        to: Route::Player {},
+                        class: "btn btn-small",
+                        "Watch fullscreen ▶"
+                    }
+                }
+                p {
+                    class: "queue-note",
+                    "Build an ad-hoc playlist. It plays in order under the “Playlist Queue” channel and clears when the server restarts."
+                }
+
+                div {
+                    class: "queue-layout",
+
+                    // ── Picker ─────────────────────────────────────────
+                    section {
+                        class: "queue-picker",
+                        h3 { "Add from library" }
+                        div {
+                            class: "queue-search",
+                            input {
+                                r#type: "text",
+                                placeholder: "Search title or path…",
+                                value: "{search}",
+                                oninput: move |e| search.set(e.value()),
+                                onkeydown: move |e| if e.key() == Key::Enter { run_search() },
+                            }
+                            button { class: "btn btn-small", onclick: move |_| run_search(), "Search" }
+                        }
+                        span { class: "queue-status", "{status}" }
+                        div {
+                            class: "queue-results",
+                            for item in results.read().iter().cloned() {
+                                div {
+                                    class: "queue-result-row",
+                                    key: "{item.id}",
+                                    div {
+                                        class: "queue-result-title",
+                                        title: "{item.path}",
+                                        "{item.title}"
+                                    }
+                                    span { class: "queue-dur", "{format_hms(item.duration_seconds)}" }
+                                    button {
+                                        class: "btn btn-small",
+                                        onclick: move |_| {
+                                            let id = item.id.clone();
+                                            spawn(async move {
+                                                let _ = api::enqueue_media(id).await;
+                                                refresh.set(refresh() + 1);
+                                            });
+                                        },
+                                        "Add"
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // ── Current queue ──────────────────────────────────
+                    section {
+                        class: "queue-current",
+                        h3 { "Up next" }
+                        match queue_resource.read().as_ref() {
+                            Some(q) => {
+                                let has_current = q.current.is_some();
+                                rsx! {
+                                    if let Some(cur) = q.current.clone() {
+                                        div {
+                                            class: "queue-now-playing",
+                                            span { class: "np-label", "NOW PLAYING" }
+                                            div { class: "np-title", "{cur.title}" }
+                                            span {
+                                                class: "np-time",
+                                                "{format_hms(cur.offset_seconds)} / {format_hms(cur.duration_seconds)}"
+                                            }
+                                            button {
+                                                class: "btn btn-small btn-danger",
+                                                onclick: move |_| {
+                                                    let uid = cur.uid;
+                                                    spawn(async move {
+                                                        let _ = api::remove_queued(uid).await;
+                                                        refresh.set(refresh() + 1);
+                                                    });
+                                                },
+                                                "Skip"
+                                            }
+                                        }
+                                    }
+                                    for entry in q.items.iter().cloned() {
+                                        div {
+                                            class: "queue-item-row",
+                                            key: "{entry.uid}",
+                                            div { class: "queue-item-title", "{entry.title}" }
+                                            span { class: "queue-dur", "{format_hms(entry.duration_seconds)}" }
+                                            button {
+                                                class: "btn btn-small btn-danger",
+                                                onclick: move |_| {
+                                                    let uid = entry.uid;
+                                                    spawn(async move {
+                                                        let _ = api::remove_queued(uid).await;
+                                                        refresh.set(refresh() + 1);
+                                                    });
+                                                },
+                                                "Remove"
+                                            }
+                                        }
+                                    }
+                                    if !has_current {
+                                        p { class: "queue-empty", "Queue is empty — add something from the library." }
+                                    }
+                                }
+                            }
+                            None => rsx! { p { class: "loading", "Loading queue…" } },
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Format seconds as H:MM:SS or M:SS
+fn format_hms(total: i64) -> String {
+    let total = total.max(0);
+    let h = total / 3600;
+    let m = (total % 3600) / 60;
+    let s = total % 60;
+    if h > 0 {
+        format!("{}:{:02}:{:02}", h, m, s)
+    } else {
+        format!("{}:{:02}", m, s)
     }
 }
 
