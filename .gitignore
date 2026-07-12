@@ -103,9 +103,9 @@ node_modules/
 *.backup
 *~
 
-# Core dumps
-core
-core.*
+# Core dumps (root-anchored — a bare `core` pattern would match src/core/)
+/core
+/core.*
 *.core
 
 # Misc
