@@ -146,14 +146,28 @@ impl ScheduleGenerator {
             .iter()
             .map(|s| s.path.clone())
             .collect();
-        // Classify the pool once per chain: which show(s) each bump references
+        // Classify the pool once per chain. The show corpus spans EVERY
+        // channel's sources (global knowledge): a marathon scoped to one
+        // show's subdir would otherwise know nothing of other shows, and
+        // their bumps — classified "generic" — would air at its junctions
+        // (a Bleach bump inside the DBZ marathon).
         let affinities = if bump_items.is_empty() {
             Vec::new()
         } else {
-            let library = self.channel_media(channel);
+            let corpus_roots: Vec<std::path::PathBuf> = {
+                let mut roots: Vec<std::path::PathBuf> = self
+                    .channels
+                    .iter()
+                    .flat_map(|c| c.media_sources.iter().map(|s| s.path.clone()))
+                    .collect();
+                roots.sort();
+                roots.dedup();
+                roots
+            };
+            let library: Vec<&MediaItem> = self.media_library.iter().collect();
             let corpus = bumps::build_show_corpus(
                 &library,
-                &source_roots,
+                &corpus_roots,
                 &channel.commercial_config.show_aliases,
             );
             bumps::BumpClassifier::new(corpus).classify_all(&bump_items)
