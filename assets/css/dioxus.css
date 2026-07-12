@@ -1292,9 +1292,13 @@ main.config {
 
 /* Page-owned slot frames (the shell matches these rectangles) */
 .guide-player-slot {
+    /* Fill the guide's upper-left grid cell exactly as the old PIP frame
+       did — the guide grid (60fr/40fr rows, 70fr/30fr columns) scales with
+       the window; an aspect-ratio here blew the row height out and forced
+       page scrolling. */
     width: 100%;
-    aspect-ratio: 16 / 10.5;   /* video + control bar */
-    min-height: 220px;
+    height: 100%;
+    min-height: 0;
 }
 .player-page-slot {
     width: 100%;
