@@ -1,0 +1,358 @@
+//! Persistent player shell
+//!
+//! ONE always-mounted `<video>` element lives in the app shell (router
+//! layout), so navigation never kills the stream — the interface reshapes
+//! around it instead. Modes are derived from the current route:
+//!   • `/player`  → full: fills the content area with a control strip
+//!   • elsewhere  → docked: floating mini-player, full native controls
+//!   • no channel → hidden (element kept alive, src cleared)
+//!
+//! Channel switching happens by JS `_reload` on the SAME element (stable id),
+//! preserving MSE state machinery, the audio-unlock gesture state, and the
+//! browser's user-activation — the traditional remount lost all three.
+
+use crate::frontend::api;
+use crate::frontend::platform;
+use crate::frontend::{Route, ShellPlayerState};
+use dioxus::prelude::*;
+
+/// Stable DOM id for the one true video element
+pub const SHELL_VIDEO_ID: &str = "shell-video";
+
+/// The persistent player. Rendered once by the AppShell layout.
+#[component]
+pub fn ShellPlayer() -> Element {
+    let mut shell = use_context::<Signal<ShellPlayerState>>();
+    let route = use_route::<Route>();
+    let mut retry_count = use_signal(|| 0u32);
+    let mut has_error = use_signal(|| false);
+    let mut error_streak = use_signal(|| 0u32);
+    let mut now_playing = use_signal(String::new);
+
+    let channel = shell.read().channel.clone();
+    let is_full = matches!(route, Route::Player { .. });
+    let mode_class = match (&channel, is_full) {
+        (Some(_), true) => "shell-player mode-full",
+        (Some(_), false) => "shell-player mode-docked",
+        (None, true) => "shell-player mode-full mode-empty",
+        (None, false) => "shell-player mode-hidden",
+    };
+
+    // Channels for the full-mode selector
+    let channels_resource = use_resource(api::get_channels);
+
+    // Poll the now-playing title for the header strip (Signal is Copy — the
+    // same shell handle is captured into the future).
+    use_future(move || async move {
+        loop {
+            let ch = shell.read().channel.clone();
+            if let Some(ch) = ch {
+                let title = if ch == "queue" {
+                    api::get_queue()
+                        .await
+                        .ok()
+                        .and_then(|q| q.current.map(|c| c.title))
+                } else {
+                    api::get_current_playback(ch.clone())
+                        .await
+                        .ok()
+                        .and_then(|p| p.current_media.map(|m| m.title))
+                };
+                now_playing.set(title.unwrap_or_default());
+            }
+            platform::sleep_secs(5).await;
+        }
+    });
+
+    // Drive the video element when the channel changes: same element, new
+    // stream via _reload (set up by the mount script below).
+    use_effect(move || {
+        let ch = shell.read().channel.clone();
+        match ch {
+            Some(ch) => {
+                let url = format!("{}/api/stream/{}", api::api_base_url(), ch);
+                document::eval(&format!(
+                    "var v=document.getElementById('{id}');\
+                     if(v){{v._channelId='{ch}';\
+                     if(v._reload){{v._reload('{url}');}}else{{v.src='{url}';}}}}",
+                    id = SHELL_VIDEO_ID,
+                    ch = ch,
+                    url = url,
+                ));
+            }
+            None => {
+                document::eval(&format!(
+                    "var v=document.getElementById('{id}');\
+                     if(v){{v._channelId='';v.pause();v.removeAttribute('src');v.load();}}",
+                    id = SHELL_VIDEO_ID,
+                ));
+            }
+        }
+    });
+
+    let error_state = *has_error.read() && *error_streak.read() >= 2;
+    let channel_label = channel.clone().unwrap_or_default();
+    let display_name = if channel_label == "queue" {
+        "Playlist Queue".to_string()
+    } else {
+        // Prefer the configured channel name when we have it
+        channels_resource
+            .read()
+            .as_ref()
+            .and_then(|r| r.as_ref().ok())
+            .and_then(|chs| chs.iter().find(|c| c.id == channel_label))
+            .map(|c| c.name.clone())
+            .unwrap_or_else(|| channel_label.clone())
+    };
+
+    rsx! {
+        div {
+            class: "{mode_class}",
+
+            // ── Header strip (docked shows compact; full shows selector) ──
+            div {
+                class: "shell-bar",
+
+                if is_full {
+                    select {
+                        class: "channel-select",
+                        value: "{channel_label}",
+                        onchange: move |evt| {
+                            let value = evt.value();
+                            let mut st = shell.write();
+                            st.channel = if value.is_empty() { None } else { Some(value) };
+                        },
+                        option { value: "", "Select Channel..." }
+                        option { value: "queue", "▶ Playlist Queue" }
+                        if let Some(Ok(channels)) = channels_resource.read().as_ref() {
+                            for ch in channels.iter() {
+                                option { value: "{ch.id}", "{ch.name}" }
+                            }
+                        }
+                    }
+                } else {
+                    span { class: "shell-channel-name", "{display_name}" }
+                }
+
+                span {
+                    class: "shell-now-playing",
+                    title: "{now_playing}",
+                    "{now_playing}"
+                }
+
+                if !is_full && channel.is_some() {
+                    Link {
+                        to: Route::Player { channel: channel_label.clone() },
+                        class: "btn btn-small",
+                        title: "Expand",
+                        "⤢"
+                    }
+                }
+                if channel.is_some() {
+                    button {
+                        class: "btn btn-small btn-ghost",
+                        title: "Stop",
+                        onclick: move |_| shell.write().channel = None,
+                        "✕"
+                    }
+                }
+            }
+
+            // ── The one true video element ────────────────────────────────
+            div {
+                class: "shell-video-wrap",
+                if error_state {
+                    div { class: "video-standby", "Please stand by" }
+                }
+                if channel.is_none() && is_full {
+                    div {
+                        class: "video-placeholder",
+                        "Select a channel to start watching"
+                    }
+                }
+                video {
+                    id: "{SHELL_VIDEO_ID}",
+                    class: if error_state { "video-element video-hidden" } else { "video-element" },
+                    controls: true,
+                    autoplay: true,
+                    playsinline: true,
+                    preload: "auto",
+                    onmounted: move |_| {
+                        document::eval(&shell_mount_js());
+                    },
+                    onerror: move |_| {
+                        // No channel → an empty src error is expected; ignore.
+                        if shell.read().channel.is_none() {
+                            return;
+                        }
+                        has_error.set(true);
+                        error_streak.set(error_streak() + 1);
+                        // Retry indefinitely at 5 s — outages self-heal.
+                        spawn(async move {
+                            platform::sleep_secs(5).await;
+                            if shell.read().channel.is_none() {
+                                return;
+                            }
+                            has_error.set(false);
+                            retry_count.set(retry_count().wrapping_add(1));
+                            document::eval(&format!(
+                                "var v=document.getElementById('{id}');\
+                                 if(v&&v._reload&&v._channelId)\
+                                 v._reload('{base}/api/stream/'+v._channelId+'?r='+Date.now());",
+                                id = SHELL_VIDEO_ID,
+                                base = api::api_base_url(),
+                            ));
+                        });
+                    },
+                    onplaying: move |_| {
+                        has_error.set(false);
+                        error_streak.set(0);
+                        retry_count.set(0);
+                    },
+                }
+            }
+        }
+    }
+}
+
+/// The channel-agnostic player runtime: direct-src with MSE fallback,
+/// stream-end reload, autoplay with muted fallback + persistent gesture
+/// unlock. Reads the CURRENT channel from `v._channelId` at reload time, so
+/// the same closures survive channel switches.
+fn shell_mount_js() -> String {
+    format!(
+        r#"(function() {{
+    var v = document.getElementById('{vid}');
+    if (!v || v._shellInit) return;
+    v._shellInit = true;
+    var useMSE = false;
+
+    function tryPlay() {{
+        v.play().catch(function() {{
+            v._autoMuted = true;
+            v.muted = true;
+            v.play().catch(function(){{}});
+        }});
+    }}
+    // Persistent: automatic reloads can re-mute; any later gesture restores.
+    var unmuteOnGesture = function() {{
+        if (v._autoMuted) {{ v.muted = false; v._autoMuted = false; }}
+    }};
+    document.addEventListener('pointerdown', unmuteOnGesture, true);
+    document.addEventListener('keydown', unmuteOnGesture, true);
+
+    v._reload = function(newUrl) {{
+        if (useMSE) {{
+            if (v._mseCleanup) {{ try {{ v._mseCleanup(); }} catch(e) {{}} }}
+            startMSE(v, newUrl);
+        }} else {{
+            v.src = newUrl;
+            v.load();
+            tryPlay();
+        }}
+    }};
+
+    v.addEventListener('ended', function() {{
+        if (!v._channelId) return;
+        setTimeout(function() {{
+            if (!v._channelId) return;
+            v._reload('{base_url}/api/stream/' + v._channelId + '?r=' + Date.now());
+        }}, 400);
+    }});
+
+    // Direct-src health check: if readyState stays 0 for 3 s while a channel
+    // is active (Firefox Android over HTTP LAN), fall back to MSE.
+    setInterval(function() {{
+        if (!v._channelId || useMSE) return;
+        if (v.readyState > 0) {{ v._stalled = 0; return; }}
+        v._stalled = (v._stalled || 0) + 1;
+        if (v._stalled >= 6) {{
+            v._stalled = 0;
+            startMSE(v, '{base_url}/api/stream/' + v._channelId + '?r=' + Date.now());
+        }}
+    }}, 500);
+
+    function startMSE(v, url) {{
+        if (!window.MediaSource || !MediaSource.isTypeSupported('video/mp4; codecs="avc1.640028,mp4a.40.2"')) {{
+            return;
+        }}
+        useMSE = true;
+
+        var mime = 'video/mp4; codecs="avc1.640028,mp4a.40.2"';
+        var ms = new MediaSource();
+        var abortCtrl = new AbortController();
+        v.src = URL.createObjectURL(ms);
+
+        v._mseCleanup = function() {{
+            abortCtrl.abort();
+            try {{ if (ms.readyState === 'open') ms.endOfStream(); }} catch(e) {{}}
+        }};
+
+        ms.addEventListener('sourceopen', function() {{
+            var sb;
+            try {{ sb = ms.addSourceBuffer(mime); }} catch(e) {{ v.dispatchEvent(new Event('error')); return; }}
+
+            var started = false;
+            var queue = [];
+            var appending = false;
+
+            function tryAppend() {{
+                if (appending || queue.length === 0) return;
+                if (ms.readyState !== 'open') return;
+                appending = true;
+                try {{ sb.appendBuffer(queue.shift()); }} catch(e) {{ appending = false; v.dispatchEvent(new Event('error')); }}
+            }}
+
+            var poll = setInterval(function() {{
+                if (started) {{ clearInterval(poll); return; }}
+                if (v.buffered.length > 0 && v.buffered.end(0) > 0.1) {{
+                    started = true;
+                    clearInterval(poll);
+                    try {{ v.currentTime = 0; }} catch(e) {{}}
+                    tryPlay();
+                }}
+            }}, 200);
+
+            sb.addEventListener('updateend', function() {{
+                appending = false;
+                if (!started && v.buffered.length > 0 && v.buffered.end(0) > 0.1) {{
+                    started = true;
+                    clearInterval(poll);
+                    tryPlay();
+                }}
+                tryAppend();
+            }});
+
+            fetch(url, {{ signal: abortCtrl.signal }}).then(function(r) {{
+                if (!r.ok || !r.body) {{
+                    v.dispatchEvent(new Event('error'));
+                    return;
+                }}
+                var reader = r.body.getReader();
+                function pump() {{
+                    reader.read().then(function(result) {{
+                        if (result.done) {{
+                            var fin = setInterval(function() {{
+                                if (!sb.updating && queue.length === 0) {{
+                                    clearInterval(fin);
+                                    try {{ if (ms.readyState === 'open') ms.endOfStream(); }} catch(e) {{}}
+                                }}
+                            }}, 100);
+                            return;
+                        }}
+                        queue.push(result.value);
+                        tryAppend();
+                        pump();
+                    }}).catch(function() {{}});
+                }}
+                pump();
+            }}).catch(function(e) {{
+                if (e.name !== 'AbortError') v.dispatchEvent(new Event('error'));
+            }});
+        }});
+    }}
+}})()"#,
+        vid = SHELL_VIDEO_ID,
+        base_url = api::api_base_url(),
+    )
+}
