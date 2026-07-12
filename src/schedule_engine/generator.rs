@@ -8,6 +8,7 @@ use crate::core::{
     types::{BlockId, ChannelId, Weekday},
 };
 use chrono::{DateTime, Datelike, Duration, TimeZone, Utc};
+use tracing::warn;
 
 /// A schedule block representing a time slot
 #[derive(Debug, Clone)]
@@ -52,10 +53,31 @@ impl ScheduleGenerator {
         let mut block_index = 0usize;
 
         while current_time < end_time {
-            let block = self.generate_block(channel, current_time, block_index)?;
-            current_time = block.end_time;
-            blocks.push(block);
+            match self.generate_block(channel, current_time, block_index) {
+                Ok(block) => {
+                    current_time = block.end_time;
+                    blocks.push(block);
+                }
+                Err(e) => {
+                    // One unresolvable slot must not take down the channel's
+                    // whole day: log it, skip past the slot, and keep going.
+                    warn!(
+                        "Channel '{}': skipping slot at {}: {}",
+                        channel.name, current_time, e
+                    );
+                    current_time += channel
+                        .block_duration()
+                        .unwrap_or_else(|| Duration::minutes(30));
+                }
+            }
             block_index += 1;
+        }
+
+        if blocks.is_empty() {
+            return Err(crate::WhatsOnError::Scheduling(format!(
+                "No schedulable media for channel '{}' — every slot failed",
+                channel.name
+            )));
         }
 
         Ok(blocks)
@@ -685,6 +707,44 @@ mod tests {
             "week 2 should air the episode after {}",
             eps[e1]
         );
+    }
+
+    #[test]
+    fn test_unresolvable_slot_skipped_not_fatal() {
+        // A slug with no matching media must not abort the whole day
+        let channel = make_serialized_channel(vec![(
+            Weekday::Sunday,
+            vec!["frieren", "no-such-show"],
+        )]);
+        let media = vec![
+            make_episode_at("/test/media/Frieren/Frieren - 01.mkv", 1400),
+            make_episode_at("/test/media/Frieren/Frieren - 02.mkv", 1400),
+        ];
+        let generator = ScheduleGenerator::new(vec![channel], media);
+
+        let start = Utc.with_ymd_and_hms(2026, 2, 8, 0, 0, 0).unwrap();
+        let blocks = generator
+            .generate_day_schedule(&ChannelId::new("test-serialized"), start)
+            .unwrap();
+
+        // Half the slots resolve (frieren), half are skipped (no-such-show)
+        assert!(!blocks.is_empty());
+        assert!(blocks
+            .iter()
+            .all(|b| b.primary_media.path.to_string_lossy().contains("Frieren")));
+        // Skipped slots leave gaps: fewer than the full 48 blocks
+        assert!(blocks.len() < 48, "expected skipped slots, got {}", blocks.len());
+    }
+
+    #[test]
+    fn test_all_slots_unresolvable_errors() {
+        let channel = make_serialized_channel(vec![(Weekday::Sunday, vec!["no-such-show"])]);
+        let media = vec![make_episode_at("/test/media/Frieren/Frieren - 01.mkv", 1400)];
+        let generator = ScheduleGenerator::new(vec![channel], media);
+
+        let start = Utc.with_ymd_and_hms(2026, 2, 8, 0, 0, 0).unwrap();
+        let result = generator.generate_day_schedule(&ChannelId::new("test-serialized"), start);
+        assert!(result.is_err(), "an entirely unresolvable day should error");
     }
 
     #[test]
