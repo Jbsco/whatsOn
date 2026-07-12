@@ -292,6 +292,7 @@ fn shell_mount_js() -> String {
     document.addEventListener('keydown', unmuteOnGesture, true);
 
     v._reload = function(newUrl) {{
+        v._stalled = 0;
         if (useMSE) {{
             if (v._mseCleanup) {{ try {{ v._mseCleanup(); }} catch(e) {{}} }}
             startMSE(v, newUrl);
@@ -339,14 +340,17 @@ fn shell_mount_js() -> String {
         }}, 400);
     }});
 
-    // Direct-src health check: if readyState stays 0 for 3 s while a channel
-    // is active (Firefox Android over HTTP LAN), fall back to MSE.
+    // Direct-src health check: only while a load is actually in flight, with
+    // an 8 s grace (VAAPI warmup + subtitle extraction routinely take a few
+    // seconds — a perpetual 3 s counter was hijacking every slow transition
+    // into a spurious MSE takeover, causing duplicate loads and errors).
+    v._stalled = 0;
     setInterval(function() {{
         if (!v._channelId || useMSE) return;
         if (v.readyState > 0) {{ v._stalled = 0; return; }}
-        v._stalled = (v._stalled || 0) + 1;
-        if (v._stalled >= 6) {{
-            v._stalled = 0;
+        v._stalled += 1;
+        if (v._stalled >= 16) {{
+            v._stalled = -9999; // one shot per load; _reload re-arms
             startMSE(v, '{base_url}/api/stream/' + v._channelId + '?r=' + Date.now());
         }}
     }}, 500);

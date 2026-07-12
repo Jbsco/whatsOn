@@ -230,12 +230,21 @@ pub fn build_show_corpus(
     let mut seen = HashSet::new();
     let mut out = Vec::new();
     for item in library {
-        let Some(root) = source_roots.iter().find(|r| item.path.starts_with(r)) else {
+        let Some(root) = source_roots
+            .iter()
+            .filter(|r| item.path.starts_with(r))
+            .max_by_key(|r| r.components().count())
+        else {
             continue;
         };
         let Ok(rel) = item.path.strip_prefix(root) else {
             continue;
         };
+        // Files sitting directly in the root have no show directory — their
+        // filenames would flood the corpus with garbage identities.
+        if rel.components().count() < 2 {
+            continue;
+        }
         let Some(top) = rel.components().next() else {
             continue;
         };
@@ -259,8 +268,15 @@ pub fn build_show_corpus(
 
 /// The show key of a media item relative to its channel's sources
 pub fn show_key_of(item: &MediaItem, source_roots: &[std::path::PathBuf]) -> Option<String> {
-    let root = source_roots.iter().find(|r| item.path.starts_with(r))?;
+    let root = source_roots
+        .iter()
+        .filter(|r| item.path.starts_with(r))
+        .max_by_key(|r| r.components().count())?;
     let rel = item.path.strip_prefix(root).ok()?;
+    // A loose file directly under the root has no show-directory identity
+    if rel.components().count() < 2 {
+        return None;
+    }
     let top = rel.components().next()?;
     let norm = normalize(&top.as_os_str().to_string_lossy());
     let stripped = strip_article(&norm);
