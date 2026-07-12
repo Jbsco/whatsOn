@@ -19,7 +19,11 @@ pub fn TimeDisplay() -> Element {
         });
     });
 
-    let time_str = current_time.read().format("%H:%M").to_string();
+    let time_str = {
+        use chrono::Timelike;
+        let t = *current_time.read();
+        crate::frontend::fmt_12h(t.hour(), t.minute())
+    };
     let date_str = current_time.read().format("%A, %B %d").to_string();
 
     rsx! {

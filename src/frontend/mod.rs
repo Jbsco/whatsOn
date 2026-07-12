@@ -900,10 +900,35 @@ pub fn Queue() -> Element {
     }
 }
 
-/// Format a UTC timestamp as the VIEWER's local wall-clock HH:MM.
-/// (chrono `Local` works in wasm via the `wasmbind` feature / JS Date.)
+/// The viewer's UTC offset in minutes. In the browser this comes STRAIGHT
+/// from JS `Date.getTimezoneOffset()` (which reports minutes *behind* UTC,
+/// hence the negation) — no reliance on chrono's wasm timezone bridge.
+#[cfg(target_arch = "wasm32")]
+fn local_offset_minutes() -> i32 {
+    -(js_sys::Date::new_0().get_timezone_offset() as i32)
+}
+#[cfg(not(target_arch = "wasm32"))]
+fn local_offset_minutes() -> i32 {
+    use chrono::Offset;
+    chrono::Local::now().offset().fix().local_minus_utc() / 60
+}
+
+/// 12-hour wall-clock with a single-letter meridiem: 2:51p, 11:05a.
+pub fn fmt_12h(hour24: u32, minute: u32) -> String {
+    let (m, h) = if hour24 >= 12 {
+        ('p', hour24 - 12)
+    } else {
+        ('a', hour24)
+    };
+    let h = if h == 0 { 12 } else { h };
+    format!("{}:{:02}{}", h, minute, m)
+}
+
+/// Format a UTC timestamp as the VIEWER's local wall clock (12-hour, 2:51p).
 pub fn fmt_local_hm(t: chrono::DateTime<Utc>) -> String {
-    t.with_timezone(&chrono::Local).format("%H:%M").to_string()
+    use chrono::Timelike;
+    let local = t + chrono::Duration::minutes(local_offset_minutes() as i64);
+    fmt_12h(local.hour(), local.minute())
 }
 
 /// Format seconds as H:MM:SS or M:SS

@@ -108,12 +108,16 @@ fn create_router(state: AppState) -> Router {
         router = router.fallback(move || {
             let path = index_path.clone();
             async move {
-                match tokio::fs::read_to_string(&path).await {
-                    Ok(html) => axum::response::Html(html),
-                    Err(_) => axum::response::Html(
-                        "<h1>whatsOn</h1><p>index.html unavailable</p>".to_string(),
-                    ),
-                }
+                let html = match tokio::fs::read_to_string(&path).await {
+                    Ok(html) => html,
+                    Err(_) => "<h1>whatsOn</h1><p>index.html unavailable</p>".to_string(),
+                };
+                // Without this, browsers heuristically cache the shell HTML
+                // and keep loading a previous release's hashed assets.
+                (
+                    [(axum::http::header::CACHE_CONTROL, "no-cache")],
+                    axum::response::Html(html),
+                )
             }
         });
     } else {
