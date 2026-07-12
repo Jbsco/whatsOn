@@ -51,6 +51,10 @@ pub struct StreamParams {
     pub format: Option<String>,
     /// Override resolution (e.g. "720p", "480p"). Clamped to channel max.
     pub res: Option<String>,
+    /// Override audio track by ABSOLUTE stream index (from /tracks)
+    pub audio: Option<usize>,
+    /// Override subtitle track: absolute stream index, or "none" to disable
+    pub sub: Option<String>,
 }
 
 /// Determine MIME type from file extension
@@ -277,6 +281,124 @@ fn parse_resolution(res: &str) -> Option<u32> {
     s.parse::<u32>().ok().filter(|h| (240..=2160).contains(h))
 }
 
+/// Resolve the block covering `now` for a channel: the queue plays its head;
+/// configured channels come from the shared schedule cache (exact at
+/// transitions), falling back to the executor's playback state.
+async fn resolve_current_block(
+    state: &AppState,
+    channel_id: &str,
+    now: chrono::DateTime<Utc>,
+) -> Option<crate::schedule_engine::generator::ScheduleBlock> {
+    if channel_id == crate::shared_state::QUEUE_CHANNEL_ID {
+        return state.queue.write().await.current_block(now);
+    }
+    let cached = state
+        .schedule_cache
+        .read()
+        .await
+        .get(channel_id)
+        .and_then(|(_, blocks)| {
+            blocks
+                .iter()
+                .find(|b| b.start_time <= now && now < b.end_time)
+                .cloned()
+        });
+    match cached {
+        Some(b) => Some(b),
+        None => state
+            .get_playback_state(channel_id)
+            .await
+            .and_then(|ps| ps.current_block),
+    }
+}
+
+// ── Track listing ───────────────────────────────────────────────────────────
+
+/// One selectable track of the currently playing media
+#[derive(serde::Serialize)]
+pub struct TrackInfo {
+    /// Absolute stream index — pass as ?audio= / ?sub= on the stream URL
+    pub index: usize,
+    pub codec: String,
+    pub language: String,
+    pub title: String,
+    /// Whether the default selection logic would pick this track
+    pub selected: bool,
+}
+
+#[derive(serde::Serialize)]
+pub struct TracksResponse {
+    pub media_title: String,
+    pub audio: Vec<TrackInfo>,
+    pub subtitles: Vec<TrackInfo>,
+}
+
+/// GET /api/stream/:channel_id/tracks — audio/subtitle tracks of the media
+/// playing NOW on a channel (or the queue head), with the default selection
+/// marked. Feeds the player's track dropdowns.
+pub async fn stream_tracks(
+    State(state): State<AppState>,
+    Path(channel_id): Path<String>,
+) -> Result<axum::Json<TracksResponse>, StatusCode> {
+    let now = Utc::now();
+    let block = resolve_current_block(&state, &channel_id, now)
+        .await
+        .ok_or(StatusCode::NOT_FOUND)?;
+    let streams = probe_streams(&block.primary_media.path).await;
+
+    // What the default logic would pick for this channel
+    let channel_config = state.config.get_channel(&channel_id);
+    let (audio_language, subtitle_language) = if channel_id == crate::shared_state::QUEUE_CHANNEL_ID
+    {
+        (
+            state.config.app.queue_audio_language.clone(),
+            state.config.app.queue_subtitle_language.clone(),
+        )
+    } else {
+        (
+            channel_config.and_then(|c| c.audio_language.clone()),
+            channel_config.and_then(|c| c.subtitle_language.clone()),
+        )
+    };
+    let default_audio = audio_language
+        .as_deref()
+        .and_then(|lang| find_audio_stream(&streams, lang))
+        .or_else(|| {
+            streams
+                .iter()
+                .find(|s| s.codec_type == "audio")
+                .map(|s| s.index)
+        });
+    let default_sub = subtitle_language
+        .as_deref()
+        .and_then(|lang| find_subtitle_stream(&streams, lang))
+        .map(|(idx, _)| idx);
+
+    let to_info = |s: &ProbeStream, selected: bool| TrackInfo {
+        index: s.index,
+        codec: s.codec_name.clone().unwrap_or_default(),
+        language: s.tags.get("language").cloned().unwrap_or_default(),
+        title: s.tags.get("title").cloned().unwrap_or_default(),
+        selected,
+    };
+    let audio = streams
+        .iter()
+        .filter(|s| s.codec_type == "audio")
+        .map(|s| to_info(s, Some(s.index) == default_audio))
+        .collect();
+    let subtitles = streams
+        .iter()
+        .filter(|s| s.codec_type == "subtitle")
+        .map(|s| to_info(s, Some(s.index) == default_sub))
+        .collect();
+
+    Ok(axum::Json(TracksResponse {
+        media_title: block.primary_media.display_name(),
+        audio,
+        subtitles,
+    }))
+}
+
 // ── Stream endpoint ─────────────────────────────────────────────────────────
 
 /// Stream media file for a channel via ffmpeg.
@@ -300,35 +422,9 @@ pub async fn stream_channel(
     // reload after `ended` — which returned dead blocks and flashed
     // "please stand by" between programs. The cache is always exact.)
     let now = Utc::now();
-    let block = if channel_id == crate::shared_state::QUEUE_CHANNEL_ID {
-        state
-            .queue
-            .write()
-            .await
-            .current_block(now)
-            .ok_or(StatusCode::NOT_FOUND)?
-    } else {
-        let cached = state
-            .schedule_cache
-            .read()
-            .await
-            .get(&channel_id)
-            .and_then(|(_, blocks)| {
-                blocks
-                    .iter()
-                    .find(|b| b.start_time <= now && now < b.end_time)
-                    .cloned()
-            });
-        match cached {
-            Some(b) => b,
-            None => state
-                .get_playback_state(&channel_id)
-                .await
-                .ok_or(StatusCode::NOT_FOUND)?
-                .current_block
-                .ok_or(StatusCode::NOT_FOUND)?,
-        }
-    };
+    let block = resolve_current_block(&state, &channel_id, now)
+        .await
+        .ok_or(StatusCode::NOT_FOUND)?;
 
     // Audio/subtitle preferences: channel config, or the app-level queue
     // defaults for the ad-hoc queue (it has no channel entry).
@@ -404,9 +500,20 @@ pub async fn stream_channel(
     };
 
     // Resolve audio track (use language preference or fall back to first)
-    let audio_stream_index = audio_language
+    let mut audio_stream_index = audio_language
         .as_deref()
         .and_then(|lang| find_audio_stream(&streams, lang));
+
+    // Per-request override from the player's track dropdown (validated
+    // against the probed streams; invalid indices keep the default)
+    if let Some(idx) = params.audio {
+        if streams
+            .iter()
+            .any(|s| s.index == idx && s.codec_type == "audio")
+        {
+            audio_stream_index = Some(idx);
+        }
+    }
 
     // If we selected a non-default audio track, check if *that* track needs transcode
     let needs_audio_transcode = if let Some(idx) = audio_stream_index {
@@ -423,9 +530,26 @@ pub async fn stream_channel(
     };
 
     // Resolve subtitle track
-    let subtitle_info = subtitle_language
+    let mut subtitle_info = subtitle_language
         .as_deref()
         .and_then(|lang| find_subtitle_stream(&streams, lang));
+
+    // Per-request override: "none" disables burn-in; an absolute stream
+    // index selects that subtitle track (validated; invalid keeps default)
+    match params.sub.as_deref() {
+        Some("none") => subtitle_info = None,
+        Some(v) => {
+            if let Some(t) = v.parse::<usize>().ok().and_then(|idx| {
+                streams
+                    .iter()
+                    .find(|s| s.index == idx && s.codec_type == "subtitle")
+                    .map(|s| (idx, s.codec_name.clone().unwrap_or_default()))
+            }) {
+                subtitle_info = Some(t);
+            }
+        }
+        None => {}
+    }
 
     // Burning subtitles requires video transcoding
     if subtitle_info.is_some() {

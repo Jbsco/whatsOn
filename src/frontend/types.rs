@@ -160,3 +160,21 @@ impl TimelineScale {
         }
     }
 }
+
+/// One selectable audio/subtitle track of the current media
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct TrackInfo {
+    pub index: usize,
+    pub codec: String,
+    pub language: String,
+    pub title: String,
+    pub selected: bool,
+}
+
+/// Track listing for the media playing now on a channel
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct TracksInfo {
+    pub media_title: String,
+    pub audio: Vec<TrackInfo>,
+    pub subtitles: Vec<TrackInfo>,
+}

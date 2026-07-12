@@ -28,6 +28,11 @@ pub fn ShellPlayer() -> Element {
     let mut has_error = use_signal(|| false);
     let mut error_streak = use_signal(|| 0u32);
     let mut now_playing = use_signal(String::new);
+    // Per-stream track overrides (absolute stream indices). They apply to the
+    // CURRENT file only: block transitions rebuild the URL without them, and
+    // a media-title change clears them (each file has its own track layout).
+    let mut audio_override = use_signal(|| Option::<usize>::None);
+    let mut sub_override = use_signal(|| Option::<String>::None);
 
     let channel = shell.read().channel.clone();
     let is_full = matches!(route, Route::Player { .. });
@@ -62,6 +67,25 @@ pub fn ShellPlayer() -> Element {
             }
             platform::sleep_secs(5).await;
         }
+    });
+
+    // Track lists for the dropdowns — refetched when the channel or the
+    // playing media changes; overrides reset alongside (fresh file, fresh
+    // track layout, defaults apply again).
+    let tracks_resource = use_resource(move || {
+        let ch = shell.read().channel.clone();
+        let _media = now_playing.read().clone();
+        async move {
+            match ch {
+                Some(ch) => api::get_tracks(ch).await.ok().unwrap_or_default(),
+                None => Default::default(),
+            }
+        }
+    });
+    use_effect(move || {
+        let _media = now_playing.read().clone();
+        audio_override.set(None);
+        sub_override.set(None);
     });
 
     // Drive the video element when the channel changes: same element, new
@@ -138,6 +162,51 @@ pub fn ShellPlayer() -> Element {
                     class: "shell-now-playing",
                     title: "{now_playing}",
                     "{now_playing}"
+                }
+
+                // Track dropdowns — shown whenever the current media has a
+                // choice to make (>1 audio, or any subtitles). Selecting
+                // reloads the SAME element with ?audio=/?sub= overrides.
+                if let Some(tracks) = tracks_resource.read().as_ref() {
+                    if channel.is_some() && tracks.audio.len() > 1 {
+                        select {
+                            class: "shell-track-select",
+                            title: "Audio track",
+                            value: audio_override.read().as_ref().map(|i| i.to_string()).unwrap_or_default(),
+                            onchange: move |evt| {
+                                let v = evt.value();
+                                audio_override.set(v.parse::<usize>().ok());
+                                reload_with_overrides(&audio_override, &sub_override);
+                            },
+                            option { value: "", "Audio: default" }
+                            for t in tracks.audio.iter() {
+                                option {
+                                    value: "{t.index}",
+                                    {format_track("♪", t)}
+                                }
+                            }
+                        }
+                    }
+                    if channel.is_some() && !tracks.subtitles.is_empty() {
+                        select {
+                            class: "shell-track-select",
+                            title: "Subtitles",
+                            value: sub_override.read().clone().unwrap_or_default(),
+                            onchange: move |evt| {
+                                let v = evt.value();
+                                sub_override.set(if v.is_empty() { None } else { Some(v) });
+                                reload_with_overrides(&audio_override, &sub_override);
+                            },
+                            option { value: "", "Subs: default" }
+                            option { value: "none", "Subs: off" }
+                            for t in tracks.subtitles.iter() {
+                                option {
+                                    value: "{t.index}",
+                                    {format_track("💬", t)}
+                                }
+                            }
+                        }
+                    }
                 }
 
                 if !is_full && channel.is_some() {
@@ -355,4 +424,45 @@ fn shell_mount_js() -> String {
         vid = SHELL_VIDEO_ID,
         base_url = api::api_base_url(),
     )
+}
+
+/// Compact display label for a track option
+fn format_track(icon: &str, t: &crate::frontend::types::TrackInfo) -> String {
+    let mut label = format!("{} ", icon);
+    if !t.language.is_empty() {
+        label.push_str(&t.language);
+    }
+    if !t.title.is_empty() {
+        if !t.language.is_empty() {
+            label.push_str(" · ");
+        }
+        label.push_str(&t.title);
+    }
+    if t.language.is_empty() && t.title.is_empty() {
+        label.push_str(&format!("#{} {}", t.index, t.codec));
+    }
+    if t.selected {
+        label.push_str(" (default)");
+    }
+    label
+}
+
+/// Reload the shell video with the current track overrides appended
+fn reload_with_overrides(
+    audio_override: &Signal<Option<usize>>,
+    sub_override: &Signal<Option<String>>,
+) {
+    let mut extra = String::new();
+    if let Some(a) = *audio_override.read() {
+        extra.push_str(&format!("&audio={}", a));
+    }
+    if let Some(sv) = sub_override.read().as_ref() {
+        extra.push_str(&format!("&sub={}", sv));
+    }
+    document::eval(&format!(
+        "var v=document.getElementById('{id}');         if(v&&v._reload&&v._channelId)         v._reload('{base}/api/stream/'+v._channelId+'?r='+Date.now()+'{extra}');",
+        id = SHELL_VIDEO_ID,
+        base = api::api_base_url(),
+        extra = extra,
+    ));
 }
