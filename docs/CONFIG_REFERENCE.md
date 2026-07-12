@@ -21,10 +21,16 @@ channels:
     template:                   # Required: Schedule template
     media_sources:              # Required: Where to find media
     audio_language: "jpn"       # Optional: Preferred audio language (ISO 639-2/3)
-    subtitle_language: "eng"    # Optional: Preferred subtitle language (ISO 639-2/3)
-    commercials:                # Optional: Commercial configuration
+    subtitle_language: "eng"    # Optional: Burn-in subtitle language (ISO 639-2/3)
+    transcode_resolution: "720p" # Optional: Max height when transcoding (1080p/720p/480p...)
+    commercials:                # Optional: Commercial configuration (parsed, not yet applied)
     timing:                     # Optional: Timing settings
 ```
+
+Unknown keys anywhere in the file are rejected with an error naming the
+field — a misspelled key is never silently ignored. YAML forbids tab
+characters for indentation; parse errors list the offending lines when the
+file contains tabs.
 
 ### Schedule Templates
 
@@ -34,17 +40,49 @@ Different shows each day in fixed time blocks:
 
 ```yaml
 template:
-  serialized:
-    block_duration: "30m"       # Duration string: s, m, h, d
-    schedule:
-      monday: ["show1", "show2"]
-      tuesday: ["show3", "show4"]
-      wednesday: ["show5", "show6"]
-      thursday: ["show7", "show8"]
-      friday: ["show9", "show10"]
-      saturday: ["weekend-special"]
-      sunday: ["weekend-special"]
+  type: serialized
+  block_duration: "30m"       # Duration string: s, m, h, d — or "auto"
+  schedule_start: "07:00"     # Optional: broadcast-day anchor (see below)
+  schedule:
+    monday: ["show1", "show2"]
+    tuesday: ["show3", "show4"]
+    wednesday: ["show5", "show6"]
+    thursday: ["show7", "show8"]
+    friday: ["show9", "show10"]
+    saturday: ["weekend-special"]
+    sunday: ["weekend-special"]
 ```
+
+**Show name matching**: schedule entries are slugs matched against your
+library's directory and file names, normalized on both sides (lowercase,
+runs of non-alphanumerics collapse to hyphens) — `sailor-moon` matches a
+`Sailor Moon/` directory. Exact name matches beat prefix matches beat
+substring matches, so `gundam` selects a `Gundam/` directory over
+`Gundam Wing/` when both exist; use a more specific slug (`gundam-wing`)
+to target the latter.
+
+**Episode progression**: every scheduled airing of a show advances one
+episode (path order), across the day and across weeks — computed from
+config + date alone, so a server restart never loses the position. When a
+show runs out of episodes it wraps to the first.
+
+**Slot wrapping**: with fixed `block_duration`, slot 0 is the anchor
+(midnight, or `schedule_start` when set) and the day has
+`24h / block_duration` slots. A day list shorter than that wraps back to
+its start — a 36-entry list at 30m covers 18 hours, then replays from the
+first entry. `--check-config` reports per-day slot coverage.
+
+**Broadcast-day anchor** (`schedule_start`): interprets the schedule on
+the server's local wall clock with slot 0 at the given time (`"HH:MM"`).
+Hours before the anchor belong to the *previous* day's lineup — e.g. with
+`schedule_start: "07:00"`, Monday 03:00 is still Sunday's overnight
+programming, and Monday's list begins at 07:00. Without it, days start at
+UTC midnight.
+
+**Unresolvable entries**: a slug that matches nothing in the channel's
+sources logs a warning and leaves that slot empty ("please stand by")
+instead of taking the channel down; a schedule where nothing resolves is
+an error.
 
 #### Marathon (Sequential Episodes)
 
@@ -52,9 +90,13 @@ Same show with sequential episode progression:
 
 ```yaml
 template:
-  marathon:
-    block_duration: "30m"
+  type: marathon
+  block_duration: "30m"       # or "auto" for gap-free back-to-back playback
 ```
+
+Episodes rotate in path order and continue across days — midnight does not
+reset the sequence. `block_duration: "auto"` sizes every block to its
+episode's actual length: no dead air, no commercials needed.
 
 #### Movies (Variable Length)
 
@@ -62,10 +104,13 @@ Movies and specials with flexible timing:
 
 ```yaml
 template:
-  movies:
-    min_duration: "90m"
-    max_duration: "150m"
+  type: movies
+  min_duration: "90m"
+  max_duration: "150m"
 ```
+
+Candidates within the duration range rotate by slot and day, so the same
+movie doesn't play at the same time every day.
 
 ## Specialized Channel Types
 
@@ -82,17 +127,17 @@ channels:
   - id: "ac-music"
     name: "AC Music Radio"
     template:
-      serialized:
-        block_duration: "30m"
-        schedule:
-          monday:
-            - "gc-06am"    # GameCube 6am theme
-            - "gc-07am"    # GameCube 7am theme
-            - "gc-08am"    # GameCube 8am theme
-            # ... 48 entries for 24 hours
-          tuesday:
-            - "ww-06am"    # Wild World 6am theme
-            # ... continues
+      type: serialized
+      block_duration: "30m"
+      schedule:
+        monday:
+          - "gc-06am"    # GameCube 6am theme
+          - "gc-07am"    # GameCube 7am theme
+          - "gc-08am"    # GameCube 8am theme
+          # ... 48 entries for 24 hours
+        tuesday:
+          - "ww-06am"    # Wild World 6am theme
+          # ... continues
     media_sources:
       - path: "/media/music/animal-crossing"
         patterns: ["*.mp3", "*.flac", "*.ogg"]
@@ -132,8 +177,8 @@ channels:
   - id: "smooth-jazz"
     name: "Smooth Jazz FM"
     template:
-      marathon:
-        block_duration: "20m"
+      type: marathon
+      block_duration: "20m"
     media_sources:
       - path: "/media/music/smooth-jazz"
         patterns: ["*.mp3", "*.flac"]
@@ -153,8 +198,8 @@ channels:
   - id: "weather-vibes"
     name: "Weather Channel"
     template:
-      marathon:
-        block_duration: "15m"
+      type: marathon
+      block_duration: "15m"
     media_sources:
       - path: "/media/weather-clips"
         patterns: ["*.mp4", "*.mkv"]
@@ -189,8 +234,8 @@ channels:
   - id: "podcast-radio"
     name: "Podcast Radio"
     template:
-      marathon:
-        block_duration: "60m"
+      type: marathon
+      block_duration: "60m"
     media_sources:
       - path: "/media/podcasts"
         patterns: ["*.mp3", "*.m4a"]
@@ -219,9 +264,14 @@ channels:
 Gracefully ignored if the media lacks the specified track — e.g., AVI
 files with hardcoded subtitles, or files with only one audio track.
 
-> **Note**: Currently used by the native MPV player backend only. Web
-> streaming always uses the first audio track and does not embed
-> subtitles. Web track selection requires ffprobe integration (Phase 4).
+**Web streaming**: the matching audio track is selected, and subtitles are
+burned into the video. Text subs (ASS/SRT) render fully via libass —
+styling, positioning, fonts; among multiple matching tracks, "Full"/
+"Dialogue" titles are preferred over "Signs"/"Songs". Bitmap subs
+(PGS/VobSub) are overlaid. Subtitle burn-in forces video transcoding:
+VAAPI hardware encoding is used when a render node exists (with a limited
+number of concurrent sessions), falling back to CPU x264. The native MPV
+player selects tracks directly without transcoding.
 
 ### Media Sources
 
@@ -239,6 +289,13 @@ media_sources:
 ```
 
 ### Commercial Configuration
+
+> **Status: parsed but not yet applied.** Commercial insertion is not
+> wired into the schedule executor yet — pools configured here validate
+> and are ignored at playback. On fixed-duration channels, episodes
+> shorter than the block leave dead air until this lands; use
+> `block_duration: "auto"` for gap-free playback in the meantime.
+> `--check-config` flags channels relying on commercials.
 
 ```yaml
 commercials:
@@ -309,6 +366,9 @@ Throughout the configuration, durations use the format:
 - `"1h30m"` - 1 hour 30 minutes
 - `"2h"` - 2 hours
 
+`block_duration` additionally accepts `"auto"`: each block takes its
+media's actual duration — episodes play back-to-back with no dead air.
+
 ## Application Settings
 
 ```yaml
@@ -337,16 +397,16 @@ channels:
   - id: "80s-anime"
     name: "Classic Anime Hour"
     template:
-      serialized:
-        block_duration: "30m"
-        schedule:
-          monday: ["urusei-yatsura", "lupin-iii"]
-          tuesday: ["ranma-1-2", "maison-ikkoku"]
-          wednesday: ["city-hunter", "fist-of-north-star"]
-          thursday: ["kimagure-orange-road", "touch"]
-          friday: ["bubblegum-crisis", "gunbuster"]
-          saturday: ["project-a-ko", "dirty-pair"]
-          sunday: ["macross", "patlabor"]
+      type: serialized
+      block_duration: "30m"
+      schedule:
+        monday: ["urusei-yatsura", "lupin-iii"]
+        tuesday: ["ranma-1-2", "maison-ikkoku"]
+        wednesday: ["city-hunter", "fist-of-north-star"]
+        thursday: ["kimagure-orange-road", "touch"]
+        friday: ["bubblegum-crisis", "gunbuster"]
+        saturday: ["project-a-ko", "dirty-pair"]
+        sunday: ["macross", "patlabor"]
     media_sources:
       - path: "/media/anime/80s-classics"
         recursive: true
@@ -383,8 +443,8 @@ channels:
   - id: "goncharov-channel"
     name: "Goncharov 24/7"
     template:
-      marathon:
-        block_duration: "145m"  # Exact runtime
+      type: marathon
+      block_duration: "145m"  # Exact runtime
     media_sources:
       - path: "/media/movies/goncharov-1973"
         patterns: ["*.mkv", "*.mp4"]
@@ -412,16 +472,16 @@ channels:
   - id: "brit-comedy"
     name: "British Comedy Hour"
     template:
-      serialized:
-        block_duration: "30m"
-        schedule:
-          monday: ["the-it-crowd", "peep-show"]
-          tuesday: ["black-books", "spaced"]
-          wednesday: ["garth-marenghi", "look-around-you"]
-          thursday: ["mighty-boosh", "nathan-barley"]
-          friday: ["brass-eye", "jam"]
-          saturday: ["blackadder", "fawlty-towers"]
-          sunday: ["monty-python", "the-young-ones"]
+      type: serialized
+      block_duration: "30m"
+      schedule:
+        monday: ["the-it-crowd", "peep-show"]
+        tuesday: ["black-books", "spaced"]
+        wednesday: ["garth-marenghi", "look-around-you"]
+        thursday: ["mighty-boosh", "nathan-barley"]
+        friday: ["brass-eye", "jam"]
+        saturday: ["blackadder", "fawlty-towers"]
+        sunday: ["monty-python", "the-young-ones"]
     media_sources:
       - path: "/media/tv/british"
         recursive: true
@@ -485,14 +545,27 @@ Planned:
 
 ## Validation
 
-The configuration is validated on load. Common errors:
+Validate a config without starting the server:
+
+```bash
+whatson --config config/channels.yaml --check-config
+```
+
+Parsing is strict — these are hard errors:
 
 1. **Missing required fields**: `id`, `name`, `template`, `media_sources`
-2. **Invalid duration strings**: Must match pattern like "30m", "1h30m"
-3. **Unknown schedule template type**: Must be "serialized", "marathon", or "movies"
-4. **Invalid paths**: Media source paths must exist
+2. **Unknown/misspelled keys**: rejected with the field name and the list of expected keys
+3. **Tab characters**: YAML forbids tabs for indentation; the error lists the offending lines
+4. **Invalid duration strings**: must match a pattern like "30m", "1h30m", or "auto"
+5. **Unknown schedule template type**: must be "serialized", "marathon", or "movies"
 
-Use `cargo run -- --index-only` to validate configuration and test media scanning.
+`--check-config` additionally warns about conditions that parse but likely
+misbehave: media source paths that don't exist on this host, duplicate
+channel ids, empty day lists, partial slot coverage (day list shorter than
+the day), and channels relying on the not-yet-implemented commercial
+insertion.
+
+Use `cargo run -- --index-only` to test media scanning against the config.
 
 ## Tips for Specific Content Types
 
