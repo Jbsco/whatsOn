@@ -277,16 +277,45 @@ fn shell_mount_js() -> String {
     v._shellInit = true;
     var useMSE = false;
 
+    // ── Audio intent ────────────────────────────────────────────────
+    // Track what the USER wants (via the native controls' volumechange)
+    // separately from what autoplay policy forces; our own programmatic
+    // mute/unmute is flagged so it never masquerades as user intent.
+    v._userWantsAudio = true;
+    function setMuted(m) {{ v._progChange = true; v.muted = m; }}
+    v.addEventListener('volumechange', function() {{
+        if (v._progChange) {{ v._progChange = false; return; }}
+        v._userWantsAudio = !v.muted;
+        if (!v.muted) v._autoMuted = false;
+    }});
+
+    // Every (re)load retries UNMUTED first when the user wants audio — the
+    // old fallback muted once and never attempted audio again, so a single
+    // rejected autoplay silenced every subsequent program. If the browser
+    // still refuses, play muted and let a gesture restore.
     function tryPlay() {{
+        if (v._userWantsAudio === false) {{
+            setMuted(true);
+            v.play().catch(function(){{}});
+            return;
+        }}
+        setMuted(false);
         v.play().catch(function() {{
             v._autoMuted = true;
-            v.muted = true;
+            setMuted(true);
             v.play().catch(function(){{}});
         }});
     }}
-    // Persistent: automatic reloads can re-mute; any later gesture restores.
-    var unmuteOnGesture = function() {{
-        if (v._autoMuted) {{ v.muted = false; v._autoMuted = false; }}
+
+    // Gesture-based audio restore — but the video's NATIVE CONTROLS own
+    // their own clicks: intercepting them inverted the mute toggle (our
+    // capture-phase unmute fired first, then the control toggled it back).
+    var unmuteOnGesture = function(e) {{
+        if (e && e.target && (e.target === v || v.contains(e.target))) return;
+        if (v._autoMuted && v._userWantsAudio !== false) {{
+            v._autoMuted = false;
+            setMuted(false);
+        }}
     }};
     document.addEventListener('pointerdown', unmuteOnGesture, true);
     document.addEventListener('keydown', unmuteOnGesture, true);

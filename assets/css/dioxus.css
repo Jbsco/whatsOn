@@ -49,7 +49,9 @@ body {
 .app-container {
     display: flex;
     flex-direction: column;
-    min-height: 100vh;
+    /* Exact viewport bound (min-height never constrains): the guide's
+       window-scaled grid needs a real ceiling. Pages scroll internally. */
+    height: 100vh;
 }
 
 header {
@@ -92,6 +94,10 @@ main {
     max-width: 1400px;
     margin: 0 auto;
     width: 100%;
+    /* The app shell is exactly 100vh — content pages scroll here, not on
+       the body (the guide overrides with overflow:hidden + its own grid) */
+    overflow-y: auto;
+    min-height: 0;
 }
 
 footer {
