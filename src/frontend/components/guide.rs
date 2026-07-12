@@ -91,7 +91,7 @@ fn TimeHeader(start: DateTime<Utc>, end: DateTime<Utc>, scale: TimelineScale) ->
             for time in markers {
                 div {
                     class: "time-col",
-                    {time.format("%H:%M").to_string()}
+                    {crate::frontend::fmt_local_hm(time)}
                 }
             }
         }
@@ -195,7 +195,7 @@ fn ScheduleBlock(
             }
             span {
                 class: "block-time",
-                {block.start_time.format("%H:%M").to_string()}
+                {crate::frontend::fmt_local_hm(block.start_time)}
             }
         }
     }
