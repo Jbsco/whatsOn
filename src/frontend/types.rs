@@ -82,6 +82,28 @@ pub struct LibraryItemInfo {
     pub duration_seconds: i64,
 }
 
+/// One entry (folder or media file) in the server-side file browser
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct BrowseEntryInfo {
+    pub name: String,
+    pub path: String,
+    pub is_dir: bool,
+    pub is_media: bool,
+    pub size_bytes: Option<u64>,
+}
+
+/// A directory listing from the browse API
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct BrowseInfo {
+    /// Current directory (None while listing the roots)
+    pub path: Option<String>,
+    /// Parent directory, if navigating up stays within a root
+    pub parent: Option<String>,
+    /// Configured browse roots
+    pub roots: Vec<String>,
+    pub entries: Vec<BrowseEntryInfo>,
+}
+
 /// WebSocket message types for real-time updates
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum WsClientMessage {

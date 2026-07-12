@@ -345,6 +345,76 @@ pub async fn reorder_queue(order: Vec<u64>) -> Result<(), ApiError> {
     Ok(())
 }
 
+/// Browse a server media directory (None → the configured roots).
+pub async fn browse(path: Option<String>) -> Result<BrowseInfo, ApiError> {
+    let client = reqwest::Client::new();
+    let url = match path {
+        Some(p) => format!("{}/api/browse?path={}", api_base_url(), urlencoding_lite(&p)),
+        None => format!("{}/api/browse", api_base_url()),
+    };
+    let response = client
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| ApiError::Request(e.to_string()))?;
+    if !response.status().is_success() {
+        return Err(ApiError::Request(format!("status: {}", response.status())));
+    }
+    let v: Value = response
+        .json()
+        .await
+        .map_err(|e| ApiError::Parse(e.to_string()))?;
+
+    let entries = v["entries"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|e| {
+                    Some(BrowseEntryInfo {
+                        name: e["name"].as_str()?.to_string(),
+                        path: e["path"].as_str()?.to_string(),
+                        is_dir: e["is_dir"].as_bool().unwrap_or(false),
+                        is_media: e["is_media"].as_bool().unwrap_or(false),
+                        size_bytes: e["size_bytes"].as_u64(),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let roots = v["roots"]
+        .as_array()
+        .map(|a| a.iter().filter_map(|r| r.as_str().map(String::from)).collect())
+        .unwrap_or_default();
+    Ok(BrowseInfo {
+        path: v["path"].as_str().map(String::from),
+        parent: v["parent"].as_str().map(String::from),
+        roots,
+        entries,
+    })
+}
+
+/// Enqueue browsed media files by path. Returns (enqueued, failed) counts.
+pub async fn enqueue_files(paths: Vec<String>) -> Result<(usize, usize), ApiError> {
+    let client = reqwest::Client::new();
+    let url = format!("{}/api/queue/files", api_base_url());
+    let response = client
+        .post(&url)
+        .json(&serde_json::json!({ "paths": paths }))
+        .send()
+        .await
+        .map_err(|e| ApiError::Request(e.to_string()))?;
+    if !response.status().is_success() {
+        return Err(ApiError::Request(format!("status: {}", response.status())));
+    }
+    let v: Value = response
+        .json()
+        .await
+        .map_err(|e| ApiError::Parse(e.to_string()))?;
+    let enqueued = v["uids"].as_array().map(|a| a.len()).unwrap_or(0);
+    let failed = v["failed"].as_array().map(|a| a.len()).unwrap_or(0);
+    Ok((enqueued, failed))
+}
+
 /// Minimal query-string encoder (spaces + a few reserved chars) — avoids
 /// pulling a urlencoding crate for one call site.
 fn urlencoding_lite(s: &str) -> String {

@@ -685,6 +685,40 @@ pub fn Queue() -> Element {
     let mut status = use_signal(String::new);
     // uid of the pending item currently being dragged (for reorder)
     let mut dragged = use_signal(|| Option::<u64>::None);
+    // Picker mode: false = browse the server media dirs (default), true = search
+    let mut show_search = use_signal(|| false);
+    // Current directory in the file browser (None = the media roots)
+    let mut browse_path = use_signal(|| Option::<String>::None);
+    // Selected file paths (multi-select across directories)
+    let mut selected = use_signal(std::collections::HashSet::<String>::new);
+
+    let browse_res = use_resource(move || {
+        let p = browse_path.read().clone();
+        async move { api::browse(p).await.ok().unwrap_or_default() }
+    });
+
+    let add_selected = move || {
+        let paths: Vec<String> = selected.read().iter().cloned().collect();
+        if paths.is_empty() {
+            return;
+        }
+        spawn(async move {
+            match api::enqueue_files(paths).await {
+                Ok((n, f)) => status.set(format!(
+                    "Added {} file(s){}",
+                    n,
+                    if f > 0 {
+                        format!(", {} skipped", f)
+                    } else {
+                        String::new()
+                    }
+                )),
+                Err(e) => status.set(format!("Add failed: {}", e)),
+            }
+            selected.write().clear();
+            refresh.set(refresh() + 1);
+        });
+    };
 
     // Poll the queue every 3s so "now playing" and the list stay live
     use_future(move || async move {
@@ -728,7 +762,7 @@ pub fn Queue() -> Element {
                 }
                 p {
                     class: "queue-note",
-                    "Build an ad-hoc playlist. It plays in order under the “Playlist Queue” channel and clears when the server restarts."
+                    "Build an ad-hoc playlist — browse the server's media folders (multi-select) or search the index. It plays in order under the “Playlist Queue” channel and clears when the server restarts."
                 }
 
                 div {
@@ -737,43 +771,141 @@ pub fn Queue() -> Element {
                     // ── Picker ─────────────────────────────────────────
                     section {
                         class: "queue-picker",
-                        h3 { "Add from library" }
                         div {
-                            class: "queue-search",
-                            input {
-                                r#type: "text",
-                                placeholder: "Search title or path…",
-                                value: "{search}",
-                                oninput: move |e| search.set(e.value()),
-                                onkeydown: move |e| if e.key() == Key::Enter { run_search() },
+                            class: "picker-tabs",
+                            button {
+                                class: if !show_search() { "picker-tab active" } else { "picker-tab" },
+                                onclick: move |_| show_search.set(false),
+                                "📁 Browse files"
                             }
-                            button { class: "btn btn-small", onclick: move |_| run_search(), "Search" }
+                            button {
+                                class: if show_search() { "picker-tab active" } else { "picker-tab" },
+                                onclick: move |_| show_search.set(true),
+                                "🔎 Search library"
+                            }
                         }
-                        span { class: "queue-status", "{status}" }
-                        div {
-                            class: "queue-results",
-                            for item in results.read().iter().cloned() {
-                                div {
-                                    class: "queue-result-row",
-                                    key: "{item.id}",
+
+                        if show_search() {
+                            div {
+                                class: "queue-search",
+                                input {
+                                    r#type: "text",
+                                    placeholder: "Search title or path…",
+                                    value: "{search}",
+                                    oninput: move |e| search.set(e.value()),
+                                    onkeydown: move |e| if e.key() == Key::Enter { run_search() },
+                                }
+                                button { class: "btn btn-small", onclick: move |_| run_search(), "Search" }
+                            }
+                            span { class: "queue-status", "{status}" }
+                            div {
+                                class: "queue-results",
+                                for item in results.read().iter().cloned() {
                                     div {
-                                        class: "queue-result-title",
-                                        title: "{item.path}",
-                                        "{item.title}"
-                                    }
-                                    span { class: "queue-dur", "{format_hms(item.duration_seconds)}" }
-                                    button {
-                                        class: "btn btn-small",
-                                        onclick: move |_| {
-                                            let id = item.id.clone();
-                                            spawn(async move {
-                                                let _ = api::enqueue_media(id).await;
-                                                refresh.set(refresh() + 1);
-                                            });
-                                        },
-                                        "Add"
+                                        class: "queue-result-row",
+                                        key: "{item.id}",
+                                        div {
+                                            class: "queue-result-title",
+                                            title: "{item.path}",
+                                            "{item.title}"
+                                        }
+                                        span { class: "queue-dur", "{format_hms(item.duration_seconds)}" }
+                                        button {
+                                            class: "btn btn-small",
+                                            onclick: move |_| {
+                                                let id = item.id.clone();
+                                                spawn(async move {
+                                                    let _ = api::enqueue_media(id).await;
+                                                    refresh.set(refresh() + 1);
+                                                });
+                                            },
+                                            "Add"
+                                        }
                                     }
                                 }
+                            }
+                        } else {
+                            match browse_res.read().as_ref() {
+                                Some(data) => {
+                                    let parent = data.parent.clone();
+                                    let at_root = data.path.is_none();
+                                    let here = data.path.clone().unwrap_or_else(|| "Media roots".to_string());
+                                    let entries = data.entries.clone();
+                                    let sel_count = selected.read().len();
+                                    rsx! {
+                                        div {
+                                            class: "browse-bar",
+                                            button {
+                                                class: "btn btn-small",
+                                                disabled: at_root,
+                                                onclick: move |_| browse_path.set(parent.clone()),
+                                                "⬆ Up"
+                                            }
+                                            span { class: "browse-path", title: "{here}", "{here}" }
+                                        }
+                                        span { class: "queue-status", "{status}" }
+                                        div {
+                                            class: "browse-list",
+                                            if entries.is_empty() {
+                                                p { class: "queue-empty", "Empty folder." }
+                                            }
+                                            for entry in entries.into_iter() {
+                                                if entry.is_dir {
+                                                    {
+                                                        let go = entry.path.clone();
+                                                        rsx! {
+                                                            div {
+                                                                class: "browse-row browse-dir",
+                                                                key: "{entry.path}",
+                                                                onclick: move |_| {
+                                                                    browse_path.set(Some(go.clone()));
+                                                                },
+                                                                span { class: "browse-icon", "📁" }
+                                                                div { class: "browse-name", "{entry.name}" }
+                                                                span { class: "browse-chevron", "›" }
+                                                            }
+                                                        }
+                                                    }
+                                                } else {
+                                                    {
+                                                        let p = entry.path.clone();
+                                                        let is_sel = selected.read().contains(&p);
+                                                        rsx! {
+                                                            div {
+                                                                class: if is_sel { "browse-row browse-file selected" } else { "browse-row browse-file" },
+                                                                key: "{entry.path}",
+                                                                onclick: move |_| {
+                                                                    let mut s = selected.write();
+                                                                    if s.contains(&p) { s.remove(&p); } else { s.insert(p.clone()); }
+                                                                },
+                                                                span { class: "browse-check", if is_sel { "☑" } else { "☐" } }
+                                                                span { class: "browse-icon", "🎬" }
+                                                                div { class: "browse-name", "{entry.name}" }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        div {
+                                            class: "browse-actions",
+                                            button {
+                                                class: "btn btn-small",
+                                                disabled: sel_count == 0,
+                                                onclick: move |_| add_selected(),
+                                                "➕ Add {sel_count} selected"
+                                            }
+                                            if sel_count > 0 {
+                                                button {
+                                                    class: "btn btn-small btn-ghost",
+                                                    onclick: move |_| selected.write().clear(),
+                                                    "Clear"
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                None => rsx! { p { class: "loading", "Loading…" } },
                             }
                         }
                     }

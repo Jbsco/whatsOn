@@ -1082,6 +1082,81 @@ main.config {
     border-radius: 8px;
     padding: 1rem;
 }
+/* ── Queue picker tabs + file browser ─────────────────────────── */
+.picker-tabs {
+    display: flex;
+    gap: 0.25rem;
+    margin-bottom: 0.75rem;
+    border-bottom: 1px solid var(--border, #333);
+}
+.picker-tab {
+    background: transparent;
+    border: none;
+    border-bottom: 2px solid transparent;
+    color: var(--text-muted, #999);
+    padding: 0.5rem 0.75rem;
+    cursor: pointer;
+    font-size: 0.9rem;
+}
+.picker-tab.active {
+    color: var(--text, #eee);
+    border-bottom-color: var(--accent, #4a9eff);
+}
+.browse-bar {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    margin-bottom: 0.5rem;
+}
+.browse-path {
+    flex: 1;
+    font-size: 0.8rem;
+    color: var(--text-muted, #999);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    direction: rtl;              /* keep the tail (filename end) visible */
+    text-align: left;
+}
+.browse-list {
+    max-height: 56vh;
+    overflow-y: auto;
+    border: 1px solid var(--border, #2a2a2a);
+    border-radius: 4px;
+}
+.browse-row {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    padding: 0.45rem 0.6rem;
+    border-bottom: 1px solid var(--border, #222);
+    cursor: pointer;
+    user-select: none;
+}
+.browse-row:last-child { border-bottom: none; }
+.browse-row:hover { background: var(--bg, #151515); }
+.browse-file.selected { background: rgba(74, 158, 255, 0.15); }
+.browse-name {
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.browse-dir .browse-name { font-weight: 500; }
+.browse-icon, .browse-check, .browse-chevron { flex: none; }
+.browse-chevron { color: var(--text-muted, #777); margin-left: auto; }
+.browse-check { font-size: 1rem; }
+.browse-actions {
+    display: flex;
+    gap: 0.5rem;
+    margin-top: 0.6rem;
+}
+.btn-ghost {
+    background: transparent;
+    border: 1px solid var(--border, #333);
+    color: var(--text-muted, #aaa);
+}
+
 .queue-search {
     display: flex;
     gap: 0.5rem;
