@@ -15,7 +15,7 @@ use axum::{
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 
-use crate::core::types::MediaId;
+use crate::core::types::{MediaId, MediaType};
 use crate::web::AppState;
 
 /// Library search parameters
@@ -66,6 +66,20 @@ pub struct QueueItemInfo {
 #[derive(Deserialize)]
 pub struct EnqueueRequest {
     pub media_id: String,
+}
+
+#[derive(Deserialize)]
+pub struct EnqueueFilesRequest {
+    /// Absolute paths of media files (from the browse API) to enqueue in order.
+    pub paths: Vec<String>,
+}
+
+#[derive(Serialize)]
+pub struct EnqueueFilesResponse {
+    /// uids assigned to the files that were enqueued, in request order.
+    pub uids: Vec<u64>,
+    /// paths that could not be enqueued (not under a root, missing, unprobeable).
+    pub failed: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -168,6 +182,61 @@ pub async fn enqueue(
 
     let uid = state.queue.write().await.enqueue(media, Utc::now());
     Ok(Json(EnqueueResponse { uid }))
+}
+
+/// POST /api/queue/files — enqueue browsed media files by path.
+///
+/// Works for media that is not in the indexed DB (e.g. a movies dir): each
+/// path is confined to a browse root, then probed with ffprobe for its
+/// duration. Files that fail any check are reported in `failed`, not fatal.
+pub async fn enqueue_files(
+    State(state): State<AppState>,
+    Json(req): Json<EnqueueFilesRequest>,
+) -> Json<EnqueueFilesResponse> {
+    use crate::core::media::MediaItem;
+    use crate::indexer::metadata::MetadataExtractor;
+    use crate::indexer::scanner::MediaScanner;
+
+    let roots = crate::web::browse::browse_roots(&state);
+    let mut uids = Vec::new();
+    let mut failed = Vec::new();
+
+    for raw in req.paths {
+        let canon = match std::path::PathBuf::from(&raw).canonicalize() {
+            Ok(c) => c,
+            Err(_) => {
+                failed.push(raw);
+                continue;
+            }
+        };
+        if !crate::web::browse::under_root(&canon, &roots)
+            || !canon.is_file()
+            || MediaScanner::get_media_type(&canon).is_none()
+        {
+            failed.push(raw);
+            continue;
+        }
+
+        // Probe duration/metadata off the async runtime (ffprobe blocks).
+        let probe_path = canon.clone();
+        let probed =
+            tokio::task::spawn_blocking(move || MetadataExtractor::extract_metadata_sync(&probe_path))
+                .await;
+        let (duration, metadata) = match probed {
+            Ok(Ok(v)) => v,
+            _ => {
+                failed.push(raw);
+                continue;
+            }
+        };
+        let media_type = MediaScanner::get_media_type(&canon).unwrap_or(MediaType::Video);
+        let mut item = MediaItem::new(MediaId::generate(), canon.clone(), duration, media_type);
+        item.metadata = metadata;
+        let uid = state.queue.write().await.enqueue(item, Utc::now());
+        uids.push(uid);
+    }
+
+    Json(EnqueueFilesResponse { uids, failed })
 }
 
 /// PUT /api/queue/order — reorder the pending items to the given uid order

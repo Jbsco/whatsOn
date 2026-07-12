@@ -6,6 +6,7 @@
  ******************************************************************************/
 
 pub mod api;
+pub mod browse;
 pub mod handlers;
 pub mod queue;
 pub mod streaming;
@@ -59,7 +60,9 @@ fn create_router(state: AppState) -> Router {
         )
         .route("/api/media/:media_id", get(api::get_media_info))
         .route("/api/library", get(queue::list_library))
+        .route("/api/browse", get(browse::browse))
         .route("/api/queue", get(queue::get_queue).post(queue::enqueue))
+        .route("/api/queue/files", axum::routing::post(queue::enqueue_files))
         .route("/api/queue/order", axum::routing::put(queue::reorder))
         .route("/api/queue/:uid", delete(queue::remove))
         .route("/api/stream/:channel_id", get(streaming::stream_channel))
