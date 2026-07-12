@@ -10,6 +10,7 @@ use std::path::PathBuf;
 
 /// Root configuration structure
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AppConfig {
     /// Application settings
     #[serde(default)]
@@ -23,6 +24,7 @@ pub struct AppConfig {
 
 /// Application-wide settings
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AppSettings {
     /// Database path
     #[serde(default = "default_db_path")]
@@ -87,9 +89,29 @@ impl AppConfig {
     /// Load configuration from YAML file
     pub async fn load<P: AsRef<Path>>(path: P) -> crate::Result<Self> {
         let content = tokio::fs::read_to_string(path).await?;
-        let config: Self = serde_yaml::from_str(&content)
-            .map_err(|e| crate::WhatsOnError::Config(format!("Failed to parse config: {}", e)))?;
-        Ok(config)
+        Self::from_yaml_str(&content)
+    }
+
+    /// Parse configuration from a YAML string. Parse failures are augmented
+    /// with a hint when the file contains tab characters — the most common
+    /// hand-edit error, since YAML forbids tabs as indentation.
+    pub fn from_yaml_str(content: &str) -> crate::Result<Self> {
+        serde_yaml::from_str(content).map_err(|e| {
+            let mut msg = format!("Failed to parse config: {}", e);
+            let tab_lines: Vec<usize> = content
+                .lines()
+                .enumerate()
+                .filter(|(_, l)| l.contains('\t'))
+                .map(|(i, _)| i + 1)
+                .collect();
+            if !tab_lines.is_empty() {
+                msg.push_str(&format!(
+                    "\nnote: tab character(s) found on line(s) {:?} — YAML does not allow tabs for indentation; replace them with spaces",
+                    tab_lines
+                ));
+            }
+            crate::WhatsOnError::Config(msg)
+        })
     }
 
     /// Save configuration to YAML file
@@ -179,5 +201,46 @@ mod tests {
 
         assert_eq!(config.app.log_level, "debug");
         assert!(config.channels.is_empty());
+    }
+
+    const VALID: &str = r#"
+channels:
+  - id: "test"
+    name: "Test Channel"
+    media_sources:
+      - path: "/media/test"
+    template:
+      type: marathon
+      block_duration: "auto"
+"#;
+
+    #[test]
+    fn test_valid_config_parses() {
+        let config = AppConfig::from_yaml_str(VALID).unwrap();
+        assert_eq!(config.channels.len(), 1);
+        assert_eq!(config.channels[0].id.0, "test");
+    }
+
+    #[test]
+    fn test_unknown_top_level_key_rejected() {
+        // "settings:" was a real-world typo for "app:" that used to pass silently
+        let yaml = format!("settings:\n  database_path: \"x.db\"\n{}", VALID);
+        let err = AppConfig::from_yaml_str(&yaml).unwrap_err().to_string();
+        assert!(err.contains("unknown field"), "got: {}", err);
+    }
+
+    #[test]
+    fn test_unknown_channel_key_rejected() {
+        let yaml = VALID.replace("name: \"Test Channel\"", "name: \"Test Channel\"\n    nmae: \"typo\"");
+        let err = AppConfig::from_yaml_str(&yaml).unwrap_err().to_string();
+        assert!(err.contains("unknown field"), "got: {}", err);
+    }
+
+    #[test]
+    fn test_tab_parse_error_includes_hint() {
+        let yaml = VALID.replace("      block_duration:", "\t\t\tblock_duration:");
+        let err = AppConfig::from_yaml_str(&yaml).unwrap_err().to_string();
+        assert!(err.contains("tab character"), "got: {}", err);
+        assert!(err.contains("use spaces") || err.contains("replace them with spaces"), "got: {}", err);
     }
 }

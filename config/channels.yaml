@@ -1,71 +1,164 @@
 # Example whatsOn configuration
-# Copy this file to config/channels.yaml and customize for your setup
+# Copy to config/<name>.local.yaml and customize (*.local.yaml is gitignored),
+# or edit this file in place.
+#
+# Validate any config without starting the server:
+#   whatson --config config/channels.yaml --check-config
+#
+# YAML notes:
+#   - Templates use the tagged form: `type: serialized|marathon|movies`
+#   - Indent with SPACES only — YAML forbids tabs (parse errors list the
+#     offending lines)
+#   - Unknown or misspelled keys are rejected, never silently ignored
+#
+# Schedule entries are show SLUGS matched against directory and file names,
+# normalized on both sides: "sailor-moon" matches "Sailor Moon/". Exact
+# names beat prefixes beat substrings ("gundam" picks "Gundam/" over
+# "Gundam Wing/" — use "gundam-wing" to target the latter). Every airing
+# of a show advances one episode, across days and weeks.
 #
 # Audio/subtitle track selection (optional, per-channel):
-#   audio_language: "jpn"      # ISO 639-2/3 language code for preferred audio track
-#   subtitle_language: "eng"   # ISO 639-2/3 language code for subtitle track
-#   Default: first audio track, no subtitles.
-#   Gracefully ignored if the media lacks the specified track.
+#   audio_language: "jpn"      # ISO 639-2/3 code for preferred audio track
+#   subtitle_language: "eng"   # subtitles are burned in on the web stream
+#   Default: first audio track, no subtitles. Ignored if the track is absent.
 
 channels:
-  # Classic 80s Anime - Serialized channel
-  - id: "80s-anime"
-    name: "Classic Anime Hour"
+  # A full broadcast-day channel: programming blocks sweep through the day,
+  # anchored to a 7 AM sign-on (schedule_start). Slots are 30 minutes;
+  # hours before 07:00 play the PREVIOUS day's overnight lineup. Monday
+  # lists 36 slots (07:00 -> 01:00); the remaining overnight slots wrap
+  # back to the start of the list — early-morning reruns.
+  - id: "main"
+    name: "Channel 2"
     audio_language: "jpn"
     subtitle_language: "eng"
     template:
-      serialized:
-        block_duration: "30m"
-        schedule:
-          monday: ["urusei-yatsura", "lupin-iii"]
-          tuesday: ["ranma-1-2", "maison-ikkoku"]
-          wednesday: ["city-hunter", "fist-of-north-star"]
-          thursday: ["kimagure-orange-road", "touch"]
-          friday: ["bubblegum-crisis", "gunbuster"]
-          saturday: ["project-a-ko", "dirty-pair"]
-          sunday: ["macross", "patlabor"]
+      type: serialized
+      block_duration: "30m"
+      schedule_start: "07:00"
+      schedule:
+        monday:
+          # Early AM children's programming (07:00-11:30)
+          - "garfield"
+          - "pete-the-cat"
+          - "magic-schoolbus"
+          - "reading-rainbow"
+          - "mr-rogers"
+          - "blues-clues"
+          - "sesame-st"
+          - "eurekas-castle"
+          - "animaniacs"
+          # Mid-day (11:30-14:00)
+          - "pinky-brain"
+          - "freakazoid"
+          - "captain-underpants"
+          - "spongebob"
+          - "space-ghost"
+          # After school (14:00-18:00)
+          - "reboot"
+          - "sailor-moon"
+          - "cardcaptor-sakura"
+          - "steven-universe"
+          - "steven-universe"
+          - "adventure-time"
+          - "adventure-time"
+          - "one-piece"
+          # Evening (18:00-21:30)
+          - "dragon-ball"
+          - "gundam"
+          - "tenchi"
+          - "outlaw-star"
+          - "futurama"
+          - "king-hill"
+          - "simpsons"
+          # Late night (21:30-01:00)
+          - "harvey-birdman"
+          - "sealab"
+          - "venture-bros"
+          - "cowboy-bebop"
+          - "trigun"
+          - "fushigi-yugi"
+          - "city-hunter"
+        tuesday:
+          - "garfield"
+          - "magic-schoolbus"
+          - "blues-clues"
+          - "animaniacs"
+          - "spongebob"
+          - "sailor-moon"
+          - "dragon-ball"
+          - "futurama"
+          - "simpsons"
+          - "cowboy-bebop"
+        wednesday:
+          - "pete-the-cat"
+          - "reading-rainbow"
+          - "sesame-st"
+          - "freakazoid"
+          - "reboot"
+          - "cardcaptor-sakura"
+          - "gundam"
+          - "king-hill"
+          - "venture-bros"
+          - "trigun"
+        thursday:
+          - "garfield"
+          - "mr-rogers"
+          - "eurekas-castle"
+          - "pinky-brain"
+          - "space-ghost"
+          - "steven-universe"
+          - "tenchi"
+          - "harvey-birdman"
+          - "sealab"
+          - "fushigi-yugi"
+        friday:
+          - "magic-schoolbus"
+          - "blues-clues"
+          - "animaniacs"
+          - "captain-underpants"
+          - "powerpuff-girls"
+          - "ed-edd-eddy"
+          - "dexters-lab"
+          - "johnny-bravo"
+          - "seinfeld"
+          - "archer"
+        saturday:
+          - "sonic"
+          - "tiny-toons"
+          - "x-men"
+          - "power-rangers"
+          - "teen-titans-go"
+          - "cartoon-theater"
+          - "music-videos"
+          - "space-dandy"
+          - "ranma"
+          - "urusei-yatsura"
+          - "utena"
+          - "escaflowne"
+        sunday:
+          - "polar-bear-cafe"
+          - "aria"
+          - "azumanga-daioh"
+          - "lupin-iii"
+          - "ghibli-film"
+          - "music-videos"
+          - "mighty-boosh"
+          - "it-crowd"
+          - "black-books"
+          - "dr-who"
+          - "frieren"
+          - "slayers"
     media_sources:
-      - path: "/media/anime/80s-classics"
+      - path: "/media"
         recursive: true
-        patterns: ["*.mp4", "*.mkv", "*.avi"]
+    # NOTE: commercial insertion is parsed but not implemented yet — with
+    # fixed 30m blocks, episodes shorter than the block leave dead air.
+    # Use block_duration: "auto" for gap-free playback in the meantime.
     commercials:
-      strategy: "themed"
-      pools:
-        - path: "/media/commercials/anime-80s"
-          weight: 1.0
-          tags: ["anime", "80s", "japanese", "vintage"]
-      deduplication:
-        window: "4h"
-        max_repeats: 1
-      trimming:
-        enabled: true
-        max_trim: "30s"
-    timing:
-      strictness: "moderate"
-      max_nudge: "5m"
-      allow_clip: true
-
-  # 90s Anime Block
-  - id: "90s-anime"
-    name: "90s Anime Block"
-    audio_language: "jpn"
-    subtitle_language: "eng"
-    template:
-      serialized:
-        block_duration: "30m"
-        schedule:
-          monday: ["sailor-moon", "dragon-ball"]
-          tuesday: ["neon-genesis-evangelion", "serial-experiments-lain"]
-          wednesday: ["cowboy-bebop", "trigun"]
-          thursday: ["berserk", "gundam-wing"]
-          friday: ["slayers", "tenchi-muyo"]
-          saturday: ["ghost-in-shell-ova", "macross-plus"]
-          sunday: ["perfect-blue", "memories"]
-    media_sources:
-      - path: "/media/anime/90s-classics"
-        recursive: true
-    commercials:
-      strategy: "themed"
+      strategy:
+        type: themed
+        theme_tags: ["anime", "90s", "japanese"]
       pools:
         - path: "/media/commercials/anime-90s"
           tags: ["anime", "90s", "japanese"]
@@ -73,255 +166,58 @@ channels:
         window: "6h"
         max_repeats: 0
 
-  # OVA Collection - Marathon mode
+  # Classic serialized channel: two shows per weekday, UTC-midnight days
+  - id: "80s-anime"
+    name: "Classic Anime Hour"
+    audio_language: "jpn"
+    subtitle_language: "eng"
+    template:
+      type: serialized
+      block_duration: "30m"
+      schedule:
+        monday: ["urusei-yatsura", "lupin-iii"]
+        tuesday: ["ranma", "maison-ikkoku"]
+        wednesday: ["city-hunter", "fist-of-north-star"]
+        thursday: ["kimagure-orange-road", "touch"]
+        friday: ["bubblegum-crisis", "gunbuster"]
+        saturday: ["project-a-ko", "dirty-pair"]
+        sunday: ["macross", "patlabor"]
+    media_sources:
+      - path: "/media/anime/80s-classics"
+        recursive: true
+        patterns: ["*.mp4", "*.mkv", "*.avi"]
+    timing:
+      strictness: "moderate"
+      max_nudge: "5m"
+      allow_clip: true
+
+  # Marathon channel: sequential episodes, gap-free auto duration,
+  # progression continues across days
   - id: "ova-marathon"
     name: "OVA Collection"
     audio_language: "jpn"
     subtitle_language: "eng"
     template:
-      marathon:
-        block_duration: "45m"
+      type: marathon
+      block_duration: "auto"
     media_sources:
       - path: "/media/anime/ovas"
         recursive: true
-    commercials:
-      strategy: "sequential"
-      pools:
-        - path: "/media/interstitials/ova-intros"
-          tags: ["ova", "intro"]
-      trimming:
-        enabled: false
 
-  # British Comedy Channel
-  - id: "brit-comedy"
-    name: "British Comedy Hour"
-    template:
-      serialized:
-        block_duration: "30m"
-        schedule:
-          monday: ["the-it-crowd", "peep-show"]
-          tuesday: ["black-books", "spaced"]
-          wednesday: ["garth-marenghi", "look-around-you"]
-          thursday: ["mighty-boosh", "nathan-barley"]
-          friday: ["brass-eye", "jam"]
-          saturday: ["blackadder", "fawlty-towers"]
-          sunday: ["monty-python", "the-young-ones"]
-    media_sources:
-      - path: "/media/tv/british"
-        recursive: true
-    commercials:
-      strategy: "weighted"
-      pools:
-        - path: "/media/commercials/uk-vintage"
-          weight: 0.8
-          tags: ["british", "uk", "vintage"]
-        - path: "/media/commercials/bbc-promos"
-          weight: 0.2
-          tags: ["bbc", "promo"]
-
-  # Music Channel - Animal Crossing style
-  # Updates every 30 minutes with different hourly themes
-  - id: "ac-music"
-    name: "AC Music Radio"
-    template:
-      serialized:
-        block_duration: "30m"
-        schedule:
-          # Each entry is 30 min; 48 entries = 24 hours
-          # GameCube hourly themes
-          monday:
-            - "gc-06am"
-            - "gc-07am"
-            - "gc-08am"
-            - "gc-09am"
-            - "gc-10am"
-            - "gc-11am"
-            - "gc-12pm"
-            - "gc-01pm"
-            - "gc-02pm"
-            - "gc-03pm"
-            - "gc-04pm"
-            - "gc-05pm"
-            - "gc-06pm"
-            - "gc-07pm"
-            - "gc-08pm"
-            - "gc-09pm"
-            - "gc-10pm"
-            - "gc-11pm"
-            - "gc-12am"
-            - "gc-01am"
-            - "gc-02am"
-            - "gc-03am"
-            - "gc-04am"
-            - "gc-05am"
-          tuesday:
-            # Wild World hourly themes
-            - "ww-06am"
-            - "ww-07am"
-            # ... continues through the day
-    media_sources:
-      - path: "/media/music/animal-crossing"
-        patterns: ["*.mp3", "*.flac", "*.ogg"]
-    # Note: Visual accompaniment configured elsewhere
-    # Options: static image, video file, or visualizer overlay
-    commercials:
-      strategy: "random"
-      pools:
-        - path: "/media/interstitials/ac-kk-slider"
-          tags: ["music", "animal-crossing"]
-      trimming:
-        enabled: true
-        max_trim: "5s"  # Precise timing for music
-
-  # Weather Channel with VCR Classique
-  # Looping weather clips with ambient background music
-  - id: "weather-vibes"
-    name: "Weather Channel"
-    template:
-      marathon:
-        block_duration: "15m"
-    media_sources:
-      - path: "/media/weather-clips"
-        patterns: ["*.mp4", "*.mkv"]
-    commercials:
-      strategy: "sequential"
-      pools:
-        - path: "/media/music/vcr-classique"
-          # Background music plays continuously
-          # Weather clips loop over the music
-        - path: "/media/commercials/local-weather"
-          # Actual weather update interstitials
-      trimming:
-        enabled: true
-        max_trim: "10s"
-    timing:
-      strictness: "relaxed"
-      allow_clip: true
-
-  # Cult Cinema Channel
+  # Movies channel: variable-length features within a duration window,
+  # rotating by slot and day
   - id: "cult-movies"
     name: "Cult Cinema"
+    transcode_resolution: "720p"
     template:
-      movies:
-        min_duration: "85m"
-        max_duration: "120m"
+      type: movies
+      min_duration: "85m"
+      max_duration: "120m"
     media_sources:
       - path: "/media/movies/cult"
         recursive: false
-    commercials:
-      strategy: "random"
-      pools:
-        - path: "/media/commercials/horror-host"
-          weight: 0.5
-          tags: ["horror", "host", "intermission"]
-        - path: "/media/commercials/drive-in"
-          weight: 0.5
-          tags: ["drive-in", "snack-bar", "vintage"]
-      deduplication:
-        window: "8h"
-        max_repeats: 1
 
-  # The Legendary Goncharov (1973)
-  # Scorsese's lost masterpiece
-  - id: "goncharov-channel"
-    name: "Goncharov 24/7"
-    template:
-      marathon:
-        block_duration: "145m"  # Exact runtime
-    media_sources:
-      - path: "/media/movies/goncharov-1973"
-        patterns: ["*.mkv", "*.mp4"]
-    commercials:
-      strategy: "themed"
-      pools:
-        - path: "/media/commercials/70s-italy"
-          tags: ["italian", "gangster", "70s", "vintage"]
-        - path: "/media/interstitials/matteo-jwhj-2312"
-          tags: ["matteo", "jwhj2312", "fan-theory"]
-      deduplication:
-        window: "24h"
-        max_repeats: 0
-      trimming:
-        enabled: false  # Never trim Goncharov
-    timing:
-      strictness: "strict"  # Exact timing for this masterpiece
-      allow_clip: false
-
-  # Classic Cartoons
-  - id: "classic-toons"
-    name: "Classic Cartoons"
-    template:
-      serialized:
-        block_duration: "30m"
-        schedule:
-          monday: ["looney-tunes", "tom-jerry"]
-          tuesday: ["scooby-doo", "flintstones"]
-          wednesday: ["jetsons", "yogi-bear"]
-          thursday: ["scooby-doo", "looney-tunes"]
-          friday: ["tom-jerry", "flintstones"]
-          saturday: ["bugs-bunny", "daffy-duck"]
-          sunday: ["classic-compilation"]
-    media_sources:
-      - path: "/media/cartoons"
-        recursive: true
-    commercials:
-      strategy: "weighted"
-      pools:
-        - path: "/media/commercials/cereal"
-          weight: 0.7
-          tags: ["cereal", "saturday-morning", "vintage"]
-        - path: "/media/commercials/toys"
-          weight: 0.3
-          tags: ["toys", "action-figures", "90s"]
-
-  # Smooth Jazz / Weather Channel 2
-  - id: "smooth-jazz"
-    name: "Smooth Jazz FM"
-    template:
-      marathon:
-        block_duration: "20m"
-    media_sources:
-      - path: "/media/music/smooth-jazz"
-        patterns: ["*.mp3", "*.flac"]
-    # Could include visual accompaniment:
-    # - Cityscape videos
-    # - Fireplace loop
-    # - Aquarium footage
-    # - "Local on the 8s" style weather graphics
-
-  # Vaporwave / Aesthetic Channel
-  - id: "aesthetic"
-    name: "Aesthetic Channel"
-    template:
-      marathon:
-        block_duration: "10m"
-    media_sources:
-      - path: "/media/videos/vaporwave"
-      - path: "/media/videos/mallsoft"
-      - path: "/media/videos/signalwave"
-    commercials:
-      strategy: "themed"
-      pools:
-        - path: "/media/commercials/80s-corporate"
-          tags: ["corporate", "80s", "training-video"]
-        - path: "/media/commercials/japanese-80s"
-          tags: ["japanese", "80s", "commercial"]
-
-  # Public Domain Films
-  - id: "public-domain"
-    name: "Public Domain Theater"
-    template:
-      movies:
-        min_duration: "60m"
-        max_duration: "120m"
-    media_sources:
-      - path: "/media/movies/public-domain"
-    commercials:
-      strategy: "sequential"
-      pools:
-        - path: "/media/interstitials/bumpers/public-domain"
-
-# Application settings
+# Application settings (all optional; defaults shown)
 app:
   database_path: "~/.local/share/whatson/whatson.db"
   log_level: "info"
@@ -332,4 +228,3 @@ app:
 # Global media paths (fallback for all channels)
 media_paths:
   - "/media/general"
-  - "/media/fallback"

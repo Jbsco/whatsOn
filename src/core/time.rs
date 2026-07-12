@@ -55,6 +55,7 @@ impl Default for TimeManager {
 
 /// Timing configuration for schedule adjustments
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TimingConfig {
     /// How strict timing should be
     #[serde(default)]

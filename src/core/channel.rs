@@ -167,12 +167,14 @@ mod option_time_serde {
 
 /// A channel definition
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Channel {
     pub id: ChannelId,
     pub name: String,
     pub template: ScheduleTemplate,
     pub media_sources: Vec<MediaSource>,
-    #[serde(default)]
+    /// Commercial configuration — the YAML key is `commercials`
+    #[serde(default, rename = "commercials")]
     pub commercial_config: CommercialConfig,
     #[serde(default)]
     pub timing: TimingConfig,
@@ -223,6 +225,7 @@ impl Channel {
 
 /// Commercial/filler configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CommercialConfig {
     /// Commercial strategy type
     #[serde(default)]
@@ -266,6 +269,7 @@ pub enum CommercialStrategy {
 
 /// Commercial pool configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CommercialPool {
     pub path: std::path::PathBuf,
     #[serde(default = "default_weight")]
@@ -280,6 +284,7 @@ fn default_weight() -> f32 {
 
 /// Deduplication configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DedupConfig {
     /// Time window to avoid repeats (e.g., "4h")
     #[serde(with = "duration_serde", default = "default_dedup_window")]
@@ -308,6 +313,7 @@ fn default_max_repeats() -> u32 {
 
 /// Trimming configuration for timing adjustments
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TrimConfig {
     /// Whether trimming is enabled
     #[serde(default = "default_true")]
@@ -350,6 +356,36 @@ mod tests {
 
         assert_eq!(channel.name, "Test Channel");
         assert!(!channel.accepts_movies());
+    }
+
+    #[test]
+    fn test_commercials_key_parses() {
+        let yaml = r#"
+id: "test"
+name: "Test"
+media_sources:
+  - path: "/media/test"
+template:
+  type: marathon
+  block_duration: "30m"
+commercials:
+  strategy:
+    type: themed
+    theme_tags: ["anime"]
+  pools:
+    - path: "/media/commercials"
+      tags: ["anime"]
+  deduplication:
+    window: "6h"
+    max_repeats: 0
+"#;
+        let channel: Channel = serde_yaml::from_str(yaml).unwrap();
+        assert_eq!(channel.commercial_config.pools.len(), 1);
+        assert!(matches!(
+            channel.commercial_config.strategy,
+            CommercialStrategy::Themed { .. }
+        ));
+        assert_eq!(channel.commercial_config.deduplication.max_repeats, 0);
     }
 
     #[test]

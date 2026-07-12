@@ -26,6 +26,10 @@ struct Cli {
     #[arg(long)]
     index_only: bool,
 
+    /// Validate the configuration file and exit
+    #[arg(long)]
+    check_config: bool,
+
     /// Display schedule for a channel
     #[arg(long, value_name = "CHANNEL")]
     show_schedule: Option<String>,
@@ -57,12 +61,28 @@ async fn main() -> anyhow::Result<()> {
     let config = if config_path.exists() {
         info!("Loading configuration from {:?}", config_path);
         AppConfig::load(&config_path).await?
+    } else if cli.check_config {
+        anyhow::bail!("Configuration file not found: {:?}", config_path);
     } else {
         warn!("No configuration file found at {:?}", config_path);
         warn!("Creating default configuration...");
         create_default_config(&config_path).await?;
         AppConfig::load(&config_path).await?
     };
+
+    if cli.check_config {
+        // Parsing already succeeded (strict: unknown keys and tabs rejected);
+        // run the static lints and report.
+        let warnings = check_config(&config);
+        println!("{}: OK — {} channel(s)", config_path.display(), config.channels.len());
+        for w in &warnings {
+            println!("warning: {}", w);
+        }
+        if warnings.is_empty() {
+            println!("No warnings.");
+        }
+        return Ok(());
+    }
 
     info!("Loaded {} channels", config.channels.len());
 
@@ -137,6 +157,82 @@ async fn main() -> anyhow::Result<()> {
 
     db.close().await;
     Ok(())
+}
+
+/// Static configuration lints: conditions that parse fine but won't behave
+/// the way the config author probably intended. Returns human-readable warnings.
+fn check_config(config: &AppConfig) -> Vec<String> {
+    use std::collections::HashSet;
+    use whatson::core::channel::ScheduleTemplate;
+
+    let mut warnings = Vec::new();
+    let mut seen_ids: HashSet<&str> = HashSet::new();
+
+    for channel in &config.channels {
+        let id = channel.id.0.as_str();
+        if !seen_ids.insert(id) {
+            warnings.push(format!("duplicate channel id '{}'", id));
+        }
+
+        if channel.media_sources.is_empty() {
+            warnings.push(format!("channel '{}': no media_sources configured", id));
+        }
+        for source in &channel.media_sources {
+            if !source.path.exists() {
+                warnings.push(format!(
+                    "channel '{}': media source {:?} does not exist on this host",
+                    id, source.path
+                ));
+            }
+        }
+
+        // Commercial insertion is not wired into the schedule executor yet:
+        // the configuration parses but has no effect on playback.
+        if !channel.commercial_config.pools.is_empty() {
+            let mut msg = format!(
+                "channel '{}': commercials are configured but commercial insertion \
+                 is not implemented yet — pools are parsed and ignored",
+                id
+            );
+            if channel.block_duration().is_some() {
+                msg.push_str(
+                    "; episodes shorter than the fixed block leave dead air — \
+                     consider block_duration: \"auto\" until commercials land",
+                );
+            }
+            warnings.push(msg);
+        }
+
+        if let ScheduleTemplate::Serialized {
+            block_duration,
+            schedule,
+            ..
+        } = &channel.template
+        {
+            if schedule.is_empty() {
+                warnings.push(format!("channel '{}': serialized schedule has no days", id));
+            }
+            for (day, entries) in schedule {
+                if entries.is_empty() {
+                    warnings.push(format!("channel '{}': {:?} has an empty slot list", id, day));
+                } else if let Some(block) = block_duration {
+                    let slots_per_day = (86_400 / block.num_seconds().max(30)) as usize;
+                    if entries.len() < slots_per_day {
+                        warnings.push(format!(
+                            "channel '{}': {:?} fills {} of {} slots — remaining slots wrap \
+                             back to the start of the day's list",
+                            id,
+                            day,
+                            entries.len(),
+                            slots_per_day
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
+    warnings
 }
 
 /// Create default configuration file
