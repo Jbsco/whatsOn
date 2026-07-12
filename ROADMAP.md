@@ -108,6 +108,24 @@ Seamless episode-to-episode playback and real-time progress tracking.
 
 ### Planned
 
+- **Persistent Player Shell** (user-requested, high priority): keep ONE
+  always-mounted player across all navigation; the surrounding interface
+  transitions and resizes AROUND it (full on /player, docked/PIP on guide,
+  home, and queue) instead of killing and recreating the stream per page.
+  Requires moving pages under a router `#[layout]` shell (today each page
+  mounts its own `Layout`, remounting everything on navigation) plus a
+  global player signal (channel, mode) and CSS-driven placement. Fixes the
+  whole class of interruptions: guide PIP lacking fullscreen/volume, the
+  fullscreen button restarting the stream, mode changes dropping audio
+  unlock state.
+- **Subtitle/Audio Track Detection + UI Selection** (user-requested): the
+  server already probes every stream's tracks; expose them (e.g.
+  `GET /api/media/:id/tracks` or on the current-block payload) and add a
+  dropdown in the player UI to override the channel/queue default per
+  session — `?sub=<abs_index>&audio=<abs_index>` stream params piped to the
+  existing `-map`/burn-in logic. Handles multi-track releases (Yellow Subs /
+  English Subs / Signs) where the language-tag heuristic alone can't know
+  which the viewer wants.
 - **Full 24-Hour Schedule**: Currently generates ~4 hours ahead; should
   populate the entire day so the guide grid shows complete programming.
 - **EPG / Metadata Enrichment**: XMLTV import, episode descriptions,
