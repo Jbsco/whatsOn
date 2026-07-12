@@ -90,9 +90,19 @@ fi
 # 5. Atomic symlink flip
 ssh "$HOST" "ln -sfn '$REL' '$BASE/current.new' && mv -Tf '$BASE/current.new' '$BASE/current'"
 
-# 6. Restart (the one privileged step)
-echo "--> restarting whatson (sudo on $HOST)"
-ssh -t "$HOST" "sudo systemctl restart whatson"
+# 6. Restart. The service restarts itself via its viewer-guarded apply
+# endpoint (clean exit + systemd Restart=always brings up the NEW binary) —
+# no privileges needed. Falls back to privileged restart when the service
+# isn't running (first install) or the endpoint predates this mechanism.
+echo "--> restarting whatson (self-apply)"
+APPLY="$(ssh "$HOST" "curl -fs --max-time 5 -X POST 'http://127.0.0.1:${WHATSON_PORT:-3000}/api/config/apply?force=true'" || true)"
+case "$APPLY" in
+    *'"restarting":true'*) echo "    service restarting itself" ;;
+    *)
+        echo "    self-apply unavailable — falling back to privileged restart"
+        ssh -t "$HOST" "sudo systemctl restart whatson"
+        ;;
+esac
 
 # 6. Verify + prune old releases
 sleep 2
