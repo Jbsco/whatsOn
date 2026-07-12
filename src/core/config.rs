@@ -231,7 +231,10 @@ channels:
 
     #[test]
     fn test_unknown_channel_key_rejected() {
-        let yaml = VALID.replace("name: \"Test Channel\"", "name: \"Test Channel\"\n    nmae: \"typo\"");
+        let yaml = VALID.replace(
+            "name: \"Test Channel\"",
+            "name: \"Test Channel\"\n    nmae: \"typo\"",
+        );
         let err = AppConfig::from_yaml_str(&yaml).unwrap_err().to_string();
         assert!(err.contains("unknown field"), "got: {}", err);
     }
@@ -241,6 +244,10 @@ channels:
         let yaml = VALID.replace("      block_duration:", "\t\t\tblock_duration:");
         let err = AppConfig::from_yaml_str(&yaml).unwrap_err().to_string();
         assert!(err.contains("tab character"), "got: {}", err);
-        assert!(err.contains("use spaces") || err.contains("replace them with spaces"), "got: {}", err);
+        assert!(
+            err.contains("use spaces") || err.contains("replace them with spaces"),
+            "got: {}",
+            err
+        );
     }
 }

@@ -36,9 +36,9 @@ pub fn Header() -> Element {
                     active: matches!(current_route, Route::Guide {}),
                 }
                 NavLink {
-                    to: Route::Player {},
+                    to: Route::Player { channel: String::new() },
                     label: "Player",
-                    active: matches!(current_route, Route::Player {}),
+                    active: matches!(current_route, Route::Player { .. }),
                 }
                 NavLink {
                     to: Route::Queue {},

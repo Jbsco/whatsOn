@@ -75,10 +75,10 @@ async fn start_web_server(
         CoreConfig::load(&path).await?
     } else {
         println!("Warning: Config not found at {:?}, using defaults", path);
-        use whatson::core::channel::{Channel, ScheduleTemplate, CommercialConfig};
+        use chrono::Duration;
+        use whatson::core::channel::{Channel, CommercialConfig, ScheduleTemplate};
         use whatson::core::time::TimingConfig;
         use whatson::core::types::ChannelId;
-        use chrono::Duration;
 
         let default_channel = Channel {
             id: ChannelId::new("default"),

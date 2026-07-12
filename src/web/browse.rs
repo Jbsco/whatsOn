@@ -180,10 +180,16 @@ mod tests {
 
     #[test]
     fn under_root_confines_to_roots() {
-        let roots = vec![PathBuf::from("/mnt/media1/shows"), PathBuf::from("/mnt/media2/movies")];
+        let roots = vec![
+            PathBuf::from("/mnt/media1/shows"),
+            PathBuf::from("/mnt/media2/movies"),
+        ];
         // inside a root (and the root itself)
         assert!(under_root(Path::new("/mnt/media1/shows"), &roots));
-        assert!(under_root(Path::new("/mnt/media1/shows/Cowboy Bebop/ep1.mkv"), &roots));
+        assert!(under_root(
+            Path::new("/mnt/media1/shows/Cowboy Bebop/ep1.mkv"),
+            &roots
+        ));
         assert!(under_root(Path::new("/mnt/media2/movies/a.mkv"), &roots));
         // outside every root — must be rejected
         assert!(!under_root(Path::new("/etc/passwd"), &roots));

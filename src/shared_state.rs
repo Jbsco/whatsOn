@@ -16,6 +16,9 @@ use tokio::sync::{broadcast, RwLock};
 /// Channel id reserved for the ad-hoc playlist queue (not a configured channel)
 pub const QUEUE_CHANNEL_ID: &str = "queue";
 
+/// Generated schedules keyed by channel_id -> (date_key, blocks)
+pub type ScheduleCache = HashMap<String, (String, Vec<ScheduleBlock>)>;
+
 /// Shared application state that both web and GUI can access
 #[derive(Clone)]
 pub struct SharedAppState {
@@ -38,6 +41,11 @@ pub struct SharedAppState {
     /// Wakes the schedule executor to drop its cache and regenerate from a
     /// fresh DB read — lets a re-index apply live without a service restart.
     pub schedule_refresh: Arc<tokio::sync::Notify>,
+
+    /// Generated schedules keyed by channel_id -> (date_key, blocks). Written
+    /// by the executor, read by API handlers (e.g. the guide) so requests
+    /// never pay for a full library load + day regeneration.
+    pub schedule_cache: Arc<RwLock<ScheduleCache>>,
 
     /// Broadcast channel for real-time updates
     pub update_tx: broadcast::Sender<StateUpdate>,
@@ -86,7 +94,11 @@ impl PlaylistQueue {
             let end = started + head.media.duration.max(Duration::seconds(1));
             if now >= end {
                 self.items.pop_front();
-                self.current_started = if self.items.is_empty() { None } else { Some(end) };
+                self.current_started = if self.items.is_empty() {
+                    None
+                } else {
+                    Some(end)
+                };
             } else {
                 break;
             }
@@ -117,7 +129,11 @@ impl PlaylistQueue {
         };
         self.items.remove(pos);
         if pos == 0 {
-            self.current_started = if self.items.is_empty() { None } else { Some(now) };
+            self.current_started = if self.items.is_empty() {
+                None
+            } else {
+                Some(now)
+            };
         }
         true
     }
@@ -227,6 +243,7 @@ impl SharedAppState {
             queue: Arc::new(RwLock::new(PlaylistQueue::default())),
             active_streams: Arc::new(AtomicUsize::new(0)),
             schedule_refresh: Arc::new(tokio::sync::Notify::new()),
+            schedule_cache: Arc::new(RwLock::new(HashMap::new())),
             update_tx,
         }
     }
@@ -432,7 +449,11 @@ mod tests {
         q.set_pending_order(&[d, c, b], t0 + Duration::seconds(5));
         let snap = q.snapshot(t0 + Duration::seconds(5));
         let ids: Vec<_> = snap.iter().map(|i| i.media.id.0.as_str()).collect();
-        assert_eq!(ids, vec!["a", "d", "c", "b"], "head stays, pending reversed");
+        assert_eq!(
+            ids,
+            vec!["a", "d", "c", "b"],
+            "head stays, pending reversed"
+        );
     }
 
     #[test]

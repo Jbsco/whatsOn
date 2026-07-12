@@ -143,14 +143,15 @@ pub async fn get_queue(State(state): State<AppState>) -> Json<QueueResponse> {
     let started = queue.started_at();
     let items = queue.snapshot(now);
 
-    let current = items.first().zip(started).map(|(head, started)| {
-        QueueCurrentInfo {
+    let current = items
+        .first()
+        .zip(started)
+        .map(|(head, started)| QueueCurrentInfo {
             uid: head.uid,
             title: head.media.display_name(),
             duration_seconds: head.media.duration.num_seconds(),
             offset_seconds: (now - started).num_seconds().max(0),
-        }
-    });
+        });
 
     let pending = items
         .iter()
@@ -219,9 +220,10 @@ pub async fn enqueue_files(
 
         // Probe duration/metadata off the async runtime (ffprobe blocks).
         let probe_path = canon.clone();
-        let probed =
-            tokio::task::spawn_blocking(move || MetadataExtractor::extract_metadata_sync(&probe_path))
-                .await;
+        let probed = tokio::task::spawn_blocking(move || {
+            MetadataExtractor::extract_metadata_sync(&probe_path)
+        })
+        .await;
         let (duration, metadata) = match probed {
             Ok(Ok(v)) => v,
             _ => {
@@ -240,10 +242,7 @@ pub async fn enqueue_files(
 }
 
 /// PUT /api/queue/order — reorder the pending items to the given uid order
-pub async fn reorder(
-    State(state): State<AppState>,
-    Json(req): Json<ReorderRequest>,
-) -> StatusCode {
+pub async fn reorder(State(state): State<AppState>, Json(req): Json<ReorderRequest>) -> StatusCode {
     state
         .queue
         .write()
@@ -253,10 +252,7 @@ pub async fn reorder(
 }
 
 /// DELETE /api/queue/:uid — remove an item (removing the playing item skips it)
-pub async fn remove(
-    State(state): State<AppState>,
-    Path(uid): Path<u64>,
-) -> StatusCode {
+pub async fn remove(State(state): State<AppState>, Path(uid): Path<u64>) -> StatusCode {
     if state.queue.write().await.remove(uid, Utc::now()) {
         StatusCode::NO_CONTENT
     } else {

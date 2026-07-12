@@ -90,7 +90,11 @@ async fn main() -> anyhow::Result<()> {
         // Parsing already succeeded (strict: unknown keys and tabs rejected);
         // run the static lints and report.
         let warnings = check_config(&config);
-        println!("{}: OK — {} channel(s)", config_path.display(), config.channels.len());
+        println!(
+            "{}: OK — {} channel(s)",
+            config_path.display(),
+            config.channels.len()
+        );
         for w in &warnings {
             println!("warning: {}", w);
         }
@@ -226,21 +230,26 @@ fn check_config(config: &AppConfig) -> Vec<String> {
             }
         }
 
-        // Commercial insertion is not wired into the schedule executor yet:
-        // the configuration parses but has no effect on playback.
+        // Commercial pools: bumps play between programs on auto-duration
+        // channels. Fixed-grid gap-filling (timed breaks) is not implemented.
         if !channel.commercial_config.pools.is_empty() {
-            let mut msg = format!(
-                "channel '{}': commercials are configured but commercial insertion \
-                 is not implemented yet — pools are parsed and ignored",
-                id
-            );
             if channel.block_duration().is_some() {
-                msg.push_str(
-                    "; episodes shorter than the fixed block leave dead air — \
-                     consider block_duration: \"auto\" until commercials land",
-                );
+                warnings.push(format!(
+                    "channel '{}': commercial pools only take effect with \
+                     block_duration: \"auto\" (sequential scheduling) — fixed-grid \
+                     break insertion is not implemented; pools are ignored and \
+                     short episodes leave dead air",
+                    id
+                ));
             }
-            warnings.push(msg);
+            for pool in &channel.commercial_config.pools {
+                if !pool.path.exists() {
+                    warnings.push(format!(
+                        "channel '{}': commercial pool {:?} does not exist on this host",
+                        id, pool.path
+                    ));
+                }
+            }
         }
 
         if let ScheduleTemplate::Serialized {
@@ -254,7 +263,10 @@ fn check_config(config: &AppConfig) -> Vec<String> {
             }
             for (day, entries) in schedule {
                 if entries.is_empty() {
-                    warnings.push(format!("channel '{}': {:?} has an empty slot list", id, day));
+                    warnings.push(format!(
+                        "channel '{}': {:?} has an empty slot list",
+                        id, day
+                    ));
                 } else if let Some(block) = block_duration {
                     let slots_per_day = (86_400 / block.num_seconds().max(30)) as usize;
                     if entries.len() < slots_per_day {
@@ -308,7 +320,6 @@ async fn create_default_config(path: &PathBuf) -> anyhow::Result<()> {
 
     Ok(())
 }
-
 
 /// Display schedule for a channel
 async fn display_schedule(

@@ -179,9 +179,9 @@ async fn handle_client_message(
 mod tests {
     use super::*;
     use crate::core::media::MediaItem;
+    use crate::core::types::{BlockId, ChannelId};
     use crate::core::types::{MediaId, MediaType};
     use crate::schedule_engine::generator::ScheduleBlock;
-    use crate::core::types::{BlockId, ChannelId};
     use chrono::{Duration, Utc};
     use std::path::PathBuf;
 

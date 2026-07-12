@@ -35,7 +35,13 @@ impl ScheduleGenerator {
         }
     }
 
-    /// Generate 24-hour schedule for a channel starting from given time
+    /// Generate 24-hour schedule for a channel starting from given time.
+    ///
+    /// Fixed block_duration channels fill a wall-clock grid. Auto channels
+    /// chain blocks sized to their media (no dead air), inserting one bump
+    /// between programs when the channel has commercial pools. Auto channels
+    /// with a schedule_start anchor generate the BROADCAST day: the window
+    /// for date D is [D@anchor local, D+1@anchor local).
     pub fn generate_day_schedule(
         &self,
         channel_id: &ChannelId,
@@ -47,9 +53,52 @@ impl ScheduleGenerator {
             .find(|c| &c.id == channel_id)
             .ok_or_else(|| crate::WhatsOnError::ChannelNotFound(channel_id.to_string()))?;
 
+        let is_auto = channel.block_duration().is_none();
+
+        let (gen_start, gen_end) = match &channel.template {
+            ScheduleTemplate::Serialized {
+                schedule_start: Some(anchor),
+                block_duration: None,
+                ..
+            } => {
+                // Broadcast-day chain: block 0 airs at the local anchor time.
+                let local_date = start.with_timezone(&chrono::Local).date_naive();
+                let anchor_utc = chrono::Local
+                    .from_local_datetime(&local_date.and_time(*anchor))
+                    .earliest()
+                    .map(|dt| dt.with_timezone(&Utc))
+                    .unwrap_or(start);
+                (anchor_utc, anchor_utc + Duration::hours(24))
+            }
+            _ => (start, start + Duration::hours(24)),
+        };
+
+        let blocks = if is_auto {
+            self.generate_auto_chain(channel, gen_start, gen_end)
+        } else {
+            self.generate_fixed_grid(channel, gen_start, gen_end)
+        };
+
+        if blocks.is_empty() {
+            return Err(crate::WhatsOnError::Scheduling(format!(
+                "No schedulable media for channel '{}' — every slot failed",
+                channel.name
+            )));
+        }
+
+        Ok(blocks)
+    }
+
+    /// Fixed-duration grid: one block per wall-clock slot; an unresolvable
+    /// slot leaves a gap (the grid must stay aligned).
+    fn generate_fixed_grid(
+        &self,
+        channel: &Channel,
+        start: DateTime<Utc>,
+        end_time: DateTime<Utc>,
+    ) -> Vec<ScheduleBlock> {
         let mut blocks = Vec::new();
         let mut current_time = start;
-        let end_time = start + Duration::hours(24);
         let mut block_index = 0usize;
 
         while current_time < end_time {
@@ -73,14 +122,90 @@ impl ScheduleGenerator {
             block_index += 1;
         }
 
-        if blocks.is_empty() {
-            return Err(crate::WhatsOnError::Scheduling(format!(
-                "No schedulable media for channel '{}' — every slot failed",
-                channel.name
-            )));
+        blocks
+    }
+
+    /// Sequential chain: every block is sized to its media, back to back —
+    /// dead air is structurally impossible. One bump plays between programs
+    /// when the channel has commercial pools. An unresolvable entry is
+    /// skipped WITHOUT advancing time (the next entry starts immediately).
+    fn generate_auto_chain(
+        &self,
+        channel: &Channel,
+        start: DateTime<Utc>,
+        end_time: DateTime<Utc>,
+    ) -> Vec<ScheduleBlock> {
+        let bumps = self.pool_media(channel);
+        let mut blocks = Vec::new();
+        let mut current_time = start;
+        let mut content_index = 0usize;
+        let mut consecutive_failures = 0usize;
+
+        while current_time < end_time {
+            match self.generate_block(channel, current_time, content_index) {
+                Ok(block) => {
+                    consecutive_failures = 0;
+                    current_time = block.end_time;
+                    blocks.push(block);
+
+                    // One bump between programs (not past the day window)
+                    if !bumps.is_empty() && current_time < end_time {
+                        let bump = Self::pick_bump(&bumps, &channel.id, current_time);
+                        let bump_end = current_time + bump.duration.max(Duration::seconds(1));
+                        blocks.push(ScheduleBlock {
+                            id: BlockId::generate(),
+                            channel_id: channel.id.clone(),
+                            start_time: current_time,
+                            end_time: bump_end,
+                            primary_media: bump,
+                            fill_media: Vec::new(),
+                        });
+                        current_time = bump_end;
+                    }
+                }
+                Err(e) => {
+                    warn!(
+                        "Channel '{}': skipping entry {}: {}",
+                        channel.name, content_index, e
+                    );
+                    consecutive_failures += 1;
+                    // A full cycle of failures means nothing resolves — stop.
+                    if consecutive_failures > 500 {
+                        break;
+                    }
+                }
+            }
+            content_index += 1;
         }
 
-        Ok(blocks)
+        blocks
+    }
+
+    /// Media items in the channel's commercial pools (path-ordered)
+    fn pool_media(&self, channel: &Channel) -> Vec<&MediaItem> {
+        let pools = &channel.commercial_config.pools;
+        if pools.is_empty() {
+            return Vec::new();
+        }
+        let mut items: Vec<&MediaItem> = self
+            .media_library
+            .iter()
+            .filter(|m| pools.iter().any(|p| m.path.starts_with(&p.path)))
+            .collect();
+        items.sort_by(|a, b| a.path.cmp(&b.path));
+        items
+    }
+
+    /// Deterministic bump selection: hash of (channel, wall-clock start) —
+    /// stable across schedule regenerations, pseudo-random across slots.
+    fn pick_bump(bumps: &[&MediaItem], channel_id: &ChannelId, at: DateTime<Utc>) -> MediaItem {
+        use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash, Hasher};
+        let mut h = DefaultHasher::new();
+        channel_id.0.hash(&mut h);
+        at.timestamp().hash(&mut h);
+        let idx = (h.finish() as usize) % bumps.len();
+        bumps[idx].clone()
     }
 
     /// Generate a single schedule block
@@ -202,7 +327,13 @@ impl ScheduleGenerator {
                 max_duration,
             } => {
                 let slot_index = self.calculate_slot_index(channel, time);
-                self.find_movie(channel, *min_duration, *max_duration, slot_index, time.date_naive())
+                self.find_movie(
+                    channel,
+                    *min_duration,
+                    *max_duration,
+                    slot_index,
+                    time.date_naive(),
+                )
             }
         }
     }
@@ -214,7 +345,10 @@ impl ScheduleGenerator {
             .signed_duration_since(Utc.from_local_datetime(&day_start).unwrap())
             .num_seconds();
 
-        let block_secs = channel.block_duration().expect("calculate_slot_index called with auto block_duration").num_seconds();
+        let block_secs = channel
+            .block_duration()
+            .expect("calculate_slot_index called with auto block_duration")
+            .num_seconds();
         (seconds_since_midnight / block_secs) as usize
     }
 
@@ -543,7 +677,8 @@ mod tests {
             let block_dur = (block.end_time - block.start_time).num_seconds();
             let media_dur = block.primary_media.duration.num_seconds();
             assert_eq!(
-                block_dur, media_dur,
+                block_dur,
+                media_dur,
                 "Block duration {} != media duration {} for {}",
                 block_dur,
                 media_dur,
@@ -607,7 +742,10 @@ mod tests {
         assert_eq!(normalize_show_name("Sailor Moon"), "sailor-moon");
         assert_eq!(normalize_show_name("sailor-moon"), "sailor-moon");
         assert_eq!(normalize_show_name("Lupin III (2)"), "lupin-iii-2");
-        assert_eq!(normalize_show_name("Miss Kobayashi's Dragon Maid"), "miss-kobayashi-s-dragon-maid");
+        assert_eq!(
+            normalize_show_name("Miss Kobayashi's Dragon Maid"),
+            "miss-kobayashi-s-dragon-maid"
+        );
         assert_eq!(normalize_show_name("  __  "), "");
     }
 
@@ -645,6 +783,121 @@ mod tests {
         )
     }
 
+    fn make_auto_serialized(schedule: Vec<(Weekday, Vec<&str>)>, with_pool: bool) -> Channel {
+        let mut ch = make_serialized_channel(schedule);
+        if let ScheduleTemplate::Serialized { block_duration, .. } = &mut ch.template {
+            *block_duration = None;
+        }
+        if with_pool {
+            ch.commercial_config.pools = vec![crate::core::channel::CommercialPool {
+                path: PathBuf::from("/test/bumps"),
+                weight: 1.0,
+                tags: vec![],
+            }];
+            ch.media_sources.push(MediaSource {
+                path: PathBuf::from("/test/bumps"),
+                recursive: true,
+                patterns: vec![],
+            });
+        }
+        ch
+    }
+
+    #[test]
+    fn test_auto_chain_is_contiguous_no_dead_air() {
+        let channel =
+            make_auto_serialized(vec![(Weekday::Sunday, vec!["show-a", "show-b"])], false);
+        let media = vec![
+            make_episode_at("/test/media/Show A/a1.mkv", 1400),
+            make_episode_at("/test/media/Show B/b1.mkv", 1700),
+        ];
+        let generator = ScheduleGenerator::new(vec![channel], media);
+        let start = Utc.with_ymd_and_hms(2026, 2, 8, 0, 0, 0).unwrap(); // Sunday
+        let blocks = generator
+            .generate_day_schedule(&ChannelId::new("test-serialized"), start)
+            .unwrap();
+
+        assert!(!blocks.is_empty());
+        assert_eq!(blocks[0].start_time, start);
+        for w in blocks.windows(2) {
+            assert_eq!(
+                w[0].end_time, w[1].start_time,
+                "blocks must chain with no dead air"
+            );
+        }
+        // Every block is sized to its media, not a fixed grid
+        for b in &blocks {
+            assert_eq!(b.end_time - b.start_time, b.primary_media.duration);
+        }
+    }
+
+    #[test]
+    fn test_auto_chain_inserts_one_bump_between_programs() {
+        let channel = make_auto_serialized(vec![(Weekday::Sunday, vec!["show-a", "show-b"])], true);
+        let media = vec![
+            make_episode_at("/test/media/Show A/a1.mkv", 1400),
+            make_episode_at("/test/media/Show B/b1.mkv", 1700),
+            make_episode_at("/test/bumps/bump1.mp4", 15),
+            make_episode_at("/test/bumps/bump2.mp4", 12),
+        ];
+        let generator = ScheduleGenerator::new(vec![channel], media);
+        let start = Utc.with_ymd_and_hms(2026, 2, 8, 0, 0, 0).unwrap(); // Sunday
+        let blocks = generator
+            .generate_day_schedule(&ChannelId::new("test-serialized"), start)
+            .unwrap();
+
+        // Chain alternates program, bump, program, bump...
+        let is_bump = |b: &ScheduleBlock| b.primary_media.path.starts_with("/test/bumps");
+        assert!(!is_bump(&blocks[0]), "chain starts with a program");
+        for w in blocks.windows(2) {
+            assert_eq!(w[0].end_time, w[1].start_time, "contiguous with bumps");
+            assert!(
+                !(is_bump(&w[0]) && is_bump(&w[1])),
+                "never two bumps in a row"
+            );
+        }
+        assert!(blocks.iter().any(|b| is_bump(b)), "bumps present");
+
+        // Deterministic: regeneration yields the identical chain
+        let again = generator
+            .generate_day_schedule(&ChannelId::new("test-serialized"), start)
+            .unwrap();
+        assert_eq!(blocks.len(), again.len());
+        for (a, b) in blocks.iter().zip(again.iter()) {
+            assert_eq!(a.start_time, b.start_time);
+            assert_eq!(a.primary_media.path, b.primary_media.path);
+        }
+    }
+
+    #[test]
+    fn test_auto_chain_skips_unresolvable_entry_without_gap() {
+        let channel = make_auto_serialized(
+            vec![(Weekday::Sunday, vec!["show-a", "no-such-show", "show-b"])],
+            false,
+        );
+        let media = vec![
+            make_episode_at("/test/media/Show A/a1.mkv", 1400),
+            make_episode_at("/test/media/Show B/b1.mkv", 1700),
+        ];
+        let generator = ScheduleGenerator::new(vec![channel], media);
+        let start = Utc.with_ymd_and_hms(2026, 2, 8, 0, 0, 0).unwrap(); // Sunday
+        let blocks = generator
+            .generate_day_schedule(&ChannelId::new("test-serialized"), start)
+            .unwrap();
+
+        // The bad entry is skipped in-place: chain stays contiguous
+        for w in blocks.windows(2) {
+            assert_eq!(w[0].end_time, w[1].start_time);
+        }
+        // Both resolvable shows still air
+        assert!(blocks
+            .iter()
+            .any(|b| b.primary_media.path.to_string_lossy().contains("Show A")));
+        assert!(blocks
+            .iter()
+            .any(|b| b.primary_media.path.to_string_lossy().contains("Show B")));
+    }
+
     #[test]
     fn test_slug_matches_spaced_directory_name() {
         // "sailor-moon" slug must match ".../Sailor Moon/..." on disk
@@ -660,9 +913,11 @@ mod tests {
             .generate_day_schedule(&ChannelId::new("test-serialized"), start)
             .unwrap();
 
-        assert!(blocks
-            .iter()
-            .all(|b| b.primary_media.path.to_string_lossy().contains("Sailor Moon")));
+        assert!(blocks.iter().all(|b| b
+            .primary_media
+            .path
+            .to_string_lossy()
+            .contains("Sailor Moon")));
     }
 
     #[test]
@@ -688,10 +943,7 @@ mod tests {
     #[test]
     fn test_serialized_airings_advance_episodes() {
         // Two airings back-to-back in one day: second airing = next episode
-        let channel = make_serialized_channel(vec![(
-            Weekday::Sunday,
-            vec!["frieren", "frieren"],
-        )]);
+        let channel = make_serialized_channel(vec![(Weekday::Sunday, vec!["frieren", "frieren"])]);
         let media = vec![
             make_episode_at("/test/media/Frieren/Frieren - 01.mkv", 1400),
             make_episode_at("/test/media/Frieren/Frieren - 02.mkv", 1400),
@@ -709,7 +961,9 @@ mod tests {
         let eps = ["01", "02", "03"];
         let ep_of = |b: &ScheduleBlock| {
             let p = b.primary_media.path.to_string_lossy().to_string();
-            eps.iter().position(|e| p.contains(&format!("- {}.mkv", e))).unwrap()
+            eps.iter()
+                .position(|e| p.contains(&format!("- {}.mkv", e)))
+                .unwrap()
         };
         let first = ep_of(&blocks[0]);
         let second = ep_of(&blocks[1]);
@@ -741,7 +995,9 @@ mod tests {
         let eps = ["01", "02", "03"];
         let ep_of = |b: &ScheduleBlock| {
             let p = b.primary_media.path.to_string_lossy().to_string();
-            eps.iter().position(|e| p.contains(&format!("- {}.mkv", e))).unwrap()
+            eps.iter()
+                .position(|e| p.contains(&format!("- {}.mkv", e)))
+                .unwrap()
         };
         let e1 = ep_of(&b1[0]);
         let e2 = ep_of(&b2[0]);
@@ -815,10 +1071,8 @@ schedule:
     #[test]
     fn test_unresolvable_slot_skipped_not_fatal() {
         // A slug with no matching media must not abort the whole day
-        let channel = make_serialized_channel(vec![(
-            Weekday::Sunday,
-            vec!["frieren", "no-such-show"],
-        )]);
+        let channel =
+            make_serialized_channel(vec![(Weekday::Sunday, vec!["frieren", "no-such-show"])]);
         let media = vec![
             make_episode_at("/test/media/Frieren/Frieren - 01.mkv", 1400),
             make_episode_at("/test/media/Frieren/Frieren - 02.mkv", 1400),
@@ -836,13 +1090,20 @@ schedule:
             .iter()
             .all(|b| b.primary_media.path.to_string_lossy().contains("Frieren")));
         // Skipped slots leave gaps: fewer than the full 48 blocks
-        assert!(blocks.len() < 48, "expected skipped slots, got {}", blocks.len());
+        assert!(
+            blocks.len() < 48,
+            "expected skipped slots, got {}",
+            blocks.len()
+        );
     }
 
     #[test]
     fn test_all_slots_unresolvable_errors() {
         let channel = make_serialized_channel(vec![(Weekday::Sunday, vec!["no-such-show"])]);
-        let media = vec![make_episode_at("/test/media/Frieren/Frieren - 01.mkv", 1400)];
+        let media = vec![make_episode_at(
+            "/test/media/Frieren/Frieren - 01.mkv",
+            1400,
+        )];
         let generator = ScheduleGenerator::new(vec![channel], media);
 
         let start = Utc.with_ymd_and_hms(2026, 2, 8, 0, 0, 0).unwrap();
@@ -888,7 +1149,11 @@ schedule:
         // All blocks should be exactly 30 minutes (media is shorter than block)
         for block in &blocks {
             let block_dur = (block.end_time - block.start_time).num_seconds();
-            assert_eq!(block_dur, 1800, "Fixed block should be 30m (1800s), got {}s", block_dur);
+            assert_eq!(
+                block_dur, 1800,
+                "Fixed block should be 30m (1800s), got {}s",
+                block_dur
+            );
         }
     }
 }

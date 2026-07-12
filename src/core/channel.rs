@@ -22,7 +22,11 @@ pub enum ScheduleTemplate {
         /// Wall-clock time (server local) the broadcast day is anchored to,
         /// e.g. "07:00" — slot 0 plays at this time and hours before it belong
         /// to the previous day's lineup. None keeps UTC-midnight anchoring.
-        #[serde(default, with = "option_time_serde", skip_serializing_if = "Option::is_none")]
+        #[serde(
+            default,
+            with = "option_time_serde",
+            skip_serializing_if = "Option::is_none"
+        )]
         schedule_start: Option<chrono::NaiveTime>,
         /// Programming schedule per day
         schedule: HashMap<Weekday, Vec<String>>,
@@ -215,6 +219,21 @@ impl Channel {
             ScheduleTemplate::Marathon { block_duration } => *block_duration,
             ScheduleTemplate::Movies { min_duration, .. } => Some(*min_duration),
         }
+    }
+
+    /// True for auto-duration serialized channels anchored to a broadcast-day
+    /// sign-on: their generated day spans [anchor, anchor+24h) local rather
+    /// than the calendar day, so pre-anchor hours belong to the PREVIOUS
+    /// day's chain (the executor generates an extra day back to cover them).
+    pub fn is_broadcast_day_auto(&self) -> bool {
+        matches!(
+            &self.template,
+            ScheduleTemplate::Serialized {
+                schedule_start: Some(_),
+                block_duration: None,
+                ..
+            }
+        )
     }
 
     /// Check if this channel accepts movies/long content

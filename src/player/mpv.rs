@@ -51,9 +51,8 @@ impl MpvBackend {
         let mut response = String::new();
         reader.read_line(&mut response).await?;
 
-        serde_json::from_str(&response).map_err(|e| {
-            crate::WhatsOnError::Parse(format!("Failed to parse mpv response: {}", e))
-        })
+        serde_json::from_str(&response)
+            .map_err(|e| crate::WhatsOnError::Parse(format!("Failed to parse mpv response: {}", e)))
     }
 
     /// Send a command and ignore the response

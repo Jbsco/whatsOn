@@ -1,14 +1,14 @@
 //! Status panel components for the guide page
 
 use crate::frontend::platform;
-use dioxus::prelude::*;
 use chrono::Local;
+use dioxus::prelude::*;
 
 /// Current time display with live updating
 #[component]
 pub fn TimeDisplay() -> Element {
     let mut current_time = use_signal(Local::now);
-    
+
     // Update every second
     use_effect(move || {
         spawn(async move {
@@ -18,10 +18,10 @@ pub fn TimeDisplay() -> Element {
             }
         });
     });
-    
+
     let time_str = current_time.read().format("%H:%M").to_string();
     let date_str = current_time.read().format("%A, %B %d").to_string();
-    
+
     rsx! {
         div {
             class: "status-section time-section",
@@ -72,7 +72,7 @@ pub fn ChannelStatus(
     let show = show_name.unwrap_or_else(|| "--".to_string());
     let progress = progress_percent.unwrap_or(0.0);
     let time = time_info.unwrap_or_else(|| "--:-- / --:--".to_string());
-    
+
     rsx! {
         div {
             class: "status-section channel-status",
