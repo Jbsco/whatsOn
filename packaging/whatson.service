@@ -23,7 +23,9 @@ WorkingDirectory=/var/lib/whatson
 StateDirectory=whatson
 Environment=WHATSON_LOG=info
 
-Restart=on-failure
+# `always` so the config-apply endpoint can exit(0) and come back with the
+# new configuration (systemctl stop/restart still behave normally).
+Restart=always
 RestartSec=3s
 TimeoutStopSec=15s
 
@@ -32,7 +34,9 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=read-only
-ReadWritePaths=/var/lib/whatson
+# /etc/whatson writable: the in-GUI channel builder saves the config there
+# (owned by the service user; backed up + atomically replaced on save).
+ReadWritePaths=/var/lib/whatson /etc/whatson
 ProtectControlGroups=true
 ProtectKernelTunables=true
 RestrictSUIDSGID=true

@@ -462,6 +462,144 @@ pub async fn get_tracks(channel_id: String) -> Result<TracksInfo, ApiError> {
     })
 }
 
+// ── Config API (channel builder) ────────────────────────────────────────────
+
+/// Validation/save outcome shared by the builder endpoints
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+pub struct ConfigCheck {
+    #[serde(default)]
+    pub ok: bool,
+    #[serde(default)]
+    pub saved: bool,
+    #[serde(default)]
+    pub errors: Vec<String>,
+    #[serde(default)]
+    pub warnings: Vec<String>,
+    #[serde(default)]
+    pub restart_required: bool,
+}
+
+/// Fetch the live configuration (typed — same structs as the server)
+pub async fn get_config() -> Result<crate::core::config::AppConfig, ApiError> {
+    let client = reqwest::Client::new();
+    let url = format!("{}/api/config", api_base_url());
+    let response = client
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| ApiError::Request(e.to_string()))?;
+    if !response.status().is_success() {
+        return Err(ApiError::Request(format!("status: {}", response.status())));
+    }
+    response
+        .json::<crate::core::config::AppConfig>()
+        .await
+        .map_err(|e| ApiError::Parse(e.to_string()))
+}
+
+/// Lint a proposed config without writing it
+pub async fn validate_config(
+    config: &crate::core::config::AppConfig,
+) -> Result<ConfigCheck, ApiError> {
+    let client = reqwest::Client::new();
+    let url = format!("{}/api/config/validate", api_base_url());
+    let response = client
+        .post(&url)
+        .json(config)
+        .send()
+        .await
+        .map_err(|e| ApiError::Request(e.to_string()))?;
+    response
+        .json::<ConfigCheck>()
+        .await
+        .map_err(|e| ApiError::Parse(e.to_string()))
+}
+
+/// Validate + write the config file on the server
+pub async fn save_config(config: &crate::core::config::AppConfig) -> Result<ConfigCheck, ApiError> {
+    let client = reqwest::Client::new();
+    let url = format!("{}/api/config", api_base_url());
+    let response = client
+        .put(&url)
+        .json(config)
+        .send()
+        .await
+        .map_err(|e| ApiError::Request(e.to_string()))?;
+    if !response.status().is_success() {
+        return Err(ApiError::Request(format!("status: {}", response.status())));
+    }
+    response
+        .json::<ConfigCheck>()
+        .await
+        .map_err(|e| ApiError::Parse(e.to_string()))
+}
+
+/// Viewer-guarded restart so the saved config loads. Returns the message.
+pub async fn apply_config(force: bool) -> Result<(bool, String), ApiError> {
+    let client = reqwest::Client::new();
+    let url = format!("{}/api/config/apply?force={}", api_base_url(), force);
+    let response = client
+        .post(&url)
+        .send()
+        .await
+        .map_err(|e| ApiError::Request(e.to_string()))?;
+    let v: Value = response
+        .json()
+        .await
+        .map_err(|e| ApiError::Parse(e.to_string()))?;
+    Ok((
+        v["restarting"].as_bool().unwrap_or(false),
+        v["message"].as_str().unwrap_or("").to_string(),
+    ))
+}
+
+/// Preview how a slug resolves against the library for the given sources
+pub async fn slug_preview(
+    slug: String,
+    media_sources: &[crate::core::media::MediaSource],
+) -> Result<String, ApiError> {
+    let client = reqwest::Client::new();
+    let url = format!("{}/api/config/slug-preview", api_base_url());
+    let response = client
+        .post(&url)
+        .json(&serde_json::json!({ "slug": slug, "media_sources": media_sources }))
+        .send()
+        .await
+        .map_err(|e| ApiError::Request(e.to_string()))?;
+    let v: Value = response
+        .json()
+        .await
+        .map_err(|e| ApiError::Parse(e.to_string()))?;
+    let files = v["files"].as_u64().unwrap_or(0);
+    let rank = v["rank"].as_str().unwrap_or("miss");
+    let dirs: Vec<String> = v["dirs"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|d| {
+                    Some(format!(
+                        "{} [{}]",
+                        d[0].as_str()?,
+                        d[1].as_u64().unwrap_or(0)
+                    ))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(if files == 0 {
+        "✗ no matches".to_string()
+    } else if dirs.len() > 1 {
+        format!(
+            "⚠ AMBIGUOUS ({} files, {}): {}",
+            files,
+            rank,
+            dirs.join(", ")
+        )
+    } else {
+        format!("✓ {} files ({}) → {}", files, rank, dirs.join(""))
+    })
+}
+
 /// Minimal query-string encoder (spaces + a few reserved chars) — avoids
 /// pulling a urlencoding crate for one call site.
 fn urlencoding_lite(s: &str) -> String {

@@ -904,20 +904,515 @@ fn format_hms(total: i64) -> String {
     }
 }
 
-/// Configuration page
+/// Channel builder: edit the live configuration from the GUI. Loads the
+/// typed config, edits round-trip through serde (fields the UI doesn't
+/// surface pass through untouched), validates server-side, saves with backup,
+/// and applies via the viewer-guarded restart.
 #[component]
 pub fn Config() -> Element {
+    use crate::core::channel::{Channel as CoreChannel, ScheduleTemplate};
+    use crate::core::config::AppConfig as CoreConfig;
+    use crate::core::media::MediaSource;
+    use crate::core::types::ChannelId;
+
+    let mut cfg = use_signal(|| Option::<CoreConfig>::None);
+    let mut status = use_signal(String::new);
+    let mut issues = use_signal(Vec::<String>::new);
+    let mut preview = use_signal(String::new);
+    let mut preview_slug = use_signal(String::new);
+    let mut confirm_apply = use_signal(|| false);
+
+    use_future(move || async move {
+        match api::get_config().await {
+            Ok(c) => cfg.set(Some(c)),
+            Err(e) => status.set(format!("Failed to load config: {}", e)),
+        }
+    });
+
     rsx! {
         Layout {
             main {
-                class: "config",
+                class: "config config-builder",
 
-                section {
-                    class: "welcome",
-                    h2 { "Configuration" }
-                    p { "Configuration panel coming soon with Dioxus!" }
+                div {
+                    class: "builder-toolbar",
+                    h2 { "Channel Builder" }
+                    button {
+                        class: "btn btn-small",
+                        onclick: move |_| {
+                            spawn(async move {
+                                let Some(c) = cfg.read().clone() else { return };
+                                match api::validate_config(&c).await {
+                                    Ok(r) => {
+                                        let mut list = r.errors.clone();
+                                        list.extend(r.warnings.clone());
+                                        status.set(if r.ok { "Valid ✓".into() } else { "Errors found".into() });
+                                        issues.set(list);
+                                    }
+                                    Err(e) => status.set(format!("Validate failed: {}", e)),
+                                }
+                            });
+                        },
+                        "Validate"
+                    }
+                    button {
+                        class: "btn btn-small",
+                        onclick: move |_| {
+                            spawn(async move {
+                                let Some(c) = cfg.read().clone() else { return };
+                                match api::save_config(&c).await {
+                                    Ok(r) => {
+                                        let mut list = r.errors.clone();
+                                        list.extend(r.warnings.clone());
+                                        issues.set(list);
+                                        status.set(if r.saved {
+                                            "Saved ✓ — Apply to make it live".into()
+                                        } else {
+                                            "NOT saved — fix errors".into()
+                                        });
+                                    }
+                                    Err(e) => status.set(format!("Save failed: {}", e)),
+                                }
+                            });
+                        },
+                        "Save"
+                    }
+                    if confirm_apply() {
+                        button {
+                            class: "btn btn-small btn-danger",
+                            onclick: move |_| {
+                                confirm_apply.set(false);
+                                spawn(async move {
+                                    match api::apply_config(false).await {
+                                        Ok((_, msg)) => status.set(msg),
+                                        Err(e) => status.set(format!("Apply failed: {}", e)),
+                                    }
+                                });
+                            },
+                            "Confirm restart"
+                        }
+                        button {
+                            class: "btn btn-small btn-ghost",
+                            onclick: move |_| confirm_apply.set(false),
+                            "Cancel"
+                        }
+                    } else {
+                        button {
+                            class: "btn btn-small",
+                            title: "Restart the service to load the saved config (refuses while viewers are streaming)",
+                            onclick: move |_| confirm_apply.set(true),
+                            "Apply (restart)"
+                        }
+                    }
+                    span { class: "builder-status", "{status}" }
+                }
+
+                if !issues.read().is_empty() {
+                    ul {
+                        class: "builder-issues",
+                        for w in issues.read().iter() {
+                            li { "{w}" }
+                        }
+                    }
+                }
+
+                match cfg.read().as_ref() {
+                    None => rsx! { p { class: "loading", "Loading configuration…" } },
+                    Some(config) => {
+                        let channels = config.channels.clone();
+                        rsx! {
+                            // Slug preview scratchpad (checks against channel 0's sources
+                            // unless a channel card's own checker is used)
+                            div {
+                                class: "builder-slugcheck",
+                                input {
+                                    r#type: "text",
+                                    placeholder: "Test a slug (e.g. cowboy-bebop)…",
+                                    value: "{preview_slug}",
+                                    oninput: move |e| preview_slug.set(e.value()),
+                                }
+                                button {
+                                    class: "btn btn-small",
+                                    onclick: move |_| {
+                                        spawn(async move {
+                                            let slug = preview_slug.read().clone();
+                                            let sources = cfg.read().as_ref()
+                                                .and_then(|c| c.channels.first())
+                                                .map(|ch| ch.media_sources.clone())
+                                                .unwrap_or_default();
+                                            match api::slug_preview(slug, &sources).await {
+                                                Ok(r) => preview.set(r),
+                                                Err(e) => preview.set(format!("check failed: {}", e)),
+                                            }
+                                        });
+                                    },
+                                    "Check slug"
+                                }
+                                span { class: "builder-preview", "{preview}" }
+                            }
+
+                            for (ci, ch) in channels.iter().enumerate() {
+                                ChannelCard {
+                                    key: "{ci}-{ch.id.0}",
+                                    index: ci,
+                                    cfg: cfg,
+                                }
+                            }
+
+                            button {
+                                class: "btn",
+                                onclick: move |_| {
+                                    if let Some(c) = cfg.write().as_mut() {
+                                        let n = c.channels.len() + 1;
+                                        let mut nc = CoreChannel::new(
+                                            ChannelId::new(format!("channel-{}", n)),
+                                            format!("New Channel {}", n),
+                                            ScheduleTemplate::Marathon { block_duration: None },
+                                        );
+                                        nc.media_sources.push(MediaSource::new(
+                                            std::path::PathBuf::from("/mnt/media1/shows"),
+                                        ));
+                                        c.channels.push(nc);
+                                    }
+                                },
+                                "➕ Add channel"
+                            }
+
+                            p {
+                                class: "builder-note",
+                                "Edits round-trip: settings not shown here (timing, dedup, aliases…) are preserved. Save writes the YAML (previous file kept as .bak); Apply restarts the service — it refuses while anyone is streaming."
+                            }
+                        }
+                    }
                 }
             }
         }
     }
+}
+
+/// One channel's editor card
+#[component]
+fn ChannelCard(index: usize, cfg: Signal<Option<crate::core::config::AppConfig>>) -> Element {
+    use crate::core::channel::ScheduleTemplate;
+    use crate::core::types::Weekday;
+
+    const DAYS: [(Weekday, &str); 7] = [
+        (Weekday::Monday, "monday"),
+        (Weekday::Tuesday, "tuesday"),
+        (Weekday::Wednesday, "wednesday"),
+        (Weekday::Thursday, "thursday"),
+        (Weekday::Friday, "friday"),
+        (Weekday::Saturday, "saturday"),
+        (Weekday::Sunday, "sunday"),
+    ];
+
+    let mut expanded = use_signal(|| false);
+    let mut card_preview = use_signal(String::new);
+
+    let Some(snapshot) = cfg
+        .read()
+        .as_ref()
+        .and_then(|c| c.channels.get(index))
+        .cloned()
+    else {
+        return rsx! {};
+    };
+    let (ttype, block_dur, sched_start, schedule) = match &snapshot.template {
+        ScheduleTemplate::Serialized {
+            block_duration,
+            schedule_start,
+            schedule,
+        } => (
+            "serialized",
+            block_duration
+                .map(|d| format!("{}m", d.num_minutes()))
+                .unwrap_or_else(|| "auto".into()),
+            schedule_start
+                .map(|t| t.format("%H:%M").to_string())
+                .unwrap_or_default(),
+            Some(schedule.clone()),
+        ),
+        ScheduleTemplate::Marathon { block_duration } => (
+            "marathon",
+            block_duration
+                .map(|d| format!("{}m", d.num_minutes()))
+                .unwrap_or_else(|| "auto".into()),
+            String::new(),
+            None,
+        ),
+        ScheduleTemplate::Movies { .. } => ("movies", String::new(), String::new(), None),
+    };
+
+    rsx! {
+        section {
+            class: "channel-card",
+            div {
+                class: "channel-card-head",
+                onclick: move |_| expanded.set(!expanded()),
+                span { class: "cc-caret", if expanded() { "▾" } else { "▸" } }
+                b { "{snapshot.name}" }
+                span { class: "cc-id", "{snapshot.id.0}" }
+                span { class: "cc-type", "{ttype}" }
+            }
+
+            if expanded() {
+                div {
+                    class: "channel-card-body",
+
+                    div { class: "cc-row",
+                        label { "Name" }
+                        input {
+                            value: "{snapshot.name}",
+                            oninput: move |e| {
+                                if let Some(c) = cfg.write().as_mut() {
+                                    if let Some(ch) = c.channels.get_mut(index) { ch.name = e.value(); }
+                                }
+                            },
+                        }
+                        label { "Id" }
+                        input {
+                            value: "{snapshot.id.0}",
+                            oninput: move |e| {
+                                if let Some(c) = cfg.write().as_mut() {
+                                    if let Some(ch) = c.channels.get_mut(index) { ch.id.0 = e.value(); }
+                                }
+                            },
+                        }
+                    }
+                    div { class: "cc-row",
+                        label { "Audio lang" }
+                        input {
+                            value: snapshot.audio_language.clone().unwrap_or_default(),
+                            placeholder: "jpn",
+                            oninput: move |e| {
+                                if let Some(c) = cfg.write().as_mut() {
+                                    if let Some(ch) = c.channels.get_mut(index) {
+                                        let v = e.value();
+                                        ch.audio_language = if v.is_empty() { None } else { Some(v) };
+                                    }
+                                }
+                            },
+                        }
+                        label { "Sub lang" }
+                        input {
+                            value: snapshot.subtitle_language.clone().unwrap_or_default(),
+                            placeholder: "eng",
+                            oninput: move |e| {
+                                if let Some(c) = cfg.write().as_mut() {
+                                    if let Some(ch) = c.channels.get_mut(index) {
+                                        let v = e.value();
+                                        ch.subtitle_language = if v.is_empty() { None } else { Some(v) };
+                                    }
+                                }
+                            },
+                        }
+                    }
+
+                    if ttype != "movies" {
+                        div { class: "cc-row",
+                            label { "Block" }
+                            input {
+                                value: "{block_dur}",
+                                placeholder: "auto or 30m",
+                                title: "auto = sequential natural durations (recommended)",
+                                oninput: move |e| {
+                                    if let Some(c) = cfg.write().as_mut() {
+                                        if let Some(ch) = c.channels.get_mut(index) {
+                                            let v = e.value();
+                                            let parsed = if v.trim() == "auto" || v.trim().is_empty() {
+                                                None
+                                            } else {
+                                                v.trim().strip_suffix('m')
+                                                    .and_then(|n| n.parse::<i64>().ok())
+                                                    .map(chrono::Duration::minutes)
+                                            };
+                                            match &mut ch.template {
+                                                ScheduleTemplate::Serialized { block_duration, .. }
+                                                | ScheduleTemplate::Marathon { block_duration } => {
+                                                    *block_duration = parsed;
+                                                }
+                                                _ => {}
+                                            }
+                                        }
+                                    }
+                                },
+                            }
+                            if ttype == "serialized" {
+                                label { "Sign-on" }
+                                input {
+                                    value: "{sched_start}",
+                                    placeholder: "07:00 (blank = midnight)",
+                                    oninput: move |e| {
+                                        if let Some(c) = cfg.write().as_mut() {
+                                            if let Some(ch) = c.channels.get_mut(index) {
+                                                if let ScheduleTemplate::Serialized { schedule_start, .. } = &mut ch.template {
+                                                    *schedule_start = chrono::NaiveTime::parse_from_str(&e.value(), "%H:%M").ok();
+                                                }
+                                            }
+                                        }
+                                    },
+                                }
+                            }
+                        }
+                    }
+
+                    // Media sources: one path per line; lines starting with "!"
+                    // become excludes of the source above them
+                    div { class: "cc-col",
+                        label { "Media sources (one path per line; \"!text\" lines exclude paths containing text)" }
+                        textarea {
+                            rows: 4,
+                            value: sources_to_text(&snapshot.media_sources),
+                            oninput: move |e| {
+                                if let Some(c) = cfg.write().as_mut() {
+                                    if let Some(ch) = c.channels.get_mut(index) {
+                                        ch.media_sources = text_to_sources(&e.value());
+                                    }
+                                }
+                            },
+                        }
+                    }
+
+                    // Bump pool
+                    div { class: "cc-row",
+                        label { "Bump pool" }
+                        input {
+                            value: snapshot.commercial_config.pools.first()
+                                .map(|p| p.path.to_string_lossy().to_string())
+                                .unwrap_or_default(),
+                            placeholder: "/mnt/media2/bumps (blank = none)",
+                            oninput: move |e| {
+                                if let Some(c) = cfg.write().as_mut() {
+                                    if let Some(ch) = c.channels.get_mut(index) {
+                                        let v = e.value();
+                                        if v.trim().is_empty() {
+                                            ch.commercial_config.pools.clear();
+                                        } else if let Some(p) = ch.commercial_config.pools.first_mut() {
+                                            p.path = std::path::PathBuf::from(v.trim());
+                                        } else {
+                                            ch.commercial_config.pools.push(
+                                                crate::core::channel::CommercialPool {
+                                                    path: std::path::PathBuf::from(v.trim()),
+                                                    weight: 1.0,
+                                                    tags: Vec::new(),
+                                                },
+                                            );
+                                        }
+                                    }
+                                }
+                            },
+                        }
+                    }
+
+                    // Day schedules (serialized only)
+                    if let Some(schedule) = schedule {
+                        for (day, label) in DAYS {
+                            {
+                                let text = schedule.get(&day)
+                                    .map(|v| v.join(" "))
+                                    .unwrap_or_default();
+                                rsx! {
+                                    div { class: "cc-col",
+                                        label { "{label}" }
+                                        textarea {
+                                            rows: 2,
+                                            placeholder: "slugs separated by spaces",
+                                            value: "{text}",
+                                            oninput: move |e| {
+                                                if let Some(c) = cfg.write().as_mut() {
+                                                    if let Some(ch) = c.channels.get_mut(index) {
+                                                        if let ScheduleTemplate::Serialized { schedule, .. } = &mut ch.template {
+                                                            let slugs: Vec<String> = e.value()
+                                                                .split_whitespace()
+                                                                .map(String::from)
+                                                                .collect();
+                                                            if slugs.is_empty() {
+                                                                schedule.remove(&day);
+                                                            } else {
+                                                                schedule.insert(day, slugs);
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            },
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Per-card slug check against THIS channel's sources
+                    div { class: "cc-row",
+                        input {
+                            r#type: "text",
+                            placeholder: "check a slug against this channel…",
+                            onchange: move |e| {
+                                let slug = e.value();
+                                spawn(async move {
+                                    let sources = cfg.read().as_ref()
+                                        .and_then(|c| c.channels.get(index))
+                                        .map(|ch| ch.media_sources.clone())
+                                        .unwrap_or_default();
+                                    match api::slug_preview(slug, &sources).await {
+                                        Ok(r) => card_preview.set(r),
+                                        Err(e2) => card_preview.set(format!("check failed: {}", e2)),
+                                    }
+                                });
+                            },
+                        }
+                        span { class: "builder-preview", "{card_preview}" }
+                    }
+
+                    button {
+                        class: "btn btn-small btn-danger",
+                        onclick: move |_| {
+                            if let Some(c) = cfg.write().as_mut() {
+                                if index < c.channels.len() {
+                                    c.channels.remove(index);
+                                }
+                            }
+                        },
+                        "Delete channel"
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Render sources as editable text: path lines, "!exclude" lines beneath
+fn sources_to_text(sources: &[crate::core::media::MediaSource]) -> String {
+    let mut out = String::new();
+    for s in sources {
+        out.push_str(&s.path.to_string_lossy());
+        out.push('\n');
+        for e in &s.exclude {
+            out.push('!');
+            out.push_str(e);
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// Parse the textarea back into sources
+fn text_to_sources(text: &str) -> Vec<crate::core::media::MediaSource> {
+    let mut out: Vec<crate::core::media::MediaSource> = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if let Some(excl) = line.strip_prefix('!') {
+            if let Some(last) = out.last_mut() {
+                last.exclude.push(excl.trim().to_string());
+            }
+        } else {
+            out.push(crate::core::media::MediaSource::new(
+                std::path::PathBuf::from(line),
+            ));
+        }
+    }
+    out
 }

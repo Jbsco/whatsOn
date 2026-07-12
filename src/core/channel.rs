@@ -59,8 +59,9 @@ mod duration_serde {
     where
         S: Serializer,
     {
-        let seconds = duration.num_seconds();
-        serializer.serialize_i64(seconds)
+        // Emit the same string form the deserializer accepts — a bare
+        // integer round-trips into a parse error on reload.
+        serializer.serialize_str(&format!("{}s", duration.num_seconds()))
     }
 
     pub fn deserialize<'de, D>(deserializer: D) -> Result<Duration, D::Error>
@@ -116,7 +117,7 @@ mod option_duration_serde {
     {
         match duration {
             None => serializer.serialize_str("auto"),
-            Some(d) => serializer.serialize_i64(d.num_seconds()),
+            Some(d) => serializer.serialize_str(&format!("{}s", d.num_seconds())),
         }
     }
 

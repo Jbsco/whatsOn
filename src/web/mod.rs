@@ -7,6 +7,7 @@
 
 pub mod api;
 pub mod browse;
+pub mod config_api;
 pub mod handlers;
 pub mod queue;
 pub mod streaming;
@@ -48,6 +49,22 @@ fn create_router(state: AppState) -> Router {
         .route(
             "/api/schedule/refresh",
             axum::routing::post(api::refresh_schedule),
+        )
+        .route(
+            "/api/config",
+            get(config_api::get_config).put(config_api::put_config),
+        )
+        .route(
+            "/api/config/validate",
+            axum::routing::post(config_api::validate_config),
+        )
+        .route(
+            "/api/config/apply",
+            axum::routing::post(config_api::apply_config),
+        )
+        .route(
+            "/api/config/slug-preview",
+            axum::routing::post(config_api::slug_preview),
         )
         .route("/api/channels", get(api::list_channels))
         .route("/api/channels/:channel_id/schedule", get(api::get_schedule))
