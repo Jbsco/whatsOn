@@ -43,8 +43,9 @@ static CPU_TRANSCODE_SLOTS: LazyLock<Semaphore> = LazyLock::new(|| Semaphore::ne
 /// Query parameters for the stream endpoint
 #[derive(Debug, Deserialize, Default)]
 pub struct StreamParams {
-    /// Cache-busting retry counter (from VideoPlayer)
-    pub r: Option<u32>,
+    /// Cache-buster (the player sends Date.now() — must hold ms epochs;
+    /// as a u32 this overflowed and axum 400'd EVERY transition reload)
+    pub r: Option<u64>,
     /// Force full transcode (for mobile compatibility testing)
     pub transcode: Option<String>,
     /// Output format: "mp4" (default fMP4), "ts" (MPEG-TS), or "webm"
@@ -167,7 +168,10 @@ fn analyze_transcode_needs(streams: &[ProbeStream]) -> (bool, bool) {
         .find(|s| s.codec_type == "audio")
         .map(|s| {
             let codec = s.codec_name.as_deref().unwrap_or("");
-            !matches!(codec, "aac" | "mp3" | "opus")
+            // AAC only: MP3 copied from AVI yields malformed packets in
+            // fMP4 (silent, undecodable audio); Opus-in-MP4 is spotty.
+            // Audio transcode is cheap — reliability wins.
+            !matches!(codec, "aac")
         })
         .unwrap_or(true);
 
@@ -522,7 +526,7 @@ pub async fn stream_channel(
             .find(|s| s.index == idx)
             .map(|s| {
                 let codec = s.codec_name.as_deref().unwrap_or("");
-                !matches!(codec, "aac" | "mp3" | "opus")
+                !matches!(codec, "aac")
             })
             .unwrap_or(needs_audio_transcode)
     } else {
