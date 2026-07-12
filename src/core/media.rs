@@ -132,6 +132,59 @@ impl MediaSource {
         }
     }
 
+    /// True when this source is a playlist FILE (.mpcpl/.m3u/.m3u8) rather
+    /// than a directory: the source's media = the files the playlist lists,
+    /// matched by BASENAME against the playlist's own directory tree (MPC-HC
+    /// playlists carry absolute Windows paths from the authoring machine —
+    /// basenames are the portable identity).
+    pub fn is_playlist(&self) -> bool {
+        matches!(
+            self.path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.to_lowercase())
+                .as_deref(),
+            Some("mpcpl") | Some("m3u") | Some("m3u8")
+        )
+    }
+
+    /// Parse the playlist into lowercase entry basenames. Supports MPC-HC
+    /// `.mpcpl` (lines `N,filename,PATH`) and `.m3u`/`.m3u8` (path lines).
+    pub fn playlist_basenames(&self) -> std::collections::HashSet<String> {
+        let mut out = std::collections::HashSet::new();
+        let Ok(text) = std::fs::read_to_string(&self.path) else {
+            return out;
+        };
+        let is_mpcpl = self
+            .path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.eq_ignore_ascii_case("mpcpl"))
+            .unwrap_or(false);
+        for line in text.lines() {
+            let line = line.trim();
+            let entry = if is_mpcpl {
+                let mut parts = line.splitn(3, ',');
+                match (parts.next(), parts.next(), parts.next()) {
+                    (_, Some("filename"), Some(path)) => Some(path),
+                    _ => None,
+                }
+            } else if !line.is_empty() && !line.starts_with('#') {
+                Some(line)
+            } else {
+                None
+            };
+            if let Some(e) = entry {
+                if let Some(base) = e.rsplit(['\\', '/']).next() {
+                    if !base.is_empty() {
+                        out.insert(base.to_lowercase());
+                    }
+                }
+            }
+        }
+        out
+    }
+
     /// True if `path` trips one of this source's exclude strings
     pub fn is_excluded(&self, path: &std::path::Path) -> bool {
         if self.exclude.is_empty() {
