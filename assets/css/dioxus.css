@@ -1158,3 +1158,17 @@ main.config {
     color: #fff;
 }
 .btn-danger:hover { background: var(--danger-hover, #c44); }
+.queue-item-row {
+    cursor: grab;
+}
+.queue-item-row.dragging {
+    opacity: 0.5;
+    background: var(--accent-dim, rgba(80,140,255,0.12));
+}
+.drag-handle {
+    color: var(--text-muted, #777);
+    cursor: grab;
+    user-select: none;
+    font-size: 1.1rem;
+    line-height: 1;
+}

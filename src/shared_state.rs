@@ -96,6 +96,34 @@ impl PlaylistQueue {
         true
     }
 
+    /// Reorder the pending items (everything after the now-playing head) to
+    /// match `order` (a list of uids). The head is never moved — it's on
+    /// screen. Uids not present are ignored; pending items omitted from
+    /// `order` keep their relative order and are appended after the listed
+    /// ones. Sending the full desired order makes this idempotent and
+    /// robust against races with concurrent add/remove.
+    pub fn set_pending_order(&mut self, order: &[u64], now: DateTime<Utc>) {
+        self.sync(now);
+        if self.items.len() <= 1 {
+            return;
+        }
+        let head = self.items.pop_front().unwrap();
+        let mut remaining: Vec<QueueItem> = self.items.drain(..).collect();
+
+        let mut reordered: VecDeque<QueueItem> = VecDeque::with_capacity(remaining.len() + 1);
+        reordered.push_back(head);
+        for uid in order {
+            if let Some(pos) = remaining.iter().position(|i| i.uid == *uid) {
+                reordered.push_back(remaining.remove(pos));
+            }
+        }
+        // Any pending item not named in `order` keeps its relative position
+        for item in remaining {
+            reordered.push_back(item);
+        }
+        self.items = reordered;
+    }
+
     /// Synthesize a ScheduleBlock for the current item so the queue plays
     /// through the exact same streaming path as configured channels.
     pub fn current_block(&mut self, now: DateTime<Utc>) -> Option<ScheduleBlock> {
@@ -334,6 +362,41 @@ mod tests {
         assert_eq!(block.primary_media.id.0, "a");
         assert_eq!(block.start_time, t0);
         assert!(!q.remove(999, t1), "unknown uid should return false");
+    }
+
+    #[test]
+    fn test_reorder_pending_preserves_head() {
+        let mut q = PlaylistQueue::default();
+        let t0 = Utc::now();
+        q.enqueue(item("a", 100), t0); // head, uid 1
+        let b = q.enqueue(item("b", 100), t0); // uid 2
+        let c = q.enqueue(item("c", 100), t0); // uid 3
+        let d = q.enqueue(item("d", 100), t0); // uid 4
+
+        // Reverse the pending order: [d, c, b]
+        q.set_pending_order(&[d, c, b], t0 + Duration::seconds(5));
+        let snap = q.snapshot(t0 + Duration::seconds(5));
+        let ids: Vec<_> = snap.iter().map(|i| i.media.id.0.as_str()).collect();
+        assert_eq!(ids, vec!["a", "d", "c", "b"], "head stays, pending reversed");
+    }
+
+    #[test]
+    fn test_reorder_ignores_unknown_and_appends_omitted() {
+        let mut q = PlaylistQueue::default();
+        let t0 = Utc::now();
+        q.enqueue(item("a", 100), t0); // head
+        let b = q.enqueue(item("b", 100), t0);
+        let c = q.enqueue(item("c", 100), t0);
+        q.enqueue(item("d", 100), t0); // uid 4, omitted from order
+
+        // Only name c then b (plus a bogus uid); d must land after them
+        q.set_pending_order(&[c, 999, b], t0);
+        let ids: Vec<_> = q
+            .snapshot(t0)
+            .iter()
+            .map(|i| i.media.id.0.clone())
+            .collect();
+        assert_eq!(ids, vec!["a", "c", "b", "d"]);
     }
 
     #[test]

@@ -68,6 +68,12 @@ pub struct EnqueueRequest {
     pub media_id: String,
 }
 
+#[derive(Deserialize)]
+pub struct ReorderRequest {
+    /// Desired order of the pending items (uids); head is never moved
+    pub order: Vec<u64>,
+}
+
 #[derive(Serialize)]
 pub struct EnqueueResponse {
     pub uid: u64,
@@ -162,6 +168,19 @@ pub async fn enqueue(
 
     let uid = state.queue.write().await.enqueue(media, Utc::now());
     Ok(Json(EnqueueResponse { uid }))
+}
+
+/// PUT /api/queue/order — reorder the pending items to the given uid order
+pub async fn reorder(
+    State(state): State<AppState>,
+    Json(req): Json<ReorderRequest>,
+) -> StatusCode {
+    state
+        .queue
+        .write()
+        .await
+        .set_pending_order(&req.order, Utc::now());
+    StatusCode::NO_CONTENT
 }
 
 /// DELETE /api/queue/:uid — remove an item (removing the playing item skips it)

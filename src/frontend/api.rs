@@ -328,6 +328,23 @@ pub async fn remove_queued(uid: u64) -> Result<(), ApiError> {
     Ok(())
 }
 
+/// Reorder the pending queue items to the given uid order
+pub async fn reorder_queue(order: Vec<u64>) -> Result<(), ApiError> {
+    let client = reqwest::Client::new();
+    let url = format!("{}/api/queue/order", api_base_url());
+
+    let response = client
+        .put(&url)
+        .json(&serde_json::json!({ "order": order }))
+        .send()
+        .await
+        .map_err(|e| ApiError::Request(e.to_string()))?;
+    if !response.status().is_success() {
+        return Err(ApiError::Request(format!("status: {}", response.status())));
+    }
+    Ok(())
+}
+
 /// Minimal query-string encoder (spaces + a few reserved chars) — avoids
 /// pulling a urlencoding crate for one call site.
 fn urlencoding_lite(s: &str) -> String {
