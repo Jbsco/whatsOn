@@ -95,16 +95,26 @@ fn create_router(state: AppState) -> Router {
     // Serve Dioxus WASM build output if available, otherwise show setup page
     if let Some(dist_path) = find_wasm_dist() {
         info!("Serving Dioxus web app from {:?}", dist_path);
-        let index_html = std::fs::read_to_string(dist_path.join("index.html"))
-            .expect("index.html must be readable");
         // Serve static assets (WASM, JS, CSS) from the dist directory
         router = router.nest_service("/assets", ServeDir::new(dist_path.join("assets")));
         router = router.nest_service("/wasm", ServeDir::new(dist_path.join("wasm")));
         // SPA fallback: serve index.html with 200 for all unmatched routes
         // so Dioxus client-side router handles /guide, /player, etc.
+        // Read PER REQUEST (it's tiny): the web root is a release symlink on
+        // deployed installs, and a startup-cached copy kept referencing the
+        // OLD release's hashed assets after a symlink flip — browsers loaded
+        // stale wasm until the next service restart.
+        let index_path = dist_path.join("index.html");
         router = router.fallback(move || {
-            let html = index_html.clone();
-            async { axum::response::Html(html) }
+            let path = index_path.clone();
+            async move {
+                match tokio::fs::read_to_string(&path).await {
+                    Ok(html) => axum::response::Html(html),
+                    Err(_) => axum::response::Html(
+                        "<h1>whatsOn</h1><p>index.html unavailable</p>".to_string(),
+                    ),
+                }
+            }
         });
     } else {
         info!("No WASM build found. Run 'dx build --platform web' to build the web frontend.");
