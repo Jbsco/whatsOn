@@ -42,11 +42,21 @@ struct Cli {
     #[arg(long, default_value = "3000")]
     web_port: u16,
 
+    /// Directory containing the built web frontend (index.html, assets, wasm).
+    /// Overrides autodetection — use for deployed installs where the WASM
+    /// dist lives outside the build tree (e.g. /opt/whatson/current/web).
+    #[arg(long, value_name = "DIR")]
+    web_root: Option<PathBuf>,
 }
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
+
+    // Make an explicit web-root visible to the server's dist autodetection.
+    if let Some(root) = &cli.web_root {
+        std::env::set_var("WHATSON_WEB_ROOT", root);
+    }
 
     // Initialize logging
     init_logging(&cli.log_level);

@@ -1,0 +1,42 @@
+[Unit]
+Description=whatsOn TV scheduler
+Documentation=https://github.com/Jbsco/whatsOn
+After=network-online.target
+Wants=network-online.target
+# If media lives on network mounts, wait for them (edit to match your setup):
+# RequiresMountsFor=/mnt/media1 /mnt/media2
+
+[Service]
+Type=simple
+# Runs as an unprivileged user. Set WHATSON_USER at install time.
+User=whatson
+# VAAPI hardware transcoding needs /dev/dri access via the render group.
+SupplementaryGroups=render
+
+ExecStart=/opt/whatson/current/whatson \
+    --config /etc/whatson/channels.yaml \
+    --web-root /opt/whatson/current/web \
+    --web-port 3000
+
+# Config and data live outside the release tree, so upgrades never touch them.
+WorkingDirectory=/var/lib/whatson
+StateDirectory=whatson
+Environment=WHATSON_LOG=info
+
+Restart=on-failure
+RestartSec=3s
+TimeoutStopSec=15s
+
+# Hardening (moderate — keeps VAAPI + media reads working)
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/var/lib/whatson
+ProtectControlGroups=true
+ProtectKernelTunables=true
+RestrictSUIDSGID=true
+# NOTE: do NOT set PrivateDevices=true — it hides /dev/dri and breaks VAAPI.
+
+[Install]
+WantedBy=multi-user.target
