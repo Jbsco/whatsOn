@@ -22,6 +22,38 @@ impl MediaScanner {
     pub fn scan_source(source: &MediaSource) -> crate::Result<Vec<DiscoveredFile>> {
         let mut files = Vec::new();
 
+        // Playlist sources (.mpcpl/.m3u/.m3u8): the media = the files the
+        // playlist lists, matched by basename within the playlist's own
+        // directory tree (MPC playlists carry authoring-machine paths).
+        if source.is_playlist() {
+            let names = source.playlist_basenames();
+            let root = source
+                .path
+                .parent()
+                .map(|p| p.to_path_buf())
+                .unwrap_or_else(|| source.path.clone());
+            for entry in WalkDir::new(&root)
+                .follow_links(true)
+                .into_iter()
+                .filter_map(|e| e.ok())
+            {
+                if entry.file_type().is_file() {
+                    let path = entry.path();
+                    let named = path
+                        .file_name()
+                        .map(|f| names.contains(&f.to_string_lossy().to_lowercase()))
+                        .unwrap_or(false);
+                    if named && Self::matches_patterns(path, &source.patterns) {
+                        files.push(DiscoveredFile {
+                            path: path.to_path_buf(),
+                            relative_to: root.clone(),
+                        });
+                    }
+                }
+            }
+            return Ok(files);
+        }
+
         // Support individual file paths in addition to directories
         if source.path.is_file() {
             files.push(DiscoveredFile {

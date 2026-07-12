@@ -29,6 +29,8 @@ pub struct ScheduleGenerator {
     /// slug matching over a 25k-file library re-normalized ~100k strings PER
     /// BLOCK before this cache (~18 s per channel-day at startup).
     norm_components: Vec<Vec<String>>,
+    /// Playlist-source entry basenames (parsed once per generator)
+    playlist_sets: std::collections::HashMap<std::path::PathBuf, std::collections::HashSet<String>>,
     /// Bump-affinity classification per channel id (the pool classification
     /// runs against the whole show corpus — cache it per generator instead of
     /// re-running for every generated day).
@@ -50,11 +52,46 @@ impl ScheduleGenerator {
                     .collect::<Vec<_>>()
             })
             .collect();
+        // Entry basenames for playlist sources (.mpcpl/.m3u), parsed once —
+        // membership checks replace path-prefix checks for these sources.
+        let mut playlist_sets: std::collections::HashMap<
+            std::path::PathBuf,
+            std::collections::HashSet<String>,
+        > = std::collections::HashMap::new();
+        for ch in &channels {
+            for src in &ch.media_sources {
+                if src.is_playlist() && !playlist_sets.contains_key(&src.path) {
+                    playlist_sets.insert(src.path.clone(), src.playlist_basenames());
+                }
+            }
+        }
         Self {
             channels,
             media_library,
             norm_components,
+            playlist_sets,
             bump_affinity: std::cell::RefCell::new(std::collections::HashMap::new()),
+        }
+    }
+
+    /// Does `item` belong to this source's view? Directory sources use path
+    /// prefixes; playlist sources use basename membership within the
+    /// playlist's directory tree. Excludes apply to both.
+    fn in_source(&self, src: &crate::core::media::MediaSource, item: &MediaItem) -> bool {
+        if let Some(names) = self.playlist_sets.get(&src.path) {
+            let under = src
+                .path
+                .parent()
+                .map(|p| item.path.starts_with(p))
+                .unwrap_or(false);
+            let named = item
+                .path
+                .file_name()
+                .map(|f| names.contains(&f.to_string_lossy().to_lowercase()))
+                .unwrap_or(false);
+            under && named && !src.is_excluded(&item.path)
+        } else {
+            item.path.starts_with(&src.path) && !src.is_excluded(&item.path)
         }
     }
 
@@ -463,7 +500,7 @@ impl ScheduleGenerator {
                 channel
                     .media_sources
                     .iter()
-                    .any(|src| m.path.starts_with(&src.path) && !src.is_excluded(&m.path))
+                    .any(|src| self.in_source(src, m))
             })
             .collect()
     }
@@ -509,7 +546,7 @@ impl ScheduleGenerator {
             let in_view = channel
                 .media_sources
                 .iter()
-                .any(|src| item.path.starts_with(&src.path) && !src.is_excluded(&item.path));
+                .any(|src| self.in_source(src, item));
             if !in_view {
                 continue;
             }
@@ -701,10 +738,31 @@ pub fn preview_slug_matches(
 
     let mut best_rank = usize::MAX;
     let mut matched: Vec<(usize, &MediaItem)> = Vec::new();
+    // Playlist sources parsed inline (preview is a config-API call)
+    let playlist_sets: std::collections::HashMap<_, _> = sources
+        .iter()
+        .filter(|s| s.is_playlist())
+        .map(|s| (s.path.clone(), s.playlist_basenames()))
+        .collect();
+    let in_src = |src: &crate::core::media::MediaSource, item: &MediaItem| -> bool {
+        if let Some(names) = playlist_sets.get(&src.path) {
+            let under = src
+                .path
+                .parent()
+                .map(|p| item.path.starts_with(p))
+                .unwrap_or(false);
+            let named = item
+                .path
+                .file_name()
+                .map(|f| names.contains(&f.to_string_lossy().to_lowercase()))
+                .unwrap_or(false);
+            under && named && !src.is_excluded(&item.path)
+        } else {
+            item.path.starts_with(&src.path) && !src.is_excluded(&item.path)
+        }
+    };
     for item in media {
-        let in_view = sources
-            .iter()
-            .any(|src| item.path.starts_with(&src.path) && !src.is_excluded(&item.path));
+        let in_view = sources.iter().any(|src| in_src(src, item));
         if !in_view {
             continue;
         }
@@ -1402,5 +1460,77 @@ schedule:
                 block_dur
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod playlist_tests {
+    use super::*;
+    use crate::core::channel::{Channel, CommercialConfig, ScheduleTemplate};
+    use crate::core::media::{MediaItem, MediaSource};
+    use crate::core::time::TimingConfig;
+    use crate::core::types::{ChannelId, MediaId, MediaType, Weekday};
+    use chrono::TimeZone;
+
+    #[test]
+    fn test_mpcpl_scopes_channel_to_listed_episodes() {
+        // Playlist listing only ep1/ep3 by Windows-authored absolute paths
+        let dir = std::env::temp_dir().join("whatson-mpcpl-test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let pl = dir.join("Curated.mpcpl");
+        std::fs::write(
+            &pl,
+            "MPCPLAYLIST\n1,type,0\n1,filename,E:\\Shows\\at\\ep1.mkv\n2,type,0\n2,filename,E:\\Shows\\at\\EP3.MKV\n",
+        )
+        .unwrap();
+
+        let channel = Channel {
+            id: ChannelId::new("kids-test"),
+            name: "Kids Test".into(),
+            template: ScheduleTemplate::Serialized {
+                block_duration: None,
+                schedule_start: None,
+                schedule: [(Weekday::Sunday, vec!["at".to_string(), "at".to_string()])]
+                    .into_iter()
+                    .collect(),
+            },
+            media_sources: vec![MediaSource::new(pl.clone())],
+            commercial_config: CommercialConfig::default(),
+            timing: TimingConfig::default(),
+            audio_language: None,
+            subtitle_language: None,
+            transcode_resolution: None,
+        };
+        let ep = |name: &str| {
+            MediaItem::new(
+                MediaId::new(name),
+                dir.join("at").join(name),
+                chrono::Duration::seconds(700),
+                MediaType::Episode,
+            )
+        };
+        // Library holds ep1..ep3; the playlist admits ep1 + ep3 only
+        // (case-insensitive: playlist says EP3.MKV, file is ep3.mkv)
+        let media = vec![ep("ep1.mkv"), ep("ep2.mkv"), ep("ep3.mkv")];
+        let generator = ScheduleGenerator::new(vec![channel], media);
+        let start = Utc.with_ymd_and_hms(2026, 2, 8, 0, 0, 0).unwrap(); // Sunday
+        let blocks = generator
+            .generate_day_schedule(&ChannelId::new("kids-test"), start)
+            .unwrap();
+
+        assert!(!blocks.is_empty());
+        assert!(
+            blocks
+                .iter()
+                .all(|b| !b.primary_media.path.to_string_lossy().contains("ep2")),
+            "unlisted episode aired"
+        );
+        assert!(blocks
+            .iter()
+            .any(|b| b.primary_media.path.to_string_lossy().contains("ep1")));
+        assert!(blocks
+            .iter()
+            .any(|b| b.primary_media.path.to_string_lossy().contains("ep3")));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
