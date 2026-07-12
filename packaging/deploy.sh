@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+#
+# whatsOn — build and deploy a release to the server.
+#
+# Runs on the BUILD machine (needs Rust + the `dx` CLI). Builds an optimized
+# binary + WASM frontend, pushes them to a versioned release directory on the
+# server, atomically flips the `current` symlink, and restarts the service.
+#
+# CONFIG-SAFE: only ever writes under /opt/whatson/releases/<version>. The
+# config (/etc/whatson) and database (/var/lib/whatson) are never touched, so
+# upgrades cannot lose configured channels.
+#
+# Env overrides:
+#   WHATSON_HOST   ssh target for the server (default: nodelab-srv)
+#   WHATSON_BASE   remote install base (default: /opt/whatson)
+#   KEEP_RELEASES  how many old releases to retain (default: 5)
+set -euo pipefail
+
+HOST="${WHATSON_HOST:-nodelab-srv}"
+BASE="${WHATSON_BASE:-/opt/whatson}"
+KEEP="${KEEP_RELEASES:-5}"
+REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$REPO_DIR"
+
+VERSION="$(git describe --tags --always --dirty 2>/dev/null || git rev-parse --short HEAD)"
+REL="$BASE/releases/$VERSION"
+
+echo "==> Deploying whatsOn $VERSION to $HOST:$REL"
+
+# 1. Build (optimized) on this machine
+echo "--> cargo build --release"
+cargo build --release --bin whatson
+echo "--> dx build --release --platform web"
+dx build --release --platform web --bin whatson-web
+
+WASM_DIST="target/dx/whatson-web/release/web/public"
+[ -f "$WASM_DIST/index.html" ] || { echo "ERROR: WASM dist not found at $WASM_DIST"; exit 1; }
+
+# 2. Stage the release payload (binary + web/)
+STAGE="$(mktemp -d)"
+trap 'rm -rf "$STAGE"' EXIT
+install -m 0755 target/release/whatson "$STAGE/whatson"
+mkdir -p "$STAGE/web"
+cp -r "$WASM_DIST/." "$STAGE/web/"
+
+# 3. Push to a fresh versioned release dir (owned by the deploy user, no root)
+ssh "$HOST" "mkdir -p '$REL'"
+rsync -a --delete "$STAGE/" "$HOST:$REL/"
+
+# 4. Atomic symlink flip
+ssh "$HOST" "ln -sfn '$REL' '$BASE/current.new' && mv -Tf '$BASE/current.new' '$BASE/current'"
+
+# 5. Restart (the one privileged step)
+echo "--> restarting whatson (sudo on $HOST)"
+ssh -t "$HOST" "sudo systemctl restart whatson"
+
+# 6. Verify + prune old releases
+sleep 2
+ssh "$HOST" "bash -s" <<EOF
+set -e
+echo "current -> \$(readlink '$BASE/current')"
+echo "status  -> \$(systemctl is-active whatson)"
+# keep the newest \$KEEP releases (plus whatever current points at)
+CUR="\$(readlink -f '$BASE/current')"
+ls -1dt '$BASE'/releases/*/ 2>/dev/null | tail -n +\$(( $KEEP + 1 )) | while read -r old; do
+    [ "\$(readlink -f "\$old")" = "\$CUR" ] && continue
+    rm -rf "\$old" && echo "pruned \$old"
+done
+EOF
+
+echo "==> Deployed $VERSION"

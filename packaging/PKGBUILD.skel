@@ -1,0 +1,53 @@
+# Maintainer: Jacob Seman
+#
+# SKELETON — not yet functional or published. Captures the intended AUR
+# packaging shape (see docs/DEPLOYMENT.md). whatsOn is not feature-complete;
+# this exists so the file layout stays package-friendly as it evolves.
+#
+# Known TODOs before this is real:
+#   - pin a release tag as `pkgver`; switch source to a versioned tarball
+#   - confirm the `dx`/trunk build is reproducible in a clean chroot
+#   - decide bundled-sqlite vs system sqlite (currently libsqlite3-sys bundled)
+
+pkgname=whatson
+pkgver=0.0.0
+pkgrel=1
+pkgdesc="Television broadcast station emulator — schedule channels from your media library"
+arch=('x86_64')
+url="https://github.com/Jbsco/whatsOn"
+license=('MIT')
+depends=('ffmpeg' 'gcc-libs')
+makedepends=('rust' 'cargo' 'dioxus-cli')
+optdepends=('libva-mesa-driver: VAAPI hardware transcoding'
+            'intel-media-driver: VAAPI on Intel')
+backup=('etc/whatson/channels.yaml')            # pacman protects an edited config (.pacnew)
+install="${pkgname}.install"                     # creates /var/lib/whatson, service user
+source=("git+${url}.git#tag=v${pkgver}")
+sha256sums=('SKIP')
+
+build() {
+    cd "$srcdir/$pkgname"
+    cargo build --release --frozen --bin whatson
+    dx build --release --platform web --bin whatson-web
+}
+
+package() {
+    cd "$srcdir/$pkgname"
+    install -Dm755 target/release/whatson "$pkgdir/usr/bin/whatson"
+
+    # WASM frontend
+    install -d "$pkgdir/usr/share/whatson/web"
+    cp -r target/dx/whatson-web/release/web/public/. "$pkgdir/usr/share/whatson/web/"
+
+    # systemd unit — package variant points --web-root at /usr/share
+    install -Dm644 packaging/whatson.service "$pkgdir/usr/lib/systemd/system/whatson.service"
+    sed -i 's#/opt/whatson/current/whatson#/usr/bin/whatson#; s#/opt/whatson/current/web#/usr/share/whatson/web#' \
+        "$pkgdir/usr/lib/systemd/system/whatson.service"
+
+    # default config (protected by backup=)
+    install -Dm644 config/channels.yaml "$pkgdir/etc/whatson/channels.yaml"
+
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+    install -Dm644 docs/CONFIG_REFERENCE.md "$pkgdir/usr/share/doc/$pkgname/CONFIG_REFERENCE.md"
+    install -Dm644 docs/DEPLOYMENT.md "$pkgdir/usr/share/doc/$pkgname/DEPLOYMENT.md"
+}

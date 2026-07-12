@@ -92,8 +92,22 @@ fn create_router(state: AppState) -> Router {
         .layer(TraceLayer::new_for_http())
 }
 
-/// Find the Dioxus WASM build output directory
+/// Find the Dioxus WASM build output directory.
+///
+/// An explicit `WHATSON_WEB_ROOT` (set from `--web-root`) wins — deployed
+/// installs point it at an absolute path like `/opt/whatson/current/web`.
+/// Otherwise fall back to the in-tree build-output locations.
 fn find_wasm_dist() -> Option<PathBuf> {
+    if let Some(root) = std::env::var_os("WHATSON_WEB_ROOT") {
+        let path = PathBuf::from(root);
+        if path.join("index.html").exists() {
+            return Some(path);
+        }
+        tracing::warn!(
+            "WHATSON_WEB_ROOT={:?} has no index.html; falling back to autodetection",
+            path
+        );
+    }
     let candidates = [
         "target/dx/whatson-web/release/web/public",
         "target/dx/whatson-web/debug/web/public",
