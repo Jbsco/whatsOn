@@ -1,0 +1,13 @@
+[Unit]
+Description=Refresh the whatsOn media index daily
+Documentation=https://github.com/Jbsco/whatsOn
+
+[Timer]
+# Re-scan media once a day (early morning) plus shortly after boot.
+OnBootSec=2min
+OnCalendar=*-*-* 04:30:00
+Persistent=true
+Unit=whatson-index.service
+
+[Install]
+WantedBy=timers.target

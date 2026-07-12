@@ -56,6 +56,10 @@ cp -r "$WASM_DIST/." "$STAGE/web/"
 # 3. Push to a fresh versioned release dir (owned by the deploy user, no root)
 ssh "$HOST" "mkdir -p '$REL'"
 rsync -a --delete "$STAGE/" "$HOST:$REL/"
+# rsync -a propagates the staging dir's perms; `mktemp -d` makes it 0700, which
+# would leave the release dir untraversable by the unprivileged service user
+# (ExecStart → 203/EXEC "Permission denied"). Make it world-readable/traversable.
+ssh "$HOST" "chmod -R a+rX '$REL'"
 
 # 4. Preflight: refuse to upgrade while clients are streaming (unless --force).
 # Queries the running service's /health over server-side loopback, so it works
