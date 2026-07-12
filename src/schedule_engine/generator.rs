@@ -25,13 +25,36 @@ pub struct ScheduleBlock {
 pub struct ScheduleGenerator {
     channels: Vec<Channel>,
     media_library: Vec<MediaItem>,
+    /// Normalized path components (+ title) per media item, precomputed once —
+    /// slug matching over a 25k-file library re-normalized ~100k strings PER
+    /// BLOCK before this cache (~18 s per channel-day at startup).
+    norm_components: Vec<Vec<String>>,
+    /// Bump-affinity classification per channel id (the pool classification
+    /// runs against the whole show corpus — cache it per generator instead of
+    /// re-running for every generated day).
+    bump_affinity: std::cell::RefCell<
+        std::collections::HashMap<String, std::sync::Arc<Vec<std::collections::HashSet<String>>>>,
+    >,
 }
 
 impl ScheduleGenerator {
     pub fn new(channels: Vec<Channel>, media_library: Vec<MediaItem>) -> Self {
+        let norm_components = media_library
+            .iter()
+            .map(|item| {
+                item.path
+                    .components()
+                    .filter_map(|c| c.as_os_str().to_str())
+                    .map(normalize_show_name)
+                    .chain(item.metadata.title.iter().map(|t| normalize_show_name(t)))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
         Self {
             channels,
             media_library,
+            norm_components,
+            bump_affinity: std::cell::RefCell::new(std::collections::HashMap::new()),
         }
     }
 
@@ -152,25 +175,37 @@ impl ScheduleGenerator {
         // their bumps — classified "generic" — would air at its junctions
         // (a Bleach bump inside the DBZ marathon).
         let affinities = if bump_items.is_empty() {
-            Vec::new()
+            std::sync::Arc::new(Vec::new())
         } else {
-            let corpus_roots: Vec<std::path::PathBuf> = {
-                let mut roots: Vec<std::path::PathBuf> = self
-                    .channels
-                    .iter()
-                    .flat_map(|c| c.media_sources.iter().map(|s| s.path.clone()))
-                    .collect();
-                roots.sort();
-                roots.dedup();
-                roots
-            };
-            let library: Vec<&MediaItem> = self.media_library.iter().collect();
-            let corpus = bumps::build_show_corpus(
-                &library,
-                &corpus_roots,
-                &channel.commercial_config.show_aliases,
-            );
-            bumps::BumpClassifier::new(corpus).classify_all(&bump_items)
+            let cached = self.bump_affinity.borrow().get(&channel.id.0).cloned();
+            match cached {
+                Some(a) => a,
+                None => {
+                    let corpus_roots: Vec<std::path::PathBuf> = {
+                        let mut roots: Vec<std::path::PathBuf> = self
+                            .channels
+                            .iter()
+                            .flat_map(|c| c.media_sources.iter().map(|s| s.path.clone()))
+                            .collect();
+                        roots.sort();
+                        roots.dedup();
+                        roots
+                    };
+                    let library: Vec<&MediaItem> = self.media_library.iter().collect();
+                    let corpus = bumps::build_show_corpus(
+                        &library,
+                        &corpus_roots,
+                        &channel.commercial_config.show_aliases,
+                    );
+                    let a = std::sync::Arc::new(
+                        bumps::BumpClassifier::new(corpus).classify_all(&bump_items),
+                    );
+                    self.bump_affinity
+                        .borrow_mut()
+                        .insert(channel.id.0.clone(), a.clone());
+                    a
+                }
+            }
         };
 
         let mut blocks = Vec::new();
@@ -470,14 +505,17 @@ impl ScheduleGenerator {
         let mut best_rank = usize::MAX;
         let mut matched: Vec<(usize, &MediaItem)> = Vec::new();
 
-        for item in self.channel_media(channel) {
-            let rank = item
-                .path
-                .components()
-                .filter_map(|c| c.as_os_str().to_str())
-                .map(normalize_show_name)
-                .chain(item.metadata.title.iter().map(|t| normalize_show_name(t)))
-                .filter_map(|n| match_rank(&n, &slug))
+        for (i, item) in self.media_library.iter().enumerate() {
+            let in_view = channel
+                .media_sources
+                .iter()
+                .any(|src| item.path.starts_with(&src.path) && !src.is_excluded(&item.path));
+            if !in_view {
+                continue;
+            }
+            let rank = self.norm_components[i]
+                .iter()
+                .filter_map(|n| match_rank(n, &slug))
                 .min();
 
             if let Some(rank) = rank {
