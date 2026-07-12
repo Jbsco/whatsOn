@@ -3,12 +3,17 @@
  ******************************************************************************/
 
 use crate::core::config::AppConfig;
+use crate::core::media::MediaItem;
+use crate::core::types::{BlockId, ChannelId};
 use crate::indexer::database::MediaDatabase;
 use crate::schedule_engine::generator::ScheduleBlock;
-use chrono::{DateTime, Utc};
-use std::collections::HashMap;
+use chrono::{DateTime, Duration, Utc};
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use tokio::sync::{broadcast, RwLock};
+
+/// Channel id reserved for the ad-hoc playlist queue (not a configured channel)
+pub const QUEUE_CHANNEL_ID: &str = "queue";
 
 /// Shared application state that both web and GUI can access
 #[derive(Clone)]
@@ -22,8 +27,100 @@ pub struct SharedAppState {
     /// Current playback states for all channels
     pub playback_states: Arc<RwLock<HashMap<String, ChannelPlaybackState>>>,
 
+    /// Ad-hoc playlist queue (ephemeral — cleared on restart)
+    pub queue: Arc<RwLock<PlaylistQueue>>,
+
     /// Broadcast channel for real-time updates
     pub update_tx: broadcast::Sender<StateUpdate>,
+}
+
+/// One enqueued item, identified by a stable uid for removal
+#[derive(Debug, Clone)]
+pub struct QueueItem {
+    pub uid: u64,
+    pub media: MediaItem,
+}
+
+/// The ad-hoc playlist: plays front-to-back on the wall clock, like a
+/// channel whose schedule is the queue. Advancement is lazy — `sync()`
+/// pops items whose play window has fully elapsed, so any reader gets a
+/// consistent "now playing" without a background task.
+#[derive(Debug, Default)]
+pub struct PlaylistQueue {
+    items: VecDeque<QueueItem>,
+    /// Wall-clock start of the item at the front of the queue
+    current_started: Option<DateTime<Utc>>,
+    next_uid: u64,
+}
+
+impl PlaylistQueue {
+    /// Advance past items whose play window has elapsed
+    pub fn sync(&mut self, now: DateTime<Utc>) {
+        while let (Some(head), Some(started)) = (self.items.front(), self.current_started) {
+            let end = started + head.media.duration.max(Duration::seconds(1));
+            if now >= end {
+                self.items.pop_front();
+                self.current_started = if self.items.is_empty() { None } else { Some(end) };
+            } else {
+                break;
+            }
+        }
+        if self.items.is_empty() {
+            self.current_started = None;
+        }
+    }
+
+    /// Append media to the queue; starts playing immediately if idle
+    pub fn enqueue(&mut self, media: MediaItem, now: DateTime<Utc>) -> u64 {
+        self.sync(now);
+        self.next_uid += 1;
+        let uid = self.next_uid;
+        if self.items.is_empty() {
+            self.current_started = Some(now);
+        }
+        self.items.push_back(QueueItem { uid, media });
+        uid
+    }
+
+    /// Remove an item by uid. Removing the currently-playing item skips to
+    /// the next one (which starts now). Returns false if the uid is unknown.
+    pub fn remove(&mut self, uid: u64, now: DateTime<Utc>) -> bool {
+        self.sync(now);
+        let Some(pos) = self.items.iter().position(|i| i.uid == uid) else {
+            return false;
+        };
+        self.items.remove(pos);
+        if pos == 0 {
+            self.current_started = if self.items.is_empty() { None } else { Some(now) };
+        }
+        true
+    }
+
+    /// Synthesize a ScheduleBlock for the current item so the queue plays
+    /// through the exact same streaming path as configured channels.
+    pub fn current_block(&mut self, now: DateTime<Utc>) -> Option<ScheduleBlock> {
+        self.sync(now);
+        let started = self.current_started?;
+        self.items.front().map(|item| ScheduleBlock {
+            id: BlockId::generate(),
+            channel_id: ChannelId::new(QUEUE_CHANNEL_ID),
+            start_time: started,
+            end_time: started + item.media.duration.max(Duration::seconds(1)),
+            primary_media: item.media.clone(),
+            fill_media: Vec::new(),
+        })
+    }
+
+    /// All queued items in play order (front = now playing)
+    pub fn snapshot(&mut self, now: DateTime<Utc>) -> Vec<QueueItem> {
+        self.sync(now);
+        self.items.iter().cloned().collect()
+    }
+
+    /// Wall-clock start of the current item, if playing
+    pub fn started_at(&self) -> Option<DateTime<Utc>> {
+        self.current_started
+    }
 }
 
 /// Playback state for a single channel
@@ -73,6 +170,7 @@ impl SharedAppState {
             config,
             db,
             playback_states: Arc::new(RwLock::new(HashMap::new())),
+            queue: Arc::new(RwLock::new(PlaylistQueue::default())),
             update_tx,
         }
     }
@@ -175,6 +273,82 @@ impl SharedScheduleEngine {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use crate::core::types::{MediaId, MediaType};
+    use std::path::PathBuf;
+
+    fn item(name: &str, secs: i64) -> MediaItem {
+        MediaItem::new(
+            MediaId::new(name),
+            PathBuf::from(format!("/test/{}.mkv", name)),
+            Duration::seconds(secs),
+            MediaType::Episode,
+        )
+    }
+
+    #[test]
+    fn test_queue_plays_in_order_on_wall_clock() {
+        let mut q = PlaylistQueue::default();
+        let t0 = Utc::now();
+        q.enqueue(item("a", 100), t0);
+        q.enqueue(item("b", 200), t0);
+
+        // During item a
+        let block = q.current_block(t0 + Duration::seconds(50)).unwrap();
+        assert_eq!(block.primary_media.id.0, "a");
+
+        // After a's window: b is playing, started exactly at a's end
+        let block = q.current_block(t0 + Duration::seconds(150)).unwrap();
+        assert_eq!(block.primary_media.id.0, "b");
+        assert_eq!(block.start_time, t0 + Duration::seconds(100));
+
+        // After everything: empty
+        assert!(q.current_block(t0 + Duration::seconds(301)).is_none());
+        assert!(q.snapshot(t0 + Duration::seconds(301)).is_empty());
+    }
+
+    #[test]
+    fn test_queue_remove_head_skips() {
+        let mut q = PlaylistQueue::default();
+        let t0 = Utc::now();
+        let a = q.enqueue(item("a", 100), t0);
+        q.enqueue(item("b", 200), t0);
+
+        // Remove the playing item: b starts immediately
+        let t1 = t0 + Duration::seconds(10);
+        assert!(q.remove(a, t1));
+        let block = q.current_block(t1).unwrap();
+        assert_eq!(block.primary_media.id.0, "b");
+        assert_eq!(block.start_time, t1);
+    }
+
+    #[test]
+    fn test_queue_remove_pending_leaves_current_untouched() {
+        let mut q = PlaylistQueue::default();
+        let t0 = Utc::now();
+        q.enqueue(item("a", 100), t0);
+        let b = q.enqueue(item("b", 200), t0);
+        let t1 = t0 + Duration::seconds(10);
+        assert!(q.remove(b, t1));
+        let block = q.current_block(t1).unwrap();
+        assert_eq!(block.primary_media.id.0, "a");
+        assert_eq!(block.start_time, t0);
+        assert!(!q.remove(999, t1), "unknown uid should return false");
+    }
+
+    #[test]
+    fn test_enqueue_to_idle_queue_starts_now() {
+        let mut q = PlaylistQueue::default();
+        let t0 = Utc::now();
+        q.enqueue(item("a", 30), t0);
+        // let it finish, then enqueue again much later
+        let t1 = t0 + Duration::seconds(500);
+        q.enqueue(item("b", 30), t1);
+        let block = q.current_block(t1 + Duration::seconds(5)).unwrap();
+        assert_eq!(block.primary_media.id.0, "b");
+        assert_eq!(block.start_time, t1);
+    }
+
     #[tokio::test]
     async fn test_shared_state_creation() {
         // Would need mock config and db for full test

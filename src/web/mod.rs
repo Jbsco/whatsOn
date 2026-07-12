@@ -7,10 +7,14 @@
 
 pub mod api;
 pub mod handlers;
+pub mod queue;
 pub mod streaming;
 pub mod websocket;
 
-use axum::{routing::get, Router};
+use axum::{
+    routing::{delete, get},
+    Router,
+};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use tower_http::{
@@ -53,6 +57,9 @@ fn create_router(state: AppState) -> Router {
             get(api::get_current_media),
         )
         .route("/api/media/:media_id", get(api::get_media_info))
+        .route("/api/library", get(queue::list_library))
+        .route("/api/queue", get(queue::get_queue).post(queue::enqueue))
+        .route("/api/queue/:uid", delete(queue::remove))
         .route("/api/stream/:channel_id", get(streaming::stream_channel))
         .route("/ws", get(websocket::ws_handler))
         .route("/test/:channel_id", get(handlers::video_test_page))
