@@ -277,13 +277,25 @@ pub async fn stream_channel(
     Path(channel_id): Path<String>,
     Query(params): Query<StreamParams>,
 ) -> Result<Response, StatusCode> {
-    // Get current playback state to find the file path
-    let playback = state
-        .get_playback_state(&channel_id)
-        .await
-        .ok_or(StatusCode::NOT_FOUND)?;
+    // Resolve the current block: the reserved "queue" channel plays the
+    // ad-hoc playlist head; everything else comes from the executor.
+    let block = if channel_id == crate::shared_state::QUEUE_CHANNEL_ID {
+        state
+            .queue
+            .write()
+            .await
+            .current_block(Utc::now())
+            .ok_or(StatusCode::NOT_FOUND)?
+    } else {
+        state
+            .get_playback_state(&channel_id)
+            .await
+            .ok_or(StatusCode::NOT_FOUND)?
+            .current_block
+            .ok_or(StatusCode::NOT_FOUND)?
+    };
 
-    // Look up channel config for audio/subtitle preferences
+    // Look up channel config for audio/subtitle preferences (None for the queue)
     let channel_config = state.config.get_channel(&channel_id);
     let audio_language = channel_config.and_then(|c| c.audio_language.clone());
     let subtitle_language = channel_config.and_then(|c| c.subtitle_language.clone());
@@ -299,7 +311,6 @@ pub async fn stream_channel(
         (None, None) => None,
     };
 
-    let block = playback.current_block.ok_or(StatusCode::NOT_FOUND)?;
     let file_path = &block.primary_media.path;
 
     // Verify file exists
