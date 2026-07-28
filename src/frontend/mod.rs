@@ -796,6 +796,19 @@ pub fn Queue() -> Element {
                                                         // self-evident (field feedback on #42).
                                                         let sel_pos = selected.read().iter().position(|x| x == &p);
                                                         let is_sel = sel_pos.is_some();
+                                                        // Badge = the position this file will take when
+                                                        // added: selection ordinal offset by what the
+                                                        // queue already holds (playing + pending). The
+                                                        // queue poll is reactive, so these renumber live
+                                                        // as the queue grows or drains.
+                                                        let sel_ord = sel_pos.map(|i| {
+                                                            let qlen = queue_resource
+                                                                .read()
+                                                                .as_ref()
+                                                                .map(|q| q.items.len() + usize::from(q.current.is_some()))
+                                                                .unwrap_or(0);
+                                                            i + 1 + qlen
+                                                        });
                                                         rsx! {
                                                             div {
                                                                 class: if is_sel { "browse-row browse-file selected" } else { "browse-row browse-file" },
@@ -804,8 +817,8 @@ pub fn Queue() -> Element {
                                                                     let mut s = selected.write();
                                                                     toggle_selection(&mut s, &p);
                                                                 },
-                                                                if let Some(i) = sel_pos {
-                                                                    span { class: "browse-check browse-order", "{i + 1}" }
+                                                                if let Some(o) = sel_ord {
+                                                                    span { class: "browse-check browse-order", "{o}" }
                                                                 } else {
                                                                     span { class: "browse-check", "☐" }
                                                                 }
@@ -839,7 +852,7 @@ pub fn Queue() -> Element {
                                             button {
                                                 class: "btn btn-small",
                                                 disabled: sel_count == 0,
-                                                title: "Files enqueue in the order you selected them — the numbers show queue position",
+                                                title: "Files enqueue in the order you selected them — each number is the queue position it will take",
                                                 onclick: move |_| add_selected(),
                                                 "➕ Add {sel_count} selected"
                                             }
