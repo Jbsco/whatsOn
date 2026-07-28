@@ -872,7 +872,7 @@ pub fn Queue() -> Element {
                                             }
                                         }
                                     }
-                                    for entry in q.items.iter().cloned() {
+                                    for (qpos, entry) in q.items.iter().cloned().enumerate() {
                                         {
                                             let row_uid = entry.uid;
                                             let is_dragged = *dragged.read() == Some(row_uid);
@@ -902,6 +902,10 @@ pub fn Queue() -> Element {
                                                         }
                                                     },
                                                     span { class: "drag-handle", "⠿" }
+                                                    // Same ordinal language as the picker badges: the
+                                                    // number a file wore at selection is the position
+                                                    // it holds here.
+                                                    span { class: "queue-pos", "{qpos + 1}" }
                                                     div { class: "queue-item-title", "{entry.title}" }
                                                     span { class: "queue-dur", "{format_hms(entry.duration_seconds)}" }
                                                     button {
