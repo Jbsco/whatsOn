@@ -1,20 +1,23 @@
 /*******************************************************************************
- *  Admin network gate (#66) - CIDR allowlist for the mutating API surface
+ *  Management-network fence (#66) - OPTIONAL CIDR allowlist for the
+ *  mutating API surface
  *
- *  `app.admin_networks` in the YAML lists the networks allowed to hit the
- *  mutating endpoints (config API, apply, schedule refresh, queue
- *  mutations). The UI hides its admin tabs as a *reflection* of this gate;
- *  the 403 here is the actual boundary.
+ *  `app.management_networks` lists the networks from which the mutating
+ *  endpoints (config API, apply, schedule refresh, queue mutations) are
+ *  reachable at all. It is a REACHABILITY fence, not an identity
+ *  mechanism: account auth (#70) is the preferred enforcement for this
+ *  deployment — self-auth and admin clients share the same local
+ *  networks, so a network split cannot separate them. The fence exists
+ *  for topologies that can use it (guest zones, future exposure) and as
+ *  defense-in-depth once #70 lands; on this deployment it stays unset.
  *
  *  Lockout safety, by construction:
- *    - empty / absent list (the default) = gate off, everything open —
+ *    - empty / absent list (the default) = fence off, everything open —
  *      upgrades never lock anyone out
- *    - loopback is always admin — the server console can always fix a bad
+ *    - loopback always passes — the server console can always fix a bad
  *      allowlist
  *    - watch endpoints never route through this middleware, so viewing
  *      cannot be lost to a misconfiguration
- *
- *  Traveling admins are covered by listing the WireGuard subnet.
  ******************************************************************************/
 
 use axum::{
@@ -69,10 +72,10 @@ fn cidr_match(ip: IpAddr, entry: &str) -> bool {
     }
 }
 
-/// The gate verdict for a client address.
-pub(crate) fn admin_allows(ip: IpAddr, networks: &[String]) -> bool {
+/// The fence verdict for a client address.
+pub(crate) fn management_allows(ip: IpAddr, networks: &[String]) -> bool {
     if networks.is_empty() {
-        return true; // gate not configured
+        return true; // fence not configured
     }
     if ip.is_loopback() {
         return true; // console access can always fix the allowlist
@@ -80,32 +83,35 @@ pub(crate) fn admin_allows(ip: IpAddr, networks: &[String]) -> bool {
     networks.iter().any(|n| cidr_match(ip, n))
 }
 
-/// Middleware for the mutating sub-router: 403 outside `admin_networks`.
-pub(crate) async fn admin_gate(
+/// Middleware for the mutating sub-router: 403 outside
+/// `management_networks` (when the fence is configured at all).
+pub(crate) async fn management_gate(
     State(state): State<AppState>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     req: Request,
     next: Next,
 ) -> Response {
-    if admin_allows(addr.ip(), &state.config.app.admin_networks) {
+    if management_allows(addr.ip(), &state.config.app.management_networks) {
         next.run(req).await
     } else {
         (
             StatusCode::FORBIDDEN,
-            "admin network required (config: app.admin_networks)",
+            "management network required (config: app.management_networks)",
         )
             .into_response()
     }
 }
 
 /// GET /api/admin/check — the UI's probe for tab visibility. Always 200;
-/// the body carries the verdict (hiding tabs reflects the gate, the gate
-/// itself lives on the mutating routes).
+/// the body carries the verdict (hiding tabs reflects the fence, which
+/// lives on the mutating routes). The endpoint name stays accurate under
+/// #70: the QUESTION is "is this client admin?"; only the answer's source
+/// changes (network fence today, session role at #70).
 pub(crate) async fn admin_check(
     State(state): State<AppState>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
 ) -> Json<serde_json::Value> {
-    let admin = admin_allows(addr.ip(), &state.config.app.admin_networks);
+    let admin = management_allows(addr.ip(), &state.config.app.management_networks);
     Json(serde_json::json!({ "admin": admin }))
 }
 
@@ -155,16 +161,16 @@ mod tests {
     }
 
     #[test]
-    fn test_empty_allowlist_is_gate_off() {
-        assert!(admin_allows(ip("203.0.113.9"), &[]));
+    fn test_empty_allowlist_is_fence_off() {
+        assert!(management_allows(ip("203.0.113.9"), &[]));
     }
 
     #[test]
-    fn test_loopback_always_admin_when_gated() {
+    fn test_loopback_always_passes_when_fenced() {
         let nets = vec!["192.168.1.0/24".to_string()];
-        assert!(admin_allows(ip("127.0.0.1"), &nets));
-        assert!(admin_allows(ip("::1"), &nets));
-        assert!(admin_allows(ip("192.168.1.10"), &nets));
-        assert!(!admin_allows(ip("203.0.113.9"), &nets));
+        assert!(management_allows(ip("127.0.0.1"), &nets));
+        assert!(management_allows(ip("::1"), &nets));
+        assert!(management_allows(ip("192.168.1.10"), &nets));
+        assert!(!management_allows(ip("203.0.113.9"), &nets));
     }
 }

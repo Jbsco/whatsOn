@@ -33,9 +33,10 @@ pub struct AppConfig {
 #[derive(Clone, Copy, PartialEq, Default)]
 pub struct KidMode(pub bool);
 
-/// #66: whether this client sits on an admin network. Drives tab
-/// VISIBILITY only — the server 403s the mutating endpoints regardless.
-/// Defaults to true (fail-open UI) until the probe answers.
+/// #66: whether this client may use the admin surface. Today the verdict
+/// comes from the optional management-network fence; at #70 it becomes the
+/// session role. Drives tab VISIBILITY only — the server enforces
+/// regardless. Defaults to true (fail-open UI) until the probe answers.
 #[derive(Clone, Copy, PartialEq)]
 pub struct IsAdmin(pub bool);
 

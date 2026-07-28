@@ -37,7 +37,7 @@ pub async fn start_server(state: AppState, port: u16) -> crate::Result<()> {
     info!("Access locally at http://localhost:{}", port);
 
     let listener = tokio::net::TcpListener::bind(&addr).await?;
-    // ConnectInfo gives the admin gate (#66) the client's real peer address
+    // ConnectInfo gives the management fence (#66) the client's real peer address
     // (whatsOn serves clients directly — no reverse proxy in the deployment).
     axum::serve(
         listener,
@@ -51,18 +51,20 @@ pub async fn start_server(state: AppState, port: u16) -> crate::Result<()> {
 /// Create the router with all routes
 fn create_router(state: AppState) -> Router {
     // #66: warn once about allowlist entries that can never match
-    for entry in &state.config.app.admin_networks {
+    for entry in &state.config.app.management_networks {
         if !admin::entry_is_valid(entry) {
             tracing::warn!(
-                "admin_networks entry {:?} is not a valid CIDR/IP — it will never match",
+                "management_networks entry {:?} is not a valid CIDR/IP — it will never match",
                 entry
             );
         }
     }
 
-    // The MUTATING surface (#66): gated by the admin_networks allowlist.
-    // Watch endpoints deliberately live on the open router below — a bad
-    // allowlist can cost you the config tab, never the picture.
+    // The MUTATING surface (#66): behind the OPTIONAL management-network
+    // fence (off when the list is empty — the norm for this deployment;
+    // account auth #70 is the preferred enforcement). Watch endpoints
+    // deliberately live on the open router below — a bad allowlist can
+    // cost you the config tab, never the picture.
     let gated = Router::new()
         .route(
             "/api/schedule/refresh",
@@ -95,7 +97,7 @@ fn create_router(state: AppState) -> Router {
         .route("/api/queue/:uid", delete(queue::remove))
         .route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
-            admin::admin_gate,
+            admin::management_gate,
         ));
 
     // API + WebSocket routes (these take priority over static files)
