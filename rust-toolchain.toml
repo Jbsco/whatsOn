@@ -1,0 +1,10 @@
+# Pinned toolchain (#49): clippy/rustfmt lint sets drift across releases, so
+# a floating "stable" breaks the "green locally ⇒ green in CI" guarantee —
+# CI's 1.97 clippy failed lints that 1.93 doesn't know (unnecessary_sort_by).
+# rustup honors this file identically on workstations and CI runners.
+# Bump deliberately, as its own PR: update the version, run ci/check.sh,
+# absorb whatever the new clippy/rustfmt flag.
+[toolchain]
+channel = "1.93.0"
+components = ["rustfmt", "clippy"]
+targets = ["wasm32-unknown-unknown"]

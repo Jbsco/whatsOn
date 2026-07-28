@@ -17,10 +17,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
-          targets: wasm32-unknown-unknown
+      # Toolchain comes from rust-toolchain.toml (pinned version, rustfmt +
+      # clippy components, wasm32 target) — rustup resolves it here exactly
+      # as it does on a workstation. `rustup show` triggers the install.
+      - name: Install pinned toolchain
+        run: rustup show
 
       # Registry + target-dir caching keeps warm runs well under the ~5 min
       # target; the wasm release build dominates the first (cold) run.
