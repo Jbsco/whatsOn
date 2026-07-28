@@ -357,8 +357,43 @@ fn shell_mount_js() -> String {
             v.play().catch(function(){{}});
         }}
     }}
-    setInterval(positionToSlot, 200);
-    window.addEventListener('resize', positionToSlot);
+    // Reposition EVENT-DRIVEN, not just on the old 200 ms poll: during
+    // scroll, window resize, or layout reflow (the queue list refreshes
+    // every 3 s and grows the page) the absolutely-positioned box otherwise
+    // rides a stale rectangle for up to 200 ms and visibly slides over
+    // neighboring panels. rAF-throttled so observer storms cost one
+    // reposition per frame; the slow poll stays as a backstop for anything
+    // no observer covers.
+    var posPending = false;
+    function schedulePosition() {{
+        if (posPending) return;
+        posPending = true;
+        requestAnimationFrame(function() {{
+            posPending = false;
+            positionToSlot();
+        }});
+    }}
+    setInterval(positionToSlot, 500);
+    window.addEventListener('resize', schedulePosition);
+    window.addEventListener('scroll', schedulePosition, {{ passive: true, capture: true }});
+    if (window.ResizeObserver) {{
+        var ro = new ResizeObserver(schedulePosition);
+        ro.observe(document.documentElement);
+        var observedSlot = null;
+        setInterval(function() {{
+            var s = document.getElementById('player-slot');
+            if (s !== observedSlot) {{
+                if (observedSlot) {{ try {{ ro.unobserve(observedSlot); }} catch (e) {{}} }}
+                observedSlot = s;
+                if (s) ro.observe(s);
+                schedulePosition();
+            }}
+        }}, 250);
+    }}
+    if (window.MutationObserver) {{
+        new MutationObserver(schedulePosition)
+            .observe(document.body, {{ childList: true, subtree: true }});
+    }}
     positionToSlot();
 
     v.addEventListener('ended', function() {{
