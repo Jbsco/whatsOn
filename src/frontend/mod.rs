@@ -874,6 +874,7 @@ pub fn Queue() -> Element {
                                     if let Some(cur) = q.current.clone() {
                                         div {
                                             class: "queue-now-playing",
+                                            span { class: "queue-pos", "1" }
                                             span { class: "np-label", "NOW PLAYING" }
                                             div { class: "np-title", "{cur.title}" }
                                             span {
@@ -893,9 +894,15 @@ pub fn Queue() -> Element {
                                             }
                                         }
                                     }
+                                    // Numbering is continuous with the playing item: it
+                                    // holds position 1, so four enqueued files read
+                                    // 1(playing), 2, 3, 4 — not 1 + [1,2,3].
                                     for (qpos, entry) in q.items.iter().cloned().enumerate() {
                                         {
                                             let row_uid = entry.uid;
+                                            // rsx format segments take idents only — compute the
+                                            // continuous position (playing item = 1) out of band.
+                                            let qnum = qpos + if has_current { 2 } else { 1 };
                                             let is_dragged = *dragged.read() == Some(row_uid);
                                             let pending = pending_uids.clone();
                                             rsx! {
@@ -926,7 +933,7 @@ pub fn Queue() -> Element {
                                                     // Same ordinal language as the picker badges: the
                                                     // number a file wore at selection is the position
                                                     // it holds here.
-                                                    span { class: "queue-pos", "{qpos + 1}" }
+                                                    span { class: "queue-pos", "{qnum}" }
                                                     div { class: "queue-item-title", "{entry.title}" }
                                                     span { class: "queue-dur", "{format_hms(entry.duration_seconds)}" }
                                                     button {
