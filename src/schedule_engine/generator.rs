@@ -492,6 +492,24 @@ impl ScheduleGenerator {
         (seconds_since_midnight / block_secs) as usize
     }
 
+    /// Channel media in media_sources LIST ORDER (#60 `listed`): each
+    /// source's items path-sorted, sources concatenated in configured order.
+    /// An item matched by several sources counts once, at its first source.
+    fn channel_media_listed(&self, channel: &Channel) -> Vec<&MediaItem> {
+        let mut seen = std::collections::HashSet::new();
+        let mut out: Vec<&MediaItem> = Vec::new();
+        for src in &channel.media_sources {
+            let mut batch: Vec<&MediaItem> = self
+                .media_library
+                .iter()
+                .filter(|m| self.in_source(src, m) && seen.insert(&m.path))
+                .collect();
+            batch.sort_by(|a, b| a.path.cmp(&b.path));
+            out.extend(batch);
+        }
+        out
+    }
+
     /// Filter media library to items whose path starts with one of the channel's media_sources paths
     fn channel_media(&self, channel: &Channel) -> Vec<&MediaItem> {
         self.media_library
@@ -578,7 +596,22 @@ impl ScheduleGenerator {
         slot_index: usize,
         date: chrono::NaiveDate,
     ) -> crate::Result<MediaItem> {
-        let mut candidates = self.channel_media(channel);
+        // #60: `listed` follows the media_sources list order; `rotate` is the
+        // historical path-sorted pool. Both keep the daily stride below —
+        // rotation only ever changed the day's starting offset, and the
+        // stride is what stops midnight from resetting to the same episodes.
+        let listed = matches!(
+            channel.template,
+            crate::core::channel::ScheduleTemplate::Marathon {
+                order: crate::core::channel::MarathonOrder::Listed,
+                ..
+            }
+        );
+        let mut candidates = if listed {
+            self.channel_media_listed(channel)
+        } else {
+            self.channel_media(channel)
+        };
 
         if candidates.is_empty() {
             return Err(crate::WhatsOnError::MediaNotFound(format!(
@@ -587,7 +620,9 @@ impl ScheduleGenerator {
             )));
         }
 
-        candidates.sort_by(|a, b| a.path.cmp(&b.path));
+        if !listed {
+            candidates.sort_by(|a, b| a.path.cmp(&b.path));
+        }
 
         // Blocks per day: exact for fixed durations, estimated from the mean
         // episode length for auto. Only used as a deterministic daily stride.
@@ -862,7 +897,10 @@ mod tests {
         Channel {
             id: ChannelId::new("test-marathon"),
             name: "Test Marathon".to_string(),
-            template: ScheduleTemplate::Marathon { block_duration },
+            template: ScheduleTemplate::Marathon {
+                block_duration,
+                order: crate::core::channel::MarathonOrder::Rotate,
+            },
             media_sources: vec![MediaSource {
                 path: PathBuf::from("/test/media"),
                 recursive: true,
@@ -1463,6 +1501,93 @@ schedule:
                 block_dur
             );
         }
+    }
+
+    #[test]
+    fn test_marathon_listed_order_follows_source_list() {
+        use crate::core::channel::{MarathonOrder, ScheduleTemplate};
+        // Two sources listed z-dir FIRST: global path sort would put a-dir
+        // items before z-dir items; listed order must not.
+        let mut ch = make_marathon_channel(Some(Duration::minutes(30)));
+        ch.media_sources = vec![
+            MediaSource {
+                path: PathBuf::from("/test/z-dir"),
+                recursive: true,
+                patterns: vec!["*.mkv".to_string()],
+                exclude: Vec::new(),
+            },
+            MediaSource {
+                path: PathBuf::from("/test/a-dir"),
+                recursive: true,
+                patterns: vec!["*.mkv".to_string()],
+                exclude: Vec::new(),
+            },
+        ];
+        let media = vec![
+            make_episode_at("/test/a-dir/ep1.mkv", 1700),
+            make_episode_at("/test/z-dir/ep1.mkv", 1700),
+            make_episode_at("/test/z-dir/ep2.mkv", 1700),
+        ];
+
+        // rotate (historical): global path sort → a-dir first at slot 0
+        ch.template = ScheduleTemplate::Marathon {
+            block_duration: Some(Duration::minutes(30)),
+            order: MarathonOrder::Rotate,
+        };
+        let generator = ScheduleGenerator::new(vec![ch.clone()], media.clone());
+        let date = chrono::NaiveDate::from_ymd_opt(2000, 1, 1).unwrap();
+        // day_ordinal * blocks_per_day makes slot 0 land mid-cycle; assert on
+        // the SEQUENCE instead: three consecutive slots cycle the sorted pool
+        let seq_rotate: Vec<String> = (0..3)
+            .map(|i| {
+                generator
+                    .find_next_episode(&ch, i, date)
+                    .unwrap()
+                    .path
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+
+        // listed: z-dir items must come before a-dir in the cycle
+        ch.template = ScheduleTemplate::Marathon {
+            block_duration: Some(Duration::minutes(30)),
+            order: MarathonOrder::Listed,
+        };
+        let generator = ScheduleGenerator::new(vec![ch.clone()], media);
+        let seq_listed: Vec<String> = (0..3)
+            .map(|i| {
+                generator
+                    .find_next_episode(&ch, i, date)
+                    .unwrap()
+                    .path
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+
+        // The listed cycle, wherever it starts, must order z-dir's two
+        // episodes before a-dir's within one wrap.
+        let pos = |seq: &[String], p: &str| seq.iter().position(|x| x.contains(p));
+        let (z1, z2, a1) = (
+            pos(&seq_listed, "z-dir/ep1"),
+            pos(&seq_listed, "z-dir/ep2"),
+            pos(&seq_listed, "a-dir/ep1"),
+        );
+        assert!(
+            z1.is_some() && z2.is_some() && a1.is_some(),
+            "all three air"
+        );
+        // In a 3-cycle starting at some offset, relative rotational order is
+        // preserved: z1 → z2 → a1 → (wrap). Check the rotational successor
+        // relation instead of absolute positions.
+        let n = seq_listed.len();
+        assert_eq!((z1.unwrap() + 1) % n, z2.unwrap(), "z ep1 precedes z ep2");
+        assert_eq!((z2.unwrap() + 1) % n, a1.unwrap(), "z-dir precedes a-dir");
+        // And rotate's cycle differs (a-dir first in path order)
+        let ra = pos(&seq_rotate, "a-dir/ep1").unwrap();
+        let rz = pos(&seq_rotate, "z-dir/ep1").unwrap();
+        assert_eq!((ra + 1) % n, rz, "rotate keeps global path order");
     }
 }
 
