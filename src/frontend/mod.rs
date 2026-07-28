@@ -573,8 +573,10 @@ pub fn Queue() -> Element {
     let mut show_search = use_signal(|| false);
     // Current directory in the file browser (None = the media roots)
     let mut browse_path = use_signal(|| Option::<String>::None);
-    // Selected file paths (multi-select across directories)
-    let mut selected = use_signal(std::collections::HashSet::<String>::new);
+    // Selected file paths (multi-select across directories). A Vec, not a
+    // HashSet: iteration order IS the enqueue order the user sees, and a
+    // set handed the server an arbitrary shuffle of their click sequence.
+    let mut selected = use_signal(Vec::<String>::new);
     // File-list sort order (dirs always first, name-sorted)
     let mut sort_mode = use_signal(|| BrowseSort::Name);
 
@@ -584,7 +586,7 @@ pub fn Queue() -> Element {
     });
 
     let add_selected = move || {
-        let paths: Vec<String> = selected.read().iter().cloned().collect();
+        let paths: Vec<String> = selected.read().clone();
         if paths.is_empty() {
             return;
         }
@@ -785,7 +787,7 @@ pub fn Queue() -> Element {
                                                                 key: "{entry.path}",
                                                                 onclick: move |_| {
                                                                     let mut s = selected.write();
-                                                                    if s.contains(&p) { s.remove(&p); } else { s.insert(p.clone()); }
+                                                                    toggle_selection(&mut s, &p);
                                                                 },
                                                                 span { class: "browse-check", if is_sel { "☑" } else { "☐" } }
                                                                 span { class: "browse-icon", "🎬" }
@@ -1016,6 +1018,16 @@ pub(crate) fn sort_browse_entries(entries: &mut [types::BrowseEntryInfo], mode: 
             BrowseSort::Largest => b.size_bytes.cmp(&a.size_bytes).then_with(|| by_name(a, b)),
         },
     });
+}
+
+/// Toggle a path in the ordered multi-select: absent → appended (click order
+/// is enqueue order), present → removed, later picks keeping their sequence.
+pub(crate) fn toggle_selection(list: &mut Vec<String>, path: &str) {
+    if let Some(i) = list.iter().position(|x| x == path) {
+        list.remove(i);
+    } else {
+        list.push(path.to_string());
+    }
 }
 
 /// Compact YYYY-MM-DD for a Unix mtime, in the viewer's local day.
@@ -1660,5 +1672,48 @@ mod browse_sort_tests {
         ];
         sort_browse_entries(&mut v, BrowseSort::Name);
         assert_eq!(names(&v), vec!["Alpha.mkv", "beta.mkv"]);
+    }
+}
+
+#[cfg(test)]
+mod selection_tests {
+    use super::toggle_selection;
+
+    #[test]
+    fn click_order_is_preserved() {
+        let mut v = Vec::new();
+        for p in ["c.mkv", "a.mkv", "b.mkv"] {
+            toggle_selection(&mut v, p);
+        }
+        assert_eq!(v, vec!["c.mkv", "a.mkv", "b.mkv"]);
+    }
+
+    #[test]
+    fn reclick_deselects_without_disturbing_order() {
+        let mut v = Vec::new();
+        for p in ["c.mkv", "a.mkv", "b.mkv"] {
+            toggle_selection(&mut v, p);
+        }
+        toggle_selection(&mut v, "a.mkv");
+        assert_eq!(v, vec!["c.mkv", "b.mkv"]);
+    }
+
+    #[test]
+    fn reselect_after_deselect_appends_at_the_end() {
+        let mut v = Vec::new();
+        for p in ["c.mkv", "a.mkv", "b.mkv"] {
+            toggle_selection(&mut v, p);
+        }
+        toggle_selection(&mut v, "c.mkv");
+        toggle_selection(&mut v, "c.mkv");
+        assert_eq!(v, vec!["a.mkv", "b.mkv", "c.mkv"]);
+    }
+
+    #[test]
+    fn no_duplicates_from_double_toggle_pairs() {
+        let mut v = Vec::new();
+        toggle_selection(&mut v, "x.mkv");
+        toggle_selection(&mut v, "x.mkv");
+        assert!(v.is_empty());
     }
 }
