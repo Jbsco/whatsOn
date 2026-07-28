@@ -1275,9 +1275,15 @@ pub fn Config() -> Element {
                                 span { class: "builder-preview", "{preview}" }
                             }
 
-                            for (ci, ch) in channels.iter().enumerate() {
+                            // Keyed by position ONLY. Including the channel id in
+                            // the key meant every keystroke in the ID field changed
+                            // the card's identity — Dioxus remounted it (editor
+                            // collapsed, focus lost, one letter per click). The card
+                            // addresses all state through cfg[index], so the index
+                            // is the correct stable identity.
+                            for (ci, _ch) in channels.iter().enumerate() {
                                 ChannelCard {
-                                    key: "{ci}-{ch.id.0}",
+                                    key: "{ci}",
                                     index: ci,
                                     cfg: cfg,
                                 }
