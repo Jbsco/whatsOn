@@ -768,6 +768,9 @@ pub fn Queue() -> Element {
                                                                 },
                                                                 span { class: "browse-icon", "📁" }
                                                                 div { class: "browse-name", "{entry.name}" }
+                                                                if let Some(d) = fmt_mtime_date(entry.mtime) {
+                                                                    span { class: "browse-date", "{d}" }
+                                                                }
                                                                 span { class: "browse-chevron", "›" }
                                                             }
                                                         }
@@ -988,9 +991,11 @@ impl BrowseSort {
     }
 }
 
-/// Directories first (name-sorted, as the server sends them), then files by
-/// the chosen key. Missing metadata sinks to the end of its ordering rather
-/// than interleaving arbitrarily.
+/// Directories always lead, but the chosen sort applies WITHIN each group —
+/// the library is directory-shaped at every level, so a "Newest first" that
+/// skipped dirs did nothing exactly where new media lands. Size sort falls
+/// back to name for dirs (no meaningful size). Missing metadata sinks to the
+/// end of its ordering rather than interleaving arbitrarily.
 pub(crate) fn sort_browse_entries(entries: &mut [types::BrowseEntryInfo], mode: BrowseSort) {
     use std::cmp::Ordering;
     let by_name = |a: &types::BrowseEntryInfo, b: &types::BrowseEntryInfo| -> Ordering {
@@ -999,8 +1004,7 @@ pub(crate) fn sort_browse_entries(entries: &mut [types::BrowseEntryInfo], mode: 
     entries.sort_by(|a, b| match (a.is_dir, b.is_dir) {
         (true, false) => Ordering::Less,
         (false, true) => Ordering::Greater,
-        (true, true) => by_name(a, b),
-        (false, false) => match mode {
+        _ => match mode {
             BrowseSort::Name => by_name(a, b),
             BrowseSort::Newest => b.mtime.cmp(&a.mtime).then_with(|| by_name(a, b)),
             BrowseSort::Oldest => match (a.mtime, b.mtime) {
@@ -1586,8 +1590,33 @@ mod browse_sort_tests {
                 e("Alpha", true, None, None),
             ];
             sort_browse_entries(&mut v, mode);
-            assert_eq!(&names(&v)[..2], &["Alpha", "Beta"], "mode {:?}", mode);
+            assert!(v[0].is_dir && v[1].is_dir, "dirs lead, mode {:?}", mode);
         }
+    }
+
+    #[test]
+    fn newest_orders_directories_within_their_group() {
+        let mut v = vec![
+            e("Old Show", true, Some(10), None),
+            e("Fresh Show", true, Some(100), None),
+            e("Unknown Show", true, None, None),
+            e("clip.mkv", false, Some(999), None),
+        ];
+        sort_browse_entries(&mut v, BrowseSort::Newest);
+        assert_eq!(
+            names(&v),
+            vec!["Fresh Show", "Old Show", "Unknown Show", "clip.mkv"]
+        );
+    }
+
+    #[test]
+    fn largest_leaves_dirs_name_ordered() {
+        let mut v = vec![
+            e("Zeta", true, Some(5), None),
+            e("Alpha", true, Some(9), None),
+        ];
+        sort_browse_entries(&mut v, BrowseSort::Largest);
+        assert_eq!(names(&v), vec!["Alpha", "Zeta"]);
     }
 
     #[test]

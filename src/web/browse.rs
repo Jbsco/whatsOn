@@ -107,7 +107,11 @@ pub async fn browse(
                 is_dir: true,
                 is_media: false,
                 size_bytes: None,
-                mtime: None,
+                mtime: std::fs::metadata(r)
+                    .ok()
+                    .and_then(|m| m.modified().ok())
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_secs()),
             })
             .collect();
         return Ok(Json(BrowseResponse {
@@ -140,13 +144,24 @@ pub async fn browse(
             Err(_) => continue,
         };
         if ft.is_dir() {
+            // Dir mtime = last direct-children change (file added/removed at
+            // this level). Not recursive — a subtree walk per listing is too
+            // costly — but it makes "Newest first" meaningful level by level,
+            // which is where new media actually appears in a dir-shaped
+            // library.
+            let mtime = entry
+                .metadata()
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs());
             dirs.push(BrowseEntry {
                 name,
                 path: p.to_string_lossy().into(),
                 is_dir: true,
                 is_media: false,
                 size_bytes: None,
-                mtime: None,
+                mtime,
             });
         } else if ft.is_file() && MediaScanner::get_media_type(&p).is_some() {
             let meta = entry.metadata().ok();
