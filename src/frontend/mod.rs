@@ -824,13 +824,17 @@ pub fn Queue() -> Element {
                                             class: "browse-actions",
                                             button {
                                                 class: "btn btn-small",
-                                                disabled: all_selected,
-                                                title: "Select every file in this folder in the displayed order — existing selections keep their numbers",
+                                                disabled: visible.is_empty(),
+                                                title: "Selects every unselected file here in displayed order; when all are selected, deselects them — other folders' selections keep their order",
                                                 onclick: move |_| {
                                                     let mut s = selected.write();
-                                                    select_all(&mut s, &visible);
+                                                    if all_selected {
+                                                        deselect_all(&mut s, &visible);
+                                                    } else {
+                                                        select_all(&mut s, &visible);
+                                                    }
                                                 },
-                                                "☑ Select all"
+                                                if all_selected && !visible.is_empty() { "☐ Deselect all" } else { "☑ Select all" }
                                             }
                                             button {
                                                 class: "btn btn-small",
@@ -1081,6 +1085,14 @@ pub(crate) fn select_all(list: &mut Vec<String>, visible: &[String]) {
             list.push(p.clone());
         }
     }
+}
+
+/// Inverse for the toggle state: when everything visible is already selected,
+/// the same button deselects the current folder's files — selections made in
+/// OTHER folders are untouched and keep their relative order (ordinals
+/// renumber contiguously).
+pub(crate) fn deselect_all(list: &mut Vec<String>, visible: &[String]) {
+    list.retain(|x| !visible.iter().any(|v| v == x));
 }
 
 /// Compact YYYY-MM-DD for a Unix mtime, in the viewer's local day.
@@ -1730,7 +1742,7 @@ mod browse_sort_tests {
 
 #[cfg(test)]
 mod selection_tests {
-    use super::{select_all, toggle_selection};
+    use super::{deselect_all, select_all, toggle_selection};
 
     #[test]
     fn click_order_is_preserved() {
@@ -1799,5 +1811,31 @@ mod selection_tests {
         let snapshot = sel.clone();
         select_all(&mut sel, &paths(&["x", "y"]));
         assert_eq!(sel, snapshot);
+    }
+
+    #[test]
+    fn deselect_all_removes_only_the_current_folder_preserving_the_rest() {
+        // A fully selected, then B fully selected; deselect-all in A leaves
+        // B intact, in order, renumbering from 1.
+        let mut sel = paths(&["a1", "a2", "b1", "b2", "b3"]);
+        deselect_all(&mut sel, &paths(&["a1", "a2"]));
+        assert_eq!(sel, paths(&["b1", "b2", "b3"]));
+    }
+
+    #[test]
+    fn deselect_all_then_select_all_round_trips_in_display_order() {
+        let visible = paths(&["r1", "r2", "r3"]);
+        let mut sel = paths(&["r2", "r1", "r3"]); // manual, scrambled order
+        deselect_all(&mut sel, &visible);
+        assert!(sel.is_empty());
+        select_all(&mut sel, &visible);
+        assert_eq!(sel, visible); // fresh select-all = display order
+    }
+
+    #[test]
+    fn deselect_all_on_empty_visible_is_a_noop() {
+        let mut sel = paths(&["keep"]);
+        deselect_all(&mut sel, &[]);
+        assert_eq!(sel, paths(&["keep"]));
     }
 }
