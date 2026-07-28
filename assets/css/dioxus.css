@@ -476,22 +476,35 @@ main.guide {
     border-right: 1px solid var(--border);
 }
 
+/* Ticks share the schedule blocks' coordinate system: absolute children
+   positioned by percent of the window, centered on their instant. The old
+   equal-width flex columns drifted against the percent-positioned blocks
+   and degraded differently at each timeline span. */
 .time-cols {
     flex: 1;
-    display: flex;
-    padding: 0.5rem 0;
+    position: relative;
+    min-height: 1.9rem;
+    overflow: hidden;
 }
 
 .time-col {
-    flex: 1;
-    text-align: center;
+    position: absolute;
+    top: 50%;
+    transform: translate(-50%, -50%);
+    white-space: nowrap;
     font-size: 0.85rem;
     color: var(--text-secondary);
-    border-right: 1px solid var(--border);
+    padding: 0 0.3rem;
 }
 
-.time-col:last-child {
-    border-right: none;
+/* small centered tick mark descending to the header's bottom edge */
+.time-col::after {
+    content: '';
+    position: absolute;
+    left: 50%;
+    top: calc(100% - 1px);
+    height: 5px;
+    border-left: 1px solid var(--border);
 }
 
 .guide-body {
