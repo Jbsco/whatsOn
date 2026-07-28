@@ -68,30 +68,44 @@ pub fn GuideGrid(
     }
 }
 
-/// Time header showing hour markers
+/// Time header showing hour markers.
+///
+/// Ticks are positioned by PERCENT of the window — the same coordinate
+/// system the schedule blocks and the now-line use — and aligned to round
+/// interval boundaries. The old version started ticks at `window_start`
+/// (= now − 30 min, so labels read "1:47") and laid them out as equal-width
+/// flex columns, which drifted against the percent-positioned blocks and
+/// degraded differently at each span.
 #[component]
 fn TimeHeader(start: DateTime<Utc>, end: DateTime<Utc>, scale: TimelineScale) -> Element {
-    let interval_hours = match scale {
-        TimelineScale::FourHours => 1,
-        TimelineScale::EightHours => 2,
-        TimelineScale::TwentyFourHours => 4,
-    };
+    let step = scale.tick_interval_minutes() * 60; // seconds
+    let start_ts = start.timestamp();
+    let total_secs = (end - start).num_seconds().max(1) as f64;
+
+    // First tick: ceil the window start up to the next interval boundary,
+    // in LOCAL time — so ticks land on local :00/:30, not UTC's, regardless
+    // of the viewer's offset.
+    let off = crate::frontend::local_offset_minutes() as i64 * 60;
+    let first = (start_ts + off).div_euclid(step) * step + step - off;
 
     let mut markers = Vec::new();
-    let mut current = start;
-
-    while current < end {
-        markers.push(current);
-        current += Duration::hours(interval_hours);
+    let mut t = first;
+    while t < end.timestamp() {
+        if let Some(dt) = chrono::DateTime::from_timestamp(t, 0) {
+            let pct = (t - start_ts) as f64 / total_secs * 100.0;
+            markers.push((pct, dt.with_timezone(&Utc)));
+        }
+        t += step;
     }
 
     rsx! {
         div {
             class: "time-cols",
-            for time in markers {
+            for (pct, time) in markers {
                 div {
                     class: "time-col",
-                    {crate::frontend::fmt_local_hm(time)}
+                    style: "left: {pct}%",
+                    {crate::frontend::fmt_local_hm_day(time)}
                 }
             }
         }

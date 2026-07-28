@@ -904,11 +904,11 @@ pub fn Queue() -> Element {
 /// from JS `Date.getTimezoneOffset()` (which reports minutes *behind* UTC,
 /// hence the negation) — no reliance on chrono's wasm timezone bridge.
 #[cfg(target_arch = "wasm32")]
-fn local_offset_minutes() -> i32 {
+pub(crate) fn local_offset_minutes() -> i32 {
     -(js_sys::Date::new_0().get_timezone_offset() as i32)
 }
 #[cfg(not(target_arch = "wasm32"))]
-fn local_offset_minutes() -> i32 {
+pub(crate) fn local_offset_minutes() -> i32 {
     use chrono::Offset;
     chrono::Local::now().offset().fix().local_minus_utc() / 60
 }
@@ -929,6 +929,18 @@ pub fn fmt_local_hm(t: chrono::DateTime<Utc>) -> String {
     use chrono::Timelike;
     let local = t + chrono::Duration::minutes(local_offset_minutes() as i64);
     fmt_12h(local.hour(), local.minute())
+}
+
+/// Like [`fmt_local_hm`], but local midnight gains its weekday ("Tue 12:00a")
+/// so the repeated midnight ticks on a 24 h/48 h guide span disambiguate.
+pub fn fmt_local_hm_day(t: chrono::DateTime<Utc>) -> String {
+    use chrono::{Datelike, Timelike};
+    let local = t + chrono::Duration::minutes(local_offset_minutes() as i64);
+    if local.hour() == 0 && local.minute() == 0 {
+        format!("{} {}", local.weekday(), fmt_12h(0, 0))
+    } else {
+        fmt_local_hm(t)
+    }
 }
 
 /// Format seconds as H:MM:SS or M:SS

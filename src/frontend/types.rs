@@ -141,6 +141,7 @@ pub enum TimelineScale {
     FourHours,
     EightHours,
     TwentyFourHours,
+    FortyEightHours,
 }
 
 impl TimelineScale {
@@ -149,6 +150,19 @@ impl TimelineScale {
             TimelineScale::FourHours => 4,
             TimelineScale::EightHours => 8,
             TimelineScale::TwentyFourHours => 24,
+            TimelineScale::FortyEightHours => 48,
+        }
+    }
+
+    /// Tick interval for the guide's time header. Chosen so every span draws
+    /// a similar tick density (≈8 labels) instead of reusing one interval
+    /// that crowds short spans and starves long ones.
+    pub fn tick_interval_minutes(&self) -> i64 {
+        match self {
+            TimelineScale::FourHours => 30,
+            TimelineScale::EightHours => 60,
+            TimelineScale::TwentyFourHours => 180,
+            TimelineScale::FortyEightHours => 360,
         }
     }
 
@@ -156,7 +170,8 @@ impl TimelineScale {
         match self {
             TimelineScale::FourHours => TimelineScale::EightHours,
             TimelineScale::EightHours => TimelineScale::TwentyFourHours,
-            TimelineScale::TwentyFourHours => TimelineScale::FourHours,
+            TimelineScale::TwentyFourHours => TimelineScale::FortyEightHours,
+            TimelineScale::FortyEightHours => TimelineScale::FourHours,
         }
     }
 }
