@@ -86,7 +86,7 @@ fn NavLink(to: Route, label: String, active: bool) -> Element {
 pub fn Footer() -> Element {
     rsx! {
         footer {
-            p { "whatsOn v2.0 - TV Scheduler" }
+            p { "whatsOn v2.0 - TV Scheduler · {crate::BUILD_VERSION}" }
         }
     }
 }

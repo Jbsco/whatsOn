@@ -3,6 +3,14 @@
  *  Television broadcast station emulator with time-based scheduling
  ******************************************************************************/
 
+/// Build identity baked by build.rs: `git describe --tags --always --dirty`,
+/// the same string deploy.sh uses to name /opt/whatson/releases/<name> — the
+/// page footer, /health, and the release dir always agree.
+pub const BUILD_VERSION: &str = match option_env!("WHATSON_GIT_VERSION") {
+    Some(v) => v,
+    None => "unknown",
+};
+
 pub mod core;
 pub mod frontend;
 
