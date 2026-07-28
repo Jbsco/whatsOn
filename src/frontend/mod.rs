@@ -727,6 +727,17 @@ pub fn Queue() -> Element {
                                     let here = data.path.clone().unwrap_or_else(|| "Media roots".to_string());
                                     let mut entries = data.entries.clone();
                                     sort_browse_entries(&mut entries, sort_mode());
+                                    // Display-ordered file paths — Select all appends
+                                    // exactly these, minus what's already selected.
+                                    let visible: Vec<String> = entries
+                                        .iter()
+                                        .filter(|e| !e.is_dir)
+                                        .map(|e| e.path.clone())
+                                        .collect();
+                                    let all_selected = {
+                                        let sel = selected.read();
+                                        visible.iter().all(|p| sel.contains(p))
+                                    };
                                     let sel_count = selected.read().len();
                                     rsx! {
                                         div {
@@ -811,6 +822,16 @@ pub fn Queue() -> Element {
                                         }
                                         div {
                                             class: "browse-actions",
+                                            button {
+                                                class: "btn btn-small",
+                                                disabled: all_selected,
+                                                title: "Select every file in this folder in the displayed order — existing selections keep their numbers",
+                                                onclick: move |_| {
+                                                    let mut s = selected.write();
+                                                    select_all(&mut s, &visible);
+                                                },
+                                                "☑ Select all"
+                                            }
                                             button {
                                                 class: "btn btn-small",
                                                 disabled: sel_count == 0,
@@ -1040,6 +1061,18 @@ pub(crate) fn toggle_selection(list: &mut Vec<String>, path: &str) {
         list.remove(i);
     } else {
         list.push(path.to_string());
+    }
+}
+
+/// Select-all with order-preserving semantics: append every `visible` path
+/// not already selected, in the given (display) order. Existing selections
+/// keep their positions and numbering; navigating elsewhere and selecting
+/// all again continues the sequence; repeat invocations are idempotent.
+pub(crate) fn select_all(list: &mut Vec<String>, visible: &[String]) {
+    for p in visible {
+        if !list.iter().any(|x| x == p) {
+            list.push(p.clone());
+        }
     }
 }
 
@@ -1690,7 +1723,7 @@ mod browse_sort_tests {
 
 #[cfg(test)]
 mod selection_tests {
-    use super::toggle_selection;
+    use super::{select_all, toggle_selection};
 
     #[test]
     fn click_order_is_preserved() {
@@ -1728,5 +1761,36 @@ mod selection_tests {
         toggle_selection(&mut v, "x.mkv");
         toggle_selection(&mut v, "x.mkv");
         assert!(v.is_empty());
+    }
+
+    fn paths(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn select_all_appends_unselected_in_display_order_after_manual_picks() {
+        // rows 4,5,6 picked manually (ordinals 1,2,3); Select all brings
+        // rows 1,2,3 in as ordinals 4,5,6 — the reported acceptance case.
+        let visible = paths(&["r1", "r2", "r3", "r4", "r5", "r6"]);
+        let mut sel = paths(&["r4", "r5", "r6"]);
+        select_all(&mut sel, &visible);
+        assert_eq!(sel, paths(&["r4", "r5", "r6", "r1", "r2", "r3"]));
+    }
+
+    #[test]
+    fn select_all_accumulates_across_folders() {
+        let mut sel = Vec::new();
+        select_all(&mut sel, &paths(&["a1", "a2"]));
+        select_all(&mut sel, &paths(&["b1", "b2", "b3"]));
+        assert_eq!(sel, paths(&["a1", "a2", "b1", "b2", "b3"]));
+    }
+
+    #[test]
+    fn select_all_is_idempotent() {
+        let mut sel = paths(&["x"]);
+        select_all(&mut sel, &paths(&["x", "y"]));
+        let snapshot = sel.clone();
+        select_all(&mut sel, &paths(&["x", "y"]));
+        assert_eq!(sel, snapshot);
     }
 }
