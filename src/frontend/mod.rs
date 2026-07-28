@@ -573,8 +573,10 @@ pub fn Queue() -> Element {
     let mut show_search = use_signal(|| false);
     // Current directory in the file browser (None = the media roots)
     let mut browse_path = use_signal(|| Option::<String>::None);
-    // Selected file paths (multi-select across directories)
-    let mut selected = use_signal(std::collections::HashSet::<String>::new);
+    // Selected file paths (multi-select across directories). A Vec, not a
+    // HashSet: iteration order IS the enqueue order the user sees, and a
+    // set handed the server an arbitrary shuffle of their click sequence.
+    let mut selected = use_signal(Vec::<String>::new);
     // File-list sort order (dirs always first, name-sorted)
     let mut sort_mode = use_signal(|| BrowseSort::Name);
 
@@ -584,7 +586,7 @@ pub fn Queue() -> Element {
     });
 
     let add_selected = move || {
-        let paths: Vec<String> = selected.read().iter().cloned().collect();
+        let paths: Vec<String> = selected.read().clone();
         if paths.is_empty() {
             return;
         }
@@ -725,6 +727,17 @@ pub fn Queue() -> Element {
                                     let here = data.path.clone().unwrap_or_else(|| "Media roots".to_string());
                                     let mut entries = data.entries.clone();
                                     sort_browse_entries(&mut entries, sort_mode());
+                                    // Display-ordered file paths — Select all appends
+                                    // exactly these, minus what's already selected.
+                                    let visible: Vec<String> = entries
+                                        .iter()
+                                        .filter(|e| !e.is_dir)
+                                        .map(|e| e.path.clone())
+                                        .collect();
+                                    let all_selected = {
+                                        let sel = selected.read();
+                                        visible.iter().all(|p| sel.contains(p))
+                                    };
                                     let sel_count = selected.read().len();
                                     rsx! {
                                         div {
@@ -778,16 +791,37 @@ pub fn Queue() -> Element {
                                                 } else {
                                                     {
                                                         let p = entry.path.clone();
-                                                        let is_sel = selected.read().contains(&p);
+                                                        // Position in the selection = position in the queue;
+                                                        // surfacing the number makes click-order semantics
+                                                        // self-evident (field feedback on #42).
+                                                        let sel_pos = selected.read().iter().position(|x| x == &p);
+                                                        let is_sel = sel_pos.is_some();
+                                                        // Badge = the position this file will take when
+                                                        // added: selection ordinal offset by what the
+                                                        // queue already holds (playing + pending). The
+                                                        // queue poll is reactive, so these renumber live
+                                                        // as the queue grows or drains.
+                                                        let sel_ord = sel_pos.map(|i| {
+                                                            let qlen = queue_resource
+                                                                .read()
+                                                                .as_ref()
+                                                                .map(|q| q.items.len() + usize::from(q.current.is_some()))
+                                                                .unwrap_or(0);
+                                                            i + 1 + qlen
+                                                        });
                                                         rsx! {
                                                             div {
                                                                 class: if is_sel { "browse-row browse-file selected" } else { "browse-row browse-file" },
                                                                 key: "{entry.path}",
                                                                 onclick: move |_| {
                                                                     let mut s = selected.write();
-                                                                    if s.contains(&p) { s.remove(&p); } else { s.insert(p.clone()); }
+                                                                    toggle_selection(&mut s, &p);
                                                                 },
-                                                                span { class: "browse-check", if is_sel { "☑" } else { "☐" } }
+                                                                if let Some(o) = sel_ord {
+                                                                    span { class: "browse-check browse-order", "{o}" }
+                                                                } else {
+                                                                    span { class: "browse-check", "☐" }
+                                                                }
                                                                 span { class: "browse-icon", "🎬" }
                                                                 div { class: "browse-name", "{entry.name}" }
                                                                 if let Some(d) = fmt_mtime_date(entry.mtime) {
@@ -803,7 +837,22 @@ pub fn Queue() -> Element {
                                             class: "browse-actions",
                                             button {
                                                 class: "btn btn-small",
+                                                disabled: visible.is_empty(),
+                                                title: "Selects every unselected file here in displayed order; when all are selected, deselects them — other folders' selections keep their order",
+                                                onclick: move |_| {
+                                                    let mut s = selected.write();
+                                                    if all_selected {
+                                                        deselect_all(&mut s, &visible);
+                                                    } else {
+                                                        select_all(&mut s, &visible);
+                                                    }
+                                                },
+                                                if all_selected && !visible.is_empty() { "☐ Deselect all" } else { "☑ Select all" }
+                                            }
+                                            button {
+                                                class: "btn btn-small",
                                                 disabled: sel_count == 0,
+                                                title: "Files enqueue in the order you selected them — each number is the queue position it will take",
                                                 onclick: move |_| add_selected(),
                                                 "➕ Add {sel_count} selected"
                                             }
@@ -842,6 +891,7 @@ pub fn Queue() -> Element {
                                     if let Some(cur) = q.current.clone() {
                                         div {
                                             class: "queue-now-playing",
+                                            span { class: "queue-pos", "1" }
                                             span { class: "np-label", "NOW PLAYING" }
                                             div { class: "np-title", "{cur.title}" }
                                             span {
@@ -861,9 +911,15 @@ pub fn Queue() -> Element {
                                             }
                                         }
                                     }
-                                    for entry in q.items.iter().cloned() {
+                                    // Numbering is continuous with the playing item: it
+                                    // holds position 1, so four enqueued files read
+                                    // 1(playing), 2, 3, 4 — not 1 + [1,2,3].
+                                    for (qpos, entry) in q.items.iter().cloned().enumerate() {
                                         {
                                             let row_uid = entry.uid;
+                                            // rsx format segments take idents only — compute the
+                                            // continuous position (playing item = 1) out of band.
+                                            let qnum = qpos + if has_current { 2 } else { 1 };
                                             let is_dragged = *dragged.read() == Some(row_uid);
                                             let pending = pending_uids.clone();
                                             rsx! {
@@ -891,6 +947,10 @@ pub fn Queue() -> Element {
                                                         }
                                                     },
                                                     span { class: "drag-handle", "⠿" }
+                                                    // Same ordinal language as the picker badges: the
+                                                    // number a file wore at selection is the position
+                                                    // it holds here.
+                                                    span { class: "queue-pos", "{qnum}" }
                                                     div { class: "queue-item-title", "{entry.title}" }
                                                     span { class: "queue-dur", "{format_hms(entry.duration_seconds)}" }
                                                     button {
@@ -1016,6 +1076,36 @@ pub(crate) fn sort_browse_entries(entries: &mut [types::BrowseEntryInfo], mode: 
             BrowseSort::Largest => b.size_bytes.cmp(&a.size_bytes).then_with(|| by_name(a, b)),
         },
     });
+}
+
+/// Toggle a path in the ordered multi-select: absent → appended (click order
+/// is enqueue order), present → removed, later picks keeping their sequence.
+pub(crate) fn toggle_selection(list: &mut Vec<String>, path: &str) {
+    if let Some(i) = list.iter().position(|x| x == path) {
+        list.remove(i);
+    } else {
+        list.push(path.to_string());
+    }
+}
+
+/// Select-all with order-preserving semantics: append every `visible` path
+/// not already selected, in the given (display) order. Existing selections
+/// keep their positions and numbering; navigating elsewhere and selecting
+/// all again continues the sequence; repeat invocations are idempotent.
+pub(crate) fn select_all(list: &mut Vec<String>, visible: &[String]) {
+    for p in visible {
+        if !list.iter().any(|x| x == p) {
+            list.push(p.clone());
+        }
+    }
+}
+
+/// Inverse for the toggle state: when everything visible is already selected,
+/// the same button deselects the current folder's files — selections made in
+/// OTHER folders are untouched and keep their relative order (ordinals
+/// renumber contiguously).
+pub(crate) fn deselect_all(list: &mut Vec<String>, visible: &[String]) {
+    list.retain(|x| !visible.iter().any(|v| v == x));
 }
 
 /// Compact YYYY-MM-DD for a Unix mtime, in the viewer's local day.
@@ -1660,5 +1750,105 @@ mod browse_sort_tests {
         ];
         sort_browse_entries(&mut v, BrowseSort::Name);
         assert_eq!(names(&v), vec!["Alpha.mkv", "beta.mkv"]);
+    }
+}
+
+#[cfg(test)]
+mod selection_tests {
+    use super::{deselect_all, select_all, toggle_selection};
+
+    #[test]
+    fn click_order_is_preserved() {
+        let mut v = Vec::new();
+        for p in ["c.mkv", "a.mkv", "b.mkv"] {
+            toggle_selection(&mut v, p);
+        }
+        assert_eq!(v, vec!["c.mkv", "a.mkv", "b.mkv"]);
+    }
+
+    #[test]
+    fn reclick_deselects_without_disturbing_order() {
+        let mut v = Vec::new();
+        for p in ["c.mkv", "a.mkv", "b.mkv"] {
+            toggle_selection(&mut v, p);
+        }
+        toggle_selection(&mut v, "a.mkv");
+        assert_eq!(v, vec!["c.mkv", "b.mkv"]);
+    }
+
+    #[test]
+    fn reselect_after_deselect_appends_at_the_end() {
+        let mut v = Vec::new();
+        for p in ["c.mkv", "a.mkv", "b.mkv"] {
+            toggle_selection(&mut v, p);
+        }
+        toggle_selection(&mut v, "c.mkv");
+        toggle_selection(&mut v, "c.mkv");
+        assert_eq!(v, vec!["a.mkv", "b.mkv", "c.mkv"]);
+    }
+
+    #[test]
+    fn no_duplicates_from_double_toggle_pairs() {
+        let mut v = Vec::new();
+        toggle_selection(&mut v, "x.mkv");
+        toggle_selection(&mut v, "x.mkv");
+        assert!(v.is_empty());
+    }
+
+    fn paths(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn select_all_appends_unselected_in_display_order_after_manual_picks() {
+        // rows 4,5,6 picked manually (ordinals 1,2,3); Select all brings
+        // rows 1,2,3 in as ordinals 4,5,6 — the reported acceptance case.
+        let visible = paths(&["r1", "r2", "r3", "r4", "r5", "r6"]);
+        let mut sel = paths(&["r4", "r5", "r6"]);
+        select_all(&mut sel, &visible);
+        assert_eq!(sel, paths(&["r4", "r5", "r6", "r1", "r2", "r3"]));
+    }
+
+    #[test]
+    fn select_all_accumulates_across_folders() {
+        let mut sel = Vec::new();
+        select_all(&mut sel, &paths(&["a1", "a2"]));
+        select_all(&mut sel, &paths(&["b1", "b2", "b3"]));
+        assert_eq!(sel, paths(&["a1", "a2", "b1", "b2", "b3"]));
+    }
+
+    #[test]
+    fn select_all_is_idempotent() {
+        let mut sel = paths(&["x"]);
+        select_all(&mut sel, &paths(&["x", "y"]));
+        let snapshot = sel.clone();
+        select_all(&mut sel, &paths(&["x", "y"]));
+        assert_eq!(sel, snapshot);
+    }
+
+    #[test]
+    fn deselect_all_removes_only_the_current_folder_preserving_the_rest() {
+        // A fully selected, then B fully selected; deselect-all in A leaves
+        // B intact, in order, renumbering from 1.
+        let mut sel = paths(&["a1", "a2", "b1", "b2", "b3"]);
+        deselect_all(&mut sel, &paths(&["a1", "a2"]));
+        assert_eq!(sel, paths(&["b1", "b2", "b3"]));
+    }
+
+    #[test]
+    fn deselect_all_then_select_all_round_trips_in_display_order() {
+        let visible = paths(&["r1", "r2", "r3"]);
+        let mut sel = paths(&["r2", "r1", "r3"]); // manual, scrambled order
+        deselect_all(&mut sel, &visible);
+        assert!(sel.is_empty());
+        select_all(&mut sel, &visible);
+        assert_eq!(sel, visible); // fresh select-all = display order
+    }
+
+    #[test]
+    fn deselect_all_on_empty_visible_is_a_noop() {
+        let mut sel = paths(&["keep"]);
+        deselect_all(&mut sel, &[]);
+        assert_eq!(sel, paths(&["keep"]));
     }
 }
