@@ -1167,6 +1167,14 @@ main.config {
 }
 .browse-dir .browse-name { font-weight: 500; }
 .browse-icon, .browse-check, .browse-chevron { flex: none; }
+.builder-kidmode {
+    margin: 0 0 1rem;
+    padding: 0.6rem 0.8rem;
+    background: var(--surface, #1a1a1a);
+    border: 1px solid var(--border, #333);
+    border-radius: 8px;
+    font-size: 0.9rem;
+}
 .queue-transport {
     display: flex;
     align-items: center;

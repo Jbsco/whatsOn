@@ -131,7 +131,11 @@ pub fn ShellPlayer() -> Element {
                     option { value: "", "Select Channel..." }
                     option { value: "queue", "▶ Playlist Queue" }
                     if let Some(Ok(channels)) = channels_resource.read().as_ref() {
-                        for ch in channels.iter() {
+                        // #68: kid-mode devices don't list mature channels
+                        for ch in channels
+                            .iter()
+                            .filter(|c| !(use_context::<Signal<crate::frontend::KidMode>>()().0 && c.mature))
+                        {
                             option { value: "{ch.id}", "{ch.name}" }
                         }
                     }

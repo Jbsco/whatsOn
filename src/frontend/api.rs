@@ -95,6 +95,7 @@ pub async fn get_channels() -> Result<Vec<ChannelInfo>, ApiError> {
                         name: c["name"].as_str()?.to_string(),
                         media_type: c["schedule_type"].as_str()?.to_string(),
                         is_live: true,
+                        mature: c["mature"].as_bool().unwrap_or(false),
                     })
                 })
                 .collect()

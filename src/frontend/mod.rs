@@ -26,6 +26,22 @@ pub struct AppConfig {
     pub web_port: u16,
 }
 
+/// #68: per-device kid mode — soft enforcement (hides mature channels from
+/// the grid, guide, and channel selector on THIS browser). Set by an adult,
+/// persisted in localStorage; server-side enforcement arrives with accounts
+/// (#70).
+#[derive(Clone, Copy, PartialEq, Default)]
+pub struct KidMode(pub bool);
+
+/// Channels a kid-mode device is allowed to surface.
+pub(crate) fn family_filter(channels: &[ChannelInfo], kid: bool) -> Vec<ChannelInfo> {
+    if kid {
+        channels.iter().filter(|c| !c.mature).cloned().collect()
+    } else {
+        channels.to_vec()
+    }
+}
+
 /// Global state for the persistent player shell: which channel (or the
 /// queue) the one always-mounted player is tuned to. Mode (full vs docked)
 /// derives from the current route, not from state.
@@ -41,6 +57,16 @@ pub fn App() -> Element {
     use_context_provider(|| Signal::new(AppConfig::default()));
     // The persistent player's tuned channel — shared by every page
     use_context_provider(|| Signal::new(ShellPlayerState::default()));
+    // #68: kid mode, read once from this device's localStorage
+    let mut kid_boot = use_context_provider(|| Signal::new(KidMode::default()));
+    use_future(move || async move {
+        let mut ev = document::eval("dioxus.send(window.localStorage.getItem('whatson-kid-mode'))");
+        if let Ok(v) = ev.recv::<serde_json::Value>().await {
+            if v.as_str() == Some("1") {
+                kid_boot.set(KidMode(true));
+            }
+        }
+    });
 
     rsx! {
         // Inject CSS inline to ensure it works in both web and desktop
@@ -119,7 +145,7 @@ pub fn Home() -> Element {
                     match channels_resource.read().as_ref() {
                         Some(Ok(channels)) => rsx! {
                             ChannelGrid {
-                                channels: channels.clone()
+                                channels: family_filter(channels, use_context::<Signal<KidMode>>()().0)
                             }
                         },
                         Some(Err(e)) => rsx! {
@@ -341,7 +367,7 @@ pub fn Guide() -> Element {
 
                             rsx! {
                                 GuideGrid {
-                                    channels: channels.clone(),
+                                    channels: family_filter(&channels, use_context::<Signal<KidMode>>()().0),
                                     blocks: all_blocks,
                                     scale: *scale.read(),
                                     selected_channel: selected_channel.read().clone(),
@@ -1306,6 +1332,33 @@ pub fn Config() -> Element {
                     }
                 }
 
+                // #68: per-device kid mode toggle — an adult sets this once
+                // on the kids' devices; it hides mature-flagged channels from
+                // this browser's grid, guide, and channel selector.
+                {
+                    let mut kid = use_context::<Signal<KidMode>>();
+                    rsx! {
+                        div {
+                            class: "builder-kidmode",
+                            label {
+                                input {
+                                    r#type: "checkbox",
+                                    checked: kid().0,
+                                    onchange: move |e| {
+                                        let on = e.value() == "true";
+                                        kid.set(KidMode(on));
+                                        document::eval(&format!(
+                                            "window.localStorage.setItem('whatson-kid-mode','{}')",
+                                            if on { "1" } else { "0" }
+                                        ));
+                                    },
+                                }
+                                " Kid mode on this device — hide channels marked mature"
+                            }
+                        }
+                    }
+                }
+
                 match cfg.read().as_ref() {
                     None => rsx! { p { class: "loading", "Loading configuration…" } },
                     Some(config) => {
@@ -1599,6 +1652,24 @@ fn ChannelCard(index: usize, cfg: Signal<Option<crate::core::config::AppConfig>>
                                                 },
                                             );
                                         }
+                                    }
+                                }
+                            },
+                        }
+                    }
+
+                    // #68: explicit mature tickbox — the owner-ruled design
+                    // (no content-aware rating inference; the channel author
+                    // answers once).
+                    div { class: "cc-row",
+                        label { "Mature audiences" }
+                        input {
+                            r#type: "checkbox",
+                            checked: snapshot.mature,
+                            onchange: move |e| {
+                                if let Some(c) = cfg.write().as_mut() {
+                                    if let Some(ch) = c.channels.get_mut(index) {
+                                        ch.mature = e.value() == "true";
                                     }
                                 }
                             },

@@ -25,6 +25,8 @@ pub struct ChannelApiInfo {
     pub name: String,
     pub schedule_type: String,
     pub block_duration: i64,
+    /// #68: channel carries content intended for mature audiences
+    pub mature: bool,
 }
 
 /// Schedule response
@@ -101,6 +103,7 @@ pub async fn list_channels(State(state): State<AppState>) -> Json<ChannelListRes
         .map(|c| ChannelApiInfo {
             id: c.id.0.clone(),
             name: c.name.clone(),
+            mature: c.mature,
             schedule_type: format!("{:?}", c.template),
             block_duration: c.block_duration().map(|d| d.num_minutes()).unwrap_or(0),
         })
