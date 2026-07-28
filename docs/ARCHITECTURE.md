@@ -171,7 +171,7 @@ channels:
       serialized:
         block_duration: "30m"
         schedule:
-          monday: ["sailor-moon", "dragon-ball"]
+          monday: ["some-show", "other-show"]
 ```
 
 The config parser uses serde for type-safe deserialization with custom deserializers for duration strings.

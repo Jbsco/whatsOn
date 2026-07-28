@@ -12,9 +12,9 @@
 #   - Unknown or misspelled keys are rejected, never silently ignored
 #
 # Schedule entries are show SLUGS matched against directory and file names,
-# normalized on both sides: "sailor-moon" matches "Sailor Moon/". Exact
-# names beat prefixes beat substrings ("gundam" picks "Gundam/" over
-# "Gundam Wing/" — use "gundam-wing" to target the latter). Every airing
+# normalized on both sides: "some-show" matches "Some Show/". Exact
+# names beat prefixes beat substrings ("show" picks "Show/" over
+# "Show Sequel/" — use "show-sequel" to target the latter). Every airing
 # of a show advances one episode, across days and weeks.
 #
 # Audio/subtitle track selection (optional, per-channel):
@@ -56,7 +56,7 @@ channels:
           - "space-ghost"
           # After school (14:00-18:00)
           - "reboot"
-          - "sailor-moon"
+          - "some-show"
           - "cardcaptor-sakura"
           - "steven-universe"
           - "steven-universe"
@@ -64,8 +64,8 @@ channels:
           - "adventure-time"
           - "one-piece"
           # Evening (18:00-21:30)
-          - "dragon-ball"
-          - "gundam"
+          - "other-show"
+          - "show"
           - "tenchi"
           - "outlaw-star"
           - "futurama"
@@ -85,8 +85,8 @@ channels:
           - "blues-clues"
           - "animaniacs"
           - "spongebob"
-          - "sailor-moon"
-          - "dragon-ball"
+          - "some-show"
+          - "other-show"
           - "futurama"
           - "simpsons"
           - "cowboy-bebop"
@@ -97,7 +97,7 @@ channels:
           - "freakazoid"
           - "reboot"
           - "cardcaptor-sakura"
-          - "gundam"
+          - "show"
           - "king-hill"
           - "venture-bros"
           - "trigun"
@@ -147,7 +147,7 @@ channels:
           - "it-crowd"
           - "black-books"
           - "dr-who"
-          - "frieren"
+          - "show-four"
           - "slayers"
     media_sources:
       - path: "/media"

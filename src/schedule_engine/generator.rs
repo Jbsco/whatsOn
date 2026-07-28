@@ -210,7 +210,7 @@ impl ScheduleGenerator {
         // channel's sources (global knowledge): a marathon scoped to one
         // show's subdir would otherwise know nothing of other shows, and
         // their bumps — classified "generic" — would air at its junctions
-        // (a Bleach bump inside the DBZ marathon).
+        // (one series' bump inside a different series' marathon).
         let affinities = if bump_items.is_empty() {
             std::sync::Arc::new(Vec::new())
         } else {
@@ -526,13 +526,13 @@ impl ScheduleGenerator {
 
     /// Collect all episodes matching a show name, best match rank only.
     ///
-    /// Schedule entries are slugs ("sailor-moon"); on-disk names are free-form
-    /// ("Sailor Moon"). Both sides are normalized (lowercase, non-alphanumeric
+    /// Schedule entries are slugs ("some-show"); on-disk names are free-form
+    /// ("Some Show"). Both sides are normalized (lowercase, non-alphanumeric
     /// runs collapsed to hyphens) and compared per path component, so a slug
     /// matches its directory or file name regardless of separator style.
     ///
     /// Rank prefers exact component matches over prefixes over substrings, so
-    /// "gundam" selects a "Gundam" directory over "Gundam Wing" when both exist.
+    /// "show" selects a "Show" directory over "Show Sequel" when both exist.
     fn show_episodes(&self, channel: &Channel, show_name: &str) -> Vec<&MediaItem> {
         let slug = normalize_show_name(show_name);
         if slug.is_empty() {
@@ -811,7 +811,7 @@ pub fn preview_slug_matches(
 
 /// Normalize a show name or path component for slug comparison:
 /// lowercase, non-alphanumeric runs collapsed to single hyphens, trimmed.
-/// "Sailor Moon" and "sailor-moon" both normalize to "sailor-moon".
+/// "Some Show" and "some-show" both normalize to "some-show".
 fn normalize_show_name(name: &str) -> String {
     let mut out = String::with_capacity(name.len());
     let mut pending_hyphen = false;
@@ -970,8 +970,8 @@ mod tests {
 
     #[test]
     fn test_normalize_show_name() {
-        assert_eq!(normalize_show_name("Sailor Moon"), "sailor-moon");
-        assert_eq!(normalize_show_name("sailor-moon"), "sailor-moon");
+        assert_eq!(normalize_show_name("Some Show"), "some-show");
+        assert_eq!(normalize_show_name("some-show"), "some-show");
         assert_eq!(normalize_show_name("Lupin III (2)"), "lupin-iii-2");
         assert_eq!(
             normalize_show_name("Miss Kobayashi's Dragon Maid"),
@@ -1205,11 +1205,11 @@ mod tests {
 
     #[test]
     fn test_slug_matches_spaced_directory_name() {
-        // "sailor-moon" slug must match ".../Sailor Moon/..." on disk
-        let channel = make_serialized_channel(vec![(Weekday::Sunday, vec!["sailor-moon"])]);
+        // "some-show" slug must match ".../Some Show/..." on disk
+        let channel = make_serialized_channel(vec![(Weekday::Sunday, vec!["some-show"])]);
         let media = vec![
-            make_episode_at("/test/media/Sailor Moon/Sailor Moon - 01.mkv", 1400),
-            make_episode_at("/test/media/Dragon Ball/Dragon Ball - 01.mkv", 1400),
+            make_episode_at("/test/media/Some Show/Some Show - 01.mkv", 1400),
+            make_episode_at("/test/media/Other Show/Other Show - 01.mkv", 1400),
         ];
         let generator = ScheduleGenerator::new(vec![channel], media);
 
@@ -1222,16 +1222,16 @@ mod tests {
             .primary_media
             .path
             .to_string_lossy()
-            .contains("Sailor Moon")));
+            .contains("Some Show")));
     }
 
     #[test]
     fn test_slug_prefers_exact_directory_over_superstring() {
-        // "gundam" must select the "Gundam" show, not "Gundam Wing"
-        let channel = make_serialized_channel(vec![(Weekday::Sunday, vec!["gundam"])]);
+        // "show" must select the "Show" show, not "Show Sequel"
+        let channel = make_serialized_channel(vec![(Weekday::Sunday, vec!["show"])]);
         let media = vec![
-            make_episode_at("/test/media/Gundam Wing/Gundam Wing - 01.mkv", 1400),
-            make_episode_at("/test/media/Gundam/Gundam - 01.mkv", 1400),
+            make_episode_at("/test/media/Show Sequel/Show Sequel - 01.mkv", 1400),
+            make_episode_at("/test/media/Show/Show - 01.mkv", 1400),
         ];
         let generator = ScheduleGenerator::new(vec![channel], media);
 
@@ -1242,17 +1242,18 @@ mod tests {
 
         assert!(blocks
             .iter()
-            .all(|b| b.primary_media.path.to_string_lossy().contains("/Gundam/")));
+            .all(|b| b.primary_media.path.to_string_lossy().contains("/Show/")));
     }
 
     #[test]
     fn test_serialized_airings_advance_episodes() {
         // Two airings back-to-back in one day: second airing = next episode
-        let channel = make_serialized_channel(vec![(Weekday::Sunday, vec!["frieren", "frieren"])]);
+        let channel =
+            make_serialized_channel(vec![(Weekday::Sunday, vec!["show-four", "show-four"])]);
         let media = vec![
-            make_episode_at("/test/media/Frieren/Frieren - 01.mkv", 1400),
-            make_episode_at("/test/media/Frieren/Frieren - 02.mkv", 1400),
-            make_episode_at("/test/media/Frieren/Frieren - 03.mkv", 1400),
+            make_episode_at("/test/media/Show Four/Show Four - 01.mkv", 1400),
+            make_episode_at("/test/media/Show Four/Show Four - 02.mkv", 1400),
+            make_episode_at("/test/media/Show Four/Show Four - 03.mkv", 1400),
         ];
         let generator = ScheduleGenerator::new(vec![channel], media);
 
@@ -1282,11 +1283,11 @@ mod tests {
 
     #[test]
     fn test_serialized_airings_advance_across_weeks() {
-        let channel = make_serialized_channel(vec![(Weekday::Sunday, vec!["frieren"])]);
+        let channel = make_serialized_channel(vec![(Weekday::Sunday, vec!["show-four"])]);
         let media = vec![
-            make_episode_at("/test/media/Frieren/Frieren - 01.mkv", 1400),
-            make_episode_at("/test/media/Frieren/Frieren - 02.mkv", 1400),
-            make_episode_at("/test/media/Frieren/Frieren - 03.mkv", 1400),
+            make_episode_at("/test/media/Show Four/Show Four - 01.mkv", 1400),
+            make_episode_at("/test/media/Show Four/Show Four - 02.mkv", 1400),
+            make_episode_at("/test/media/Show Four/Show Four - 03.mkv", 1400),
         ];
         let generator = ScheduleGenerator::new(vec![channel], media);
 
@@ -1377,10 +1378,10 @@ schedule:
     fn test_unresolvable_slot_skipped_not_fatal() {
         // A slug with no matching media must not abort the whole day
         let channel =
-            make_serialized_channel(vec![(Weekday::Sunday, vec!["frieren", "no-such-show"])]);
+            make_serialized_channel(vec![(Weekday::Sunday, vec!["show-four", "no-such-show"])]);
         let media = vec![
-            make_episode_at("/test/media/Frieren/Frieren - 01.mkv", 1400),
-            make_episode_at("/test/media/Frieren/Frieren - 02.mkv", 1400),
+            make_episode_at("/test/media/Show Four/Show Four - 01.mkv", 1400),
+            make_episode_at("/test/media/Show Four/Show Four - 02.mkv", 1400),
         ];
         let generator = ScheduleGenerator::new(vec![channel], media);
 
@@ -1389,11 +1390,13 @@ schedule:
             .generate_day_schedule(&ChannelId::new("test-serialized"), start)
             .unwrap();
 
-        // Half the slots resolve (frieren), half are skipped (no-such-show)
+        // Half the slots resolve (show-four), half are skipped (no-such-show)
         assert!(!blocks.is_empty());
-        assert!(blocks
-            .iter()
-            .all(|b| b.primary_media.path.to_string_lossy().contains("Frieren")));
+        assert!(blocks.iter().all(|b| b
+            .primary_media
+            .path
+            .to_string_lossy()
+            .contains("Show Four")));
         // Skipped slots leave gaps: fewer than the full 48 blocks
         assert!(
             blocks.len() < 48,
@@ -1406,7 +1409,7 @@ schedule:
     fn test_all_slots_unresolvable_errors() {
         let channel = make_serialized_channel(vec![(Weekday::Sunday, vec!["no-such-show"])]);
         let media = vec![make_episode_at(
-            "/test/media/Frieren/Frieren - 01.mkv",
+            "/test/media/Show Four/Show Four - 01.mkv",
             1400,
         )];
         let generator = ScheduleGenerator::new(vec![channel], media);

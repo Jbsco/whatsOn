@@ -55,10 +55,10 @@ template:
 
 **Show name matching**: schedule entries are slugs matched against your
 library's directory and file names, normalized on both sides (lowercase,
-runs of non-alphanumerics collapse to hyphens) — `sailor-moon` matches a
-`Sailor Moon/` directory. Exact name matches beat prefix matches beat
-substring matches, so `gundam` selects a `Gundam/` directory over
-`Gundam Wing/` when both exist; use a more specific slug (`gundam-wing`)
+runs of non-alphanumerics collapse to hyphens) — `some-show` matches a
+`Some Show/` directory. Exact name matches beat prefix matches beat
+substring matches, so `show` selects a `Show/` directory over
+`Show Sequel/` when both exist; use a more specific slug (`show-sequel`)
 to target the latter.
 
 **Episode progression**: every scheduled airing of a show advances one
@@ -508,7 +508,7 @@ For best results, organize your media like this:
 │   │   ├── lupin-iii/
 │   │   └── ranma-1-2/
 │   ├── 90s-classics/
-│   │   ├── sailor-moon/
+│   │   ├── some-show/
 │   │   └── evangelion/
 │   └── ovas/
 ├── movies/
