@@ -886,8 +886,31 @@ pub fn Queue() -> Element {
                         match queue_resource.read().as_ref() {
                             Some(q) => {
                                 let has_current = q.current.is_some();
+                                let playing = q.playing;
+                                let startable = has_current || !q.items.is_empty();
                                 let pending_uids: Vec<u64> = q.items.iter().map(|i| i.uid).collect();
                                 rsx! {
+                                    // The queue builds paused (#59): nothing plays or
+                                    // is consumed until Start anchors the clock — item
+                                    // 1 from 0:00, however long the list took to build.
+                                    if startable {
+                                        div {
+                                            class: "queue-transport",
+                                            button {
+                                                class: if playing { "btn btn-small" } else { "btn btn-small btn-primary" },
+                                                onclick: move |_| {
+                                                    spawn(async move {
+                                                        let _ = api::queue_set_playing(!playing).await;
+                                                        refresh.set(refresh() + 1);
+                                                    });
+                                                },
+                                                if playing { "⏸ Pause" } else { "▶ Start" }
+                                            }
+                                            if !playing && !has_current {
+                                                span { class: "queue-status", "Building — nothing plays until you press Start" }
+                                            }
+                                        }
+                                    }
                                     if let Some(cur) = q.current.clone() {
                                         div {
                                             class: "queue-now-playing",

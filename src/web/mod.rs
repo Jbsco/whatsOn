@@ -81,6 +81,8 @@ fn create_router(state: AppState) -> Router {
             axum::routing::post(queue::enqueue_files),
         )
         .route("/api/queue/order", axum::routing::put(queue::reorder))
+        .route("/api/queue/start", axum::routing::post(queue::start))
+        .route("/api/queue/pause", axum::routing::post(queue::pause))
         .route("/api/queue/:uid", delete(queue::remove))
         .route("/api/stream/:channel_id", get(streaming::stream_channel))
         .route(
