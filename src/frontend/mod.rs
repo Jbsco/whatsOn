@@ -780,7 +780,11 @@ pub fn Queue() -> Element {
                                                 } else {
                                                     {
                                                         let p = entry.path.clone();
-                                                        let is_sel = selected.read().contains(&p);
+                                                        // Position in the selection = position in the queue;
+                                                        // surfacing the number makes click-order semantics
+                                                        // self-evident (field feedback on #42).
+                                                        let sel_pos = selected.read().iter().position(|x| x == &p);
+                                                        let is_sel = sel_pos.is_some();
                                                         rsx! {
                                                             div {
                                                                 class: if is_sel { "browse-row browse-file selected" } else { "browse-row browse-file" },
@@ -789,7 +793,11 @@ pub fn Queue() -> Element {
                                                                     let mut s = selected.write();
                                                                     toggle_selection(&mut s, &p);
                                                                 },
-                                                                span { class: "browse-check", if is_sel { "☑" } else { "☐" } }
+                                                                if let Some(i) = sel_pos {
+                                                                    span { class: "browse-check browse-order", "{i + 1}" }
+                                                                } else {
+                                                                    span { class: "browse-check", "☐" }
+                                                                }
                                                                 span { class: "browse-icon", "🎬" }
                                                                 div { class: "browse-name", "{entry.name}" }
                                                                 if let Some(d) = fmt_mtime_date(entry.mtime) {
@@ -806,6 +814,7 @@ pub fn Queue() -> Element {
                                             button {
                                                 class: "btn btn-small",
                                                 disabled: sel_count == 0,
+                                                title: "Files enqueue in the order you selected them — the numbers show queue position",
                                                 onclick: move |_| add_selected(),
                                                 "➕ Add {sel_count} selected"
                                             }
