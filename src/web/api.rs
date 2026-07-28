@@ -70,6 +70,8 @@ pub struct HealthResponse {
     pub status: &'static str,
     pub active_streams: usize,
     pub channels: usize,
+    /// Build identity (git describe) — which release is actually running.
+    pub version: &'static str,
 }
 
 /// Health endpoint (unauthenticated, cheap). Reports active stream sessions.
@@ -78,6 +80,7 @@ pub async fn health(State(state): State<AppState>) -> Json<HealthResponse> {
         status: "ok",
         active_streams: state.active_stream_count(),
         channels: state.config.channels.len(),
+        version: crate::BUILD_VERSION,
     })
 }
 
