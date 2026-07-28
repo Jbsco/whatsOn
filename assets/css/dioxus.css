@@ -1167,6 +1167,12 @@ main.config {
 }
 .browse-dir .browse-name { font-weight: 500; }
 .browse-icon, .browse-check, .browse-chevron { flex: none; }
+.queue-transport {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    margin-bottom: 0.6rem;
+}
 .queue-pos {
     color: var(--accent, #4a9eff);
     font-weight: 700;
