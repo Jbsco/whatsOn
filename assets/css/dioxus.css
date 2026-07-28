@@ -1088,7 +1088,10 @@ main.config {
 }
 .queue-layout {
     display: grid;
-    grid-template-columns: 1fr 1fr;
+    /* Picker gets the wider column: real-world filenames are long, and the
+       right column's player slot + list doesn't need half the page.
+       minmax(0, …) so neither column can be blown out by wide content. */
+    grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
     gap: 1.5rem;
     align-items: start;
 }
@@ -1138,7 +1141,7 @@ main.config {
     text-align: left;
 }
 .browse-list {
-    max-height: 56vh;
+    max-height: 68vh;
     overflow-y: auto;
     border: 1px solid var(--border, #2a2a2a);
     border-radius: 4px;
@@ -1157,12 +1160,28 @@ main.config {
 .browse-file.selected { background: rgba(74, 158, 255, 0.15); }
 .browse-name {
     flex: 1;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    min-width: 0;
+    /* Wrap instead of ellipsizing: picking between similarly-named episodes
+       needs the tail of the filename, not "…". */
+    overflow-wrap: anywhere;
 }
 .browse-dir .browse-name { font-weight: 500; }
 .browse-icon, .browse-check, .browse-chevron { flex: none; }
+.browse-date {
+    flex: none;
+    font-size: 0.78rem;
+    color: var(--text-secondary, #888);
+    font-variant-numeric: tabular-nums;
+}
+.browse-sort {
+    flex: none;
+    background: var(--bg, #151515);
+    color: var(--text, #ddd);
+    border: 1px solid var(--border, #333);
+    border-radius: 4px;
+    padding: 0.25rem 0.4rem;
+    font-size: 0.85rem;
+}
 .browse-chevron { color: var(--text-muted, #777); margin-left: auto; }
 .browse-check { font-size: 1rem; }
 .browse-actions {
