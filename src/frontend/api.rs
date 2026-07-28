@@ -379,6 +379,7 @@ pub async fn browse(path: Option<String>) -> Result<BrowseInfo, ApiError> {
                         is_dir: e["is_dir"].as_bool().unwrap_or(false),
                         is_media: e["is_media"].as_bool().unwrap_or(false),
                         size_bytes: e["size_bytes"].as_u64(),
+                        mtime: e["mtime"].as_u64(),
                     })
                 })
                 .collect()
