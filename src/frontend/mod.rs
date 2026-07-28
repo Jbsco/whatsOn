@@ -616,9 +616,47 @@ pub fn Queue() -> Element {
         }
     });
 
+    // #62: the queue page pins the persistent preview to the queue channel —
+    // harmless now that the queue builds paused (tuning shows standby, not
+    // mid-video), and it removes the "pick Playlist Queue in the dropdown
+    // before Start does anything visible" dance.
+    use_effect(move || {
+        if shell.peek().channel.as_deref() != Some("queue") {
+            shell.write().channel = Some("queue".to_string());
+        }
+    });
+
     let queue_resource = use_resource(move || {
         let _ = refresh();
         async move { api::get_queue().await.ok().unwrap_or_default() }
+    });
+
+    // Emptying the queue must empty the player. A killed stream closes the
+    // TCP body mid-flight, which the browser treats as a STALL, not `ended`
+    // — no reload fires and the last decoded frame sits there indefinitely
+    // (field finding on de566e1d). When the queue reports empty while the
+    // preview is tuned to it, kick one reload: the 404 → error-streak →
+    // standby path takes over, and the same retry self-heals into playback
+    // when the queue refills and starts.
+    let mut kicked_empty = use_signal(|| false);
+    use_effect(move || {
+        let empty = queue_resource
+            .read()
+            .as_ref()
+            .map(|q| q.current.is_none() && q.items.is_empty())
+            .unwrap_or(false);
+        let tuned = shell.peek().channel.as_deref() == Some("queue");
+        if empty && tuned && !*kicked_empty.peek() {
+            kicked_empty.set(true);
+            let js = format!(
+                "(function(){{var v=document.getElementById('{}');                 if(v&&v._reload){{v._reload('{}/api/stream/queue?r='+Date.now());}}}})()",
+                crate::frontend::components::shell_player::SHELL_VIDEO_ID,
+                api::api_base_url()
+            );
+            document::eval(&js);
+        } else if !empty && *kicked_empty.peek() {
+            kicked_empty.set(false);
+        }
     });
 
     let run_search = move || {
@@ -899,6 +937,11 @@ pub fn Queue() -> Element {
                                             button {
                                                 class: if playing { "btn btn-small" } else { "btn btn-small btn-primary" },
                                                 onclick: move |_| {
+                                                    // Belt: Start implies watching — ensure the
+                                                    // preview is tuned to the queue.
+                                                    if shell.peek().channel.as_deref() != Some("queue") {
+                                                        shell.write().channel = Some("queue".to_string());
+                                                    }
                                                     spawn(async move {
                                                         let _ = api::queue_set_playing(!playing).await;
                                                         refresh.set(refresh() + 1);
