@@ -5,6 +5,7 @@
  *  alongside REST API, media streaming, and WebSocket endpoints.
  ******************************************************************************/
 
+pub mod admin;
 pub mod api;
 pub mod browse;
 pub mod config_api;
@@ -36,16 +37,33 @@ pub async fn start_server(state: AppState, port: u16) -> crate::Result<()> {
     info!("Access locally at http://localhost:{}", port);
 
     let listener = tokio::net::TcpListener::bind(&addr).await?;
-    axum::serve(listener, app).await?;
+    // ConnectInfo gives the admin gate (#66) the client's real peer address
+    // (whatsOn serves clients directly — no reverse proxy in the deployment).
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .await?;
 
     Ok(())
 }
 
 /// Create the router with all routes
 fn create_router(state: AppState) -> Router {
-    // API + WebSocket routes (these take priority over static files)
-    let mut router = Router::new()
-        .route("/health", get(api::health))
+    // #66: warn once about allowlist entries that can never match
+    for entry in &state.config.app.admin_networks {
+        if !admin::entry_is_valid(entry) {
+            tracing::warn!(
+                "admin_networks entry {:?} is not a valid CIDR/IP — it will never match",
+                entry
+            );
+        }
+    }
+
+    // The MUTATING surface (#66): gated by the admin_networks allowlist.
+    // Watch endpoints deliberately live on the open router below — a bad
+    // allowlist can cost you the config tab, never the picture.
+    let gated = Router::new()
         .route(
             "/api/schedule/refresh",
             axum::routing::post(api::refresh_schedule),
@@ -66,6 +84,24 @@ fn create_router(state: AppState) -> Router {
             "/api/config/slug-preview",
             axum::routing::post(config_api::slug_preview),
         )
+        .route("/api/queue", axum::routing::post(queue::enqueue))
+        .route(
+            "/api/queue/files",
+            axum::routing::post(queue::enqueue_files),
+        )
+        .route("/api/queue/order", axum::routing::put(queue::reorder))
+        .route("/api/queue/start", axum::routing::post(queue::start))
+        .route("/api/queue/pause", axum::routing::post(queue::pause))
+        .route("/api/queue/:uid", delete(queue::remove))
+        .route_layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            admin::admin_gate,
+        ));
+
+    // API + WebSocket routes (these take priority over static files)
+    let mut router = Router::new()
+        .route("/health", get(api::health))
+        .route("/api/admin/check", get(admin::admin_check))
         .route("/api/channels", get(api::list_channels))
         .route("/api/channels/:channel_id/schedule", get(api::get_schedule))
         .route(
@@ -75,15 +111,7 @@ fn create_router(state: AppState) -> Router {
         .route("/api/media/:media_id", get(api::get_media_info))
         .route("/api/library", get(queue::list_library))
         .route("/api/browse", get(browse::browse))
-        .route("/api/queue", get(queue::get_queue).post(queue::enqueue))
-        .route(
-            "/api/queue/files",
-            axum::routing::post(queue::enqueue_files),
-        )
-        .route("/api/queue/order", axum::routing::put(queue::reorder))
-        .route("/api/queue/start", axum::routing::post(queue::start))
-        .route("/api/queue/pause", axum::routing::post(queue::pause))
-        .route("/api/queue/:uid", delete(queue::remove))
+        .route("/api/queue", get(queue::get_queue))
         .route("/api/stream/:channel_id", get(streaming::stream_channel))
         .route(
             "/api/stream/:channel_id/tracks",
@@ -92,6 +120,7 @@ fn create_router(state: AppState) -> Router {
         .route("/ws", get(websocket::ws_handler))
         .route("/test/:channel_id", get(handlers::video_test_page))
         .route("/test/signal", get(streaming::test_signal))
+        .merge(gated)
         .with_state(state);
 
     // Serve Dioxus WASM build output if available, otherwise show setup page

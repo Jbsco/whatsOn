@@ -224,6 +224,11 @@ app:
   time_sync: true
   ntp_server: "pool.ntp.org"
   check_interval: 60
+  # Networks allowed to use the mutating API (config edits, apply, queue).
+  # Empty/absent = open. Loopback is always allowed; viewing is never gated.
+  # admin_networks:
+  #   - "192.168.1.0/24"   # LAN
+  #   - "10.8.0.0/24"      # WireGuard
 
 # Global media paths (fallback for all channels)
 media_paths:

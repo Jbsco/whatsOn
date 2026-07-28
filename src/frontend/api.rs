@@ -62,6 +62,20 @@ impl std::fmt::Display for ApiError {
 
 impl std::error::Error for ApiError {}
 
+/// #66: is this client on an admin network? Fail-open in the UI — the
+/// server's 403 is the boundary; a failed probe just leaves tabs visible.
+pub async fn get_admin_check() -> bool {
+    let client = reqwest::Client::new();
+    let url = format!("{}/api/admin/check", api_base_url());
+    let Ok(response) = client.get(&url).send().await else {
+        return true;
+    };
+    let Ok(v) = response.json::<Value>().await else {
+        return true;
+    };
+    v["admin"].as_bool().unwrap_or(true)
+}
+
 /// Get all channels from the backend
 pub async fn get_channels() -> Result<Vec<ChannelInfo>, ApiError> {
     let client = reqwest::Client::new();

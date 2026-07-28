@@ -50,6 +50,13 @@ pub struct AppSettings {
     /// gracefully ignored when the media lacks a matching track).
     #[serde(default)]
     pub queue_subtitle_language: Option<String>,
+    /// #66: CIDR allowlist for the mutating API surface (config API, apply,
+    /// schedule refresh, queue mutations). Empty (the default) = gate off.
+    /// When set, list the LAN subnet + the WireGuard subnet, e.g.
+    /// ["192.168.1.0/24", "10.8.0.0/24"]; bare IPs are host routes.
+    /// Loopback is always admin; watch endpoints are never gated.
+    #[serde(default)]
+    pub admin_networks: Vec<String>,
 }
 
 impl Default for AppSettings {
@@ -62,6 +69,7 @@ impl Default for AppSettings {
             check_interval: default_check_interval(),
             queue_audio_language: None,
             queue_subtitle_language: None,
+            admin_networks: Vec::new(),
         }
     }
 }

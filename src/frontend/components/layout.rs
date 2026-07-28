@@ -1,6 +1,6 @@
 //! Shared layout components for Dioxus frontend
 
-use crate::frontend::Route;
+use crate::frontend::{IsAdmin, Route};
 use dioxus::prelude::*;
 
 /// Router-level app shell: header, routed page content, footer, and the
@@ -33,6 +33,9 @@ pub fn Layout(children: Element) -> Element {
 #[component]
 pub fn Header() -> Element {
     let current_route = use_route::<Route>();
+    // #66: admin tabs are hidden off-network — a reflection of the server's
+    // 403 on the mutating API, not the enforcement itself.
+    let is_admin = use_context::<Signal<IsAdmin>>()().0;
 
     rsx! {
         header {
@@ -53,15 +56,17 @@ pub fn Header() -> Element {
                     label: "Player",
                     active: matches!(current_route, Route::Player { .. }),
                 }
-                NavLink {
-                    to: Route::Queue {},
-                    label: "Queue",
-                    active: matches!(current_route, Route::Queue {}),
-                }
-                NavLink {
-                    to: Route::Config {},
-                    label: "Config",
-                    active: matches!(current_route, Route::Config {}),
+                if is_admin {
+                    NavLink {
+                        to: Route::Queue {},
+                        label: "Queue",
+                        active: matches!(current_route, Route::Queue {}),
+                    }
+                    NavLink {
+                        to: Route::Config {},
+                        label: "Config",
+                        active: matches!(current_route, Route::Config {}),
+                    }
                 }
             }
         }
