@@ -575,6 +575,8 @@ pub fn Queue() -> Element {
     let mut browse_path = use_signal(|| Option::<String>::None);
     // Selected file paths (multi-select across directories)
     let mut selected = use_signal(std::collections::HashSet::<String>::new);
+    // File-list sort order (dirs always first, name-sorted)
+    let mut sort_mode = use_signal(|| BrowseSort::Name);
 
     let browse_res = use_resource(move || {
         let p = browse_path.read().clone();
@@ -721,7 +723,8 @@ pub fn Queue() -> Element {
                                     let parent = data.parent.clone();
                                     let at_root = data.path.is_none();
                                     let here = data.path.clone().unwrap_or_else(|| "Media roots".to_string());
-                                    let entries = data.entries.clone();
+                                    let mut entries = data.entries.clone();
+                                    sort_browse_entries(&mut entries, sort_mode());
                                     let sel_count = selected.read().len();
                                     rsx! {
                                         div {
@@ -733,6 +736,18 @@ pub fn Queue() -> Element {
                                                 "⬆ Up"
                                             }
                                             span { class: "browse-path", title: "{here}", "{here}" }
+                                            select {
+                                                class: "browse-sort",
+                                                title: "Sort files",
+                                                onchange: move |e| sort_mode.set(BrowseSort::from_key(&e.value())),
+                                                for (key, label) in BrowseSort::OPTIONS {
+                                                    option {
+                                                        value: "{key}",
+                                                        selected: sort_mode() == BrowseSort::from_key(key),
+                                                        "{label}"
+                                                    }
+                                                }
+                                            }
                                         }
                                         span { class: "queue-status", "{status}" }
                                         div {
@@ -772,6 +787,9 @@ pub fn Queue() -> Element {
                                                                 span { class: "browse-check", if is_sel { "☑" } else { "☐" } }
                                                                 span { class: "browse-icon", "🎬" }
                                                                 div { class: "browse-name", "{entry.name}" }
+                                                                if let Some(d) = fmt_mtime_date(entry.mtime) {
+                                                                    span { class: "browse-date", "{d}" }
+                                                                }
                                                             }
                                                         }
                                                     }
@@ -941,6 +959,66 @@ pub fn fmt_local_hm_day(t: chrono::DateTime<Utc>) -> String {
     } else {
         fmt_local_hm(t)
     }
+}
+
+/// File-list sort orders for the queue page's browser.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum BrowseSort {
+    Name,
+    Newest,
+    Oldest,
+    Largest,
+}
+
+impl BrowseSort {
+    pub(crate) const OPTIONS: [(&'static str, &'static str); 4] = [
+        ("name", "Name"),
+        ("newest", "Newest first"),
+        ("oldest", "Oldest first"),
+        ("largest", "Largest first"),
+    ];
+
+    pub(crate) fn from_key(k: &str) -> Self {
+        match k {
+            "newest" => BrowseSort::Newest,
+            "oldest" => BrowseSort::Oldest,
+            "largest" => BrowseSort::Largest,
+            _ => BrowseSort::Name,
+        }
+    }
+}
+
+/// Directories first (name-sorted, as the server sends them), then files by
+/// the chosen key. Missing metadata sinks to the end of its ordering rather
+/// than interleaving arbitrarily.
+pub(crate) fn sort_browse_entries(entries: &mut [types::BrowseEntryInfo], mode: BrowseSort) {
+    use std::cmp::Ordering;
+    let by_name = |a: &types::BrowseEntryInfo, b: &types::BrowseEntryInfo| -> Ordering {
+        a.name.to_lowercase().cmp(&b.name.to_lowercase())
+    };
+    entries.sort_by(|a, b| match (a.is_dir, b.is_dir) {
+        (true, false) => Ordering::Less,
+        (false, true) => Ordering::Greater,
+        (true, true) => by_name(a, b),
+        (false, false) => match mode {
+            BrowseSort::Name => by_name(a, b),
+            BrowseSort::Newest => b.mtime.cmp(&a.mtime).then_with(|| by_name(a, b)),
+            BrowseSort::Oldest => match (a.mtime, b.mtime) {
+                (Some(x), Some(y)) => x.cmp(&y).then_with(|| by_name(a, b)),
+                (Some(_), None) => Ordering::Less,
+                (None, Some(_)) => Ordering::Greater,
+                (None, None) => by_name(a, b),
+            },
+            BrowseSort::Largest => b.size_bytes.cmp(&a.size_bytes).then_with(|| by_name(a, b)),
+        },
+    });
+}
+
+/// Compact YYYY-MM-DD for a Unix mtime, in the viewer's local day.
+fn fmt_mtime_date(mtime: Option<u64>) -> Option<String> {
+    let t = chrono::DateTime::from_timestamp(mtime? as i64, 0)?;
+    let local = t + chrono::Duration::minutes(local_offset_minutes() as i64);
+    Some(local.format("%Y-%m-%d").to_string())
 }
 
 /// Format seconds as H:MM:SS or M:SS
@@ -1467,4 +1545,91 @@ fn text_to_sources(text: &str) -> Vec<crate::core::media::MediaSource> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod browse_sort_tests {
+    use super::*;
+
+    fn e(
+        name: &str,
+        is_dir: bool,
+        mtime: Option<u64>,
+        size: Option<u64>,
+    ) -> types::BrowseEntryInfo {
+        types::BrowseEntryInfo {
+            name: name.into(),
+            path: format!("/m/{}", name),
+            is_dir,
+            is_media: !is_dir,
+            size_bytes: size,
+            mtime,
+        }
+    }
+
+    fn names(v: &[types::BrowseEntryInfo]) -> Vec<&str> {
+        v.iter().map(|x| x.name.as_str()).collect()
+    }
+
+    #[test]
+    fn dirs_always_lead_regardless_of_mode() {
+        for mode in [
+            BrowseSort::Name,
+            BrowseSort::Newest,
+            BrowseSort::Oldest,
+            BrowseSort::Largest,
+        ] {
+            let mut v = vec![
+                e("zz.mkv", false, Some(50), Some(1)),
+                e("Beta", true, None, None),
+                e("aa.mkv", false, Some(99), Some(9)),
+                e("Alpha", true, None, None),
+            ];
+            sort_browse_entries(&mut v, mode);
+            assert_eq!(&names(&v)[..2], &["Alpha", "Beta"], "mode {:?}", mode);
+        }
+    }
+
+    #[test]
+    fn newest_puts_recent_files_first_and_missing_mtime_last() {
+        let mut v = vec![
+            e("old.mkv", false, Some(10), None),
+            e("unknown.mkv", false, None, None),
+            e("new.mkv", false, Some(100), None),
+        ];
+        sort_browse_entries(&mut v, BrowseSort::Newest);
+        assert_eq!(names(&v), vec!["new.mkv", "old.mkv", "unknown.mkv"]);
+    }
+
+    #[test]
+    fn oldest_is_reverse_of_newest_with_missing_mtime_still_last() {
+        let mut v = vec![
+            e("new.mkv", false, Some(100), None),
+            e("unknown.mkv", false, None, None),
+            e("old.mkv", false, Some(10), None),
+        ];
+        sort_browse_entries(&mut v, BrowseSort::Oldest);
+        assert_eq!(names(&v), vec!["old.mkv", "new.mkv", "unknown.mkv"]);
+    }
+
+    #[test]
+    fn largest_by_size_then_name() {
+        let mut v = vec![
+            e("b.mkv", false, None, Some(5)),
+            e("a.mkv", false, None, Some(5)),
+            e("big.mkv", false, None, Some(500)),
+        ];
+        sort_browse_entries(&mut v, BrowseSort::Largest);
+        assert_eq!(names(&v), vec!["big.mkv", "a.mkv", "b.mkv"]);
+    }
+
+    #[test]
+    fn name_sort_is_case_insensitive() {
+        let mut v = vec![
+            e("beta.mkv", false, None, None),
+            e("Alpha.mkv", false, None, None),
+        ];
+        sort_browse_entries(&mut v, BrowseSort::Name);
+        assert_eq!(names(&v), vec!["Alpha.mkv", "beta.mkv"]);
+    }
 }

@@ -90,6 +90,9 @@ pub struct BrowseEntryInfo {
     pub is_dir: bool,
     pub is_media: bool,
     pub size_bytes: Option<u64>,
+    /// Last-modified time, seconds since the Unix epoch (files only).
+    #[serde(default)]
+    pub mtime: Option<u64>,
 }
 
 /// A directory listing from the browse API

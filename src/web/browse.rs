@@ -37,6 +37,8 @@ pub struct BrowseEntry {
     /// A playable media file (known video/audio extension).
     pub is_media: bool,
     pub size_bytes: Option<u64>,
+    /// Last-modified time, seconds since the Unix epoch (files only).
+    pub mtime: Option<u64>,
 }
 
 #[derive(Serialize)]
@@ -105,6 +107,7 @@ pub async fn browse(
                 is_dir: true,
                 is_media: false,
                 size_bytes: None,
+                mtime: None,
             })
             .collect();
         return Ok(Json(BrowseResponse {
@@ -143,15 +146,22 @@ pub async fn browse(
                 is_dir: true,
                 is_media: false,
                 size_bytes: None,
+                mtime: None,
             });
         } else if ft.is_file() && MediaScanner::get_media_type(&p).is_some() {
-            let size = entry.metadata().ok().map(|m| m.len());
+            let meta = entry.metadata().ok();
+            let size = meta.as_ref().map(|m| m.len());
+            let mtime = meta
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs());
             media.push(BrowseEntry {
                 name,
                 path: p.to_string_lossy().into(),
                 is_dir: false,
                 is_media: true,
                 size_bytes: size,
+                mtime,
             });
         }
     }
