@@ -203,10 +203,10 @@ channels:
       serialized:
         block_duration: "30m"
         schedule:
-          monday: ["sailor-moon", "dragon-ball"]
+          monday: ["some-show", "other-show"]
           tuesday: ["neon-genesis-evangelion", "serial-experiments-lain"]
           wednesday: ["cowboy-bebop", "trigun"]
-          thursday: ["berserk", "gundam-wing"]
+          thursday: ["third-show", "show-sequel"]
           friday: ["slayers", "tenchi-muyo"]
           saturday: ["ghost-in-shell-ova", "macross-plus"]
           sunday: ["perfect-blue", "memories"]
@@ -250,15 +250,15 @@ Serialized channel with British comedy series:
 ### Auto Block Duration (Gap-Free)
 Marathon with `"auto"` — each block matches the episode's actual duration, no dead gaps:
 ```yaml
-  - id: "frieren"
-    name: "Sousou no Frieren"
+  - id: "example-show"
+    name: "Example Show"
     audio_language: "jpn"
     subtitle_language: "eng"
     template:
       marathon:
         block_duration: "auto"
     media_sources:
-      - path: "/media/anime/frieren"
+      - path: "/media/anime/example-show"
         recursive: true
         patterns: ["*.mkv"]
 ```
@@ -443,7 +443,7 @@ Organize your media like this for best results:
 │   │   ├── lupin-iii/
 │   │   └── ranma-1-2/
 │   ├── 90s-classics/
-│   │   ├── sailor-moon/
+│   │   ├── some-show/
 │   │   └── evangelion/
 │   └── ovas/
 ├── movies/
