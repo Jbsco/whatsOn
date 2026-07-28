@@ -151,7 +151,15 @@ impl MediaSource {
     /// Parse the playlist into lowercase entry basenames. Supports MPC-HC
     /// `.mpcpl` (lines `N,filename,PATH`) and `.m3u`/`.m3u8` (path lines).
     pub fn playlist_basenames(&self) -> std::collections::HashSet<String> {
-        let mut out = std::collections::HashSet::new();
+        self.playlist_entries_ordered().into_iter().collect()
+    }
+
+    /// The same parse, in PLAYLIST ORDER with first-occurrence dedup — a
+    /// playlist referenced as a pseudo-show (#69) airs its entries in the
+    /// order the author listed them, not path order.
+    pub fn playlist_entries_ordered(&self) -> Vec<String> {
+        let mut seen = std::collections::HashSet::new();
+        let mut out = Vec::new();
         let Ok(text) = std::fs::read_to_string(&self.path) else {
             return out;
         };
@@ -177,7 +185,10 @@ impl MediaSource {
             if let Some(e) = entry {
                 if let Some(base) = e.rsplit(['\\', '/']).next() {
                     if !base.is_empty() {
-                        out.insert(base.to_lowercase());
+                        let lower = base.to_lowercase();
+                        if seen.insert(lower.clone()) {
+                            out.push(lower);
+                        }
                     }
                 }
             }
