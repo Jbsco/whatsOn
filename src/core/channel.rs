@@ -201,6 +201,12 @@ pub struct Channel {
     pub commercial_config: CommercialConfig,
     #[serde(default)]
     pub timing: TimingConfig,
+    /// #68: content intended for mature audiences (owner ruling: an explicit
+    /// per-channel tickbox — NO content-aware rating inference; filename and
+    /// metadata variety make programmatic rating unreliable). Kid-mode
+    /// clients hide channels carrying this flag.
+    #[serde(default)]
+    pub mature: bool,
     /// Preferred audio track language (ISO 639-2/3, e.g. "jpn", "eng").
     /// If the media lacks this track, falls back to the first audio track.
     #[serde(default)]
@@ -225,6 +231,7 @@ impl Channel {
             media_sources: Vec::new(),
             commercial_config: CommercialConfig::default(),
             timing: TimingConfig::default(),
+            mature: false,
             audio_language: None,
             subtitle_language: None,
             transcode_resolution: None,

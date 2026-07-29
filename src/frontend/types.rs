@@ -13,6 +13,9 @@ pub struct ChannelInfo {
     pub name: String,
     pub media_type: String,
     pub is_live: bool,
+    /// #68: hidden on kid-mode devices
+    #[serde(default)]
+    pub mature: bool,
 }
 
 /// Schedule block for the Channel Guide

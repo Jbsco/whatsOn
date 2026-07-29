@@ -90,6 +90,7 @@ async fn start_web_server(
             media_sources: vec![],
             commercial_config: CommercialConfig::default(),
             timing: TimingConfig::default(),
+            mature: false,
             audio_language: None,
             subtitle_language: None,
             transcode_resolution: None,

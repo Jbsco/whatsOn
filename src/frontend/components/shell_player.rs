@@ -39,6 +39,10 @@ pub fn ShellPlayer() -> Element {
 
     // Channels for the full-mode selector
     let channels_resource = use_resource(api::get_channels);
+    // #68: kid mode — read the context ONCE at top level (hook discipline:
+    // use_context inside a per-item filter closure runs N times per render
+    // and corrupts hook state; this exact miss shipped once).
+    let kid = use_context::<Signal<crate::frontend::KidMode>>();
 
     // Poll the now-playing title for the header strip (Signal is Copy — the
     // same shell handle is captured into the future).
@@ -131,7 +135,8 @@ pub fn ShellPlayer() -> Element {
                     option { value: "", "Select Channel..." }
                     option { value: "queue", "▶ Playlist Queue" }
                     if let Some(Ok(channels)) = channels_resource.read().as_ref() {
-                        for ch in channels.iter() {
+                        // #68: kid-mode devices don't list mature channels
+                        for ch in channels.iter().filter(|c| !(kid().0 && c.mature)) {
                             option { value: "{ch.id}", "{ch.name}" }
                         }
                     }
