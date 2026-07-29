@@ -10,6 +10,17 @@ use crate::core::{
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
+/// Marathon playback ordering (#60)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MarathonOrder {
+    /// Follow the media_sources list order (path order within each source)
+    Listed,
+    /// Historical behavior: path-sorted pool, per-day rotated starting offset
+    #[default]
+    Rotate,
+}
+
 /// Schedule template types for different channel formats
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -37,6 +48,13 @@ pub enum ScheduleTemplate {
         /// Duration of each block (e.g., "30m" or "auto")
         #[serde(with = "option_duration_serde")]
         block_duration: Option<chrono::Duration>,
+        /// Playback ordering (#60). `listed` follows the media_sources list
+        /// order (path order within each source); `rotate` is the historical
+        /// path-sorted pool with a per-day starting offset. Defaults to
+        /// `rotate` so existing configs keep their behavior on upgrade; the
+        /// channel builder writes `listed` for new channels.
+        #[serde(default)]
+        order: MarathonOrder,
     },
 
     /// Movies and specials with variable length
@@ -217,7 +235,7 @@ impl Channel {
     pub fn block_duration(&self) -> Option<chrono::Duration> {
         match &self.template {
             ScheduleTemplate::Serialized { block_duration, .. } => *block_duration,
-            ScheduleTemplate::Marathon { block_duration } => *block_duration,
+            ScheduleTemplate::Marathon { block_duration, .. } => *block_duration,
             ScheduleTemplate::Movies { min_duration, .. } => Some(*min_duration),
         }
     }
@@ -377,6 +395,7 @@ mod tests {
             "Test Channel",
             ScheduleTemplate::Marathon {
                 block_duration: Some(chrono::Duration::minutes(30)),
+                order: MarathonOrder::default(),
             },
         );
 

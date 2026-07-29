@@ -1363,7 +1363,12 @@ pub fn Config() -> Element {
                                         let mut nc = CoreChannel::new(
                                             ChannelId::new(format!("channel-{}", n)),
                                             format!("New Channel {}", n),
-                                            ScheduleTemplate::Marathon { block_duration: None },
+                                            ScheduleTemplate::Marathon {
+                                                block_duration: None,
+                                                // New channels play in listed order (#60);
+                                                // existing configs default to rotate.
+                                                order: crate::core::channel::MarathonOrder::Listed,
+                                            },
                                         );
                                         nc.media_sources.push(MediaSource::new(
                                             std::path::PathBuf::from("/mnt/media1/shows"),
@@ -1428,7 +1433,7 @@ fn ChannelCard(index: usize, cfg: Signal<Option<crate::core::config::AppConfig>>
                 .unwrap_or_default(),
             Some(schedule.clone()),
         ),
-        ScheduleTemplate::Marathon { block_duration } => (
+        ScheduleTemplate::Marathon { block_duration, .. } => (
             "marathon",
             block_duration
                 .map(|d| format!("{}m", d.num_minutes()))
@@ -1524,7 +1529,7 @@ fn ChannelCard(index: usize, cfg: Signal<Option<crate::core::config::AppConfig>>
                                             };
                                             match &mut ch.template {
                                                 ScheduleTemplate::Serialized { block_duration, .. }
-                                                | ScheduleTemplate::Marathon { block_duration } => {
+                                                | ScheduleTemplate::Marathon { block_duration, .. } => {
                                                     *block_duration = parsed;
                                                 }
                                                 _ => {}
