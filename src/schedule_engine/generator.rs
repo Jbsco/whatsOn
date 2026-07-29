@@ -31,6 +31,8 @@ pub struct ScheduleGenerator {
     norm_components: Vec<Vec<String>>,
     /// Playlist-source entry basenames (parsed once per generator)
     playlist_sets: std::collections::HashMap<std::path::PathBuf, std::collections::HashSet<String>>,
+    /// The same entries in PLAYLIST ORDER (pseudo-show episode order, #69)
+    playlist_orders: std::collections::HashMap<std::path::PathBuf, Vec<String>>,
     /// Bump-affinity classification per channel id (the pool classification
     /// runs against the whole show corpus — cache it per generator instead of
     /// re-running for every generated day).
@@ -58,11 +60,55 @@ impl ScheduleGenerator {
             std::path::PathBuf,
             std::collections::HashSet<String>,
         > = std::collections::HashMap::new();
+        let mut playlist_orders: std::collections::HashMap<std::path::PathBuf, Vec<String>> =
+            std::collections::HashMap::new();
         for ch in &channels {
             for src in &ch.media_sources {
                 if src.is_playlist() && !playlist_sets.contains_key(&src.path) {
-                    playlist_sets.insert(src.path.clone(), src.playlist_basenames());
+                    let ordered = src.playlist_entries_ordered();
+                    playlist_sets.insert(src.path.clone(), ordered.iter().cloned().collect());
+                    playlist_orders.insert(src.path.clone(), ordered);
                 }
+            }
+        }
+        // Visibility for #69's "a few files play then repeat": entries a
+        // playlist names but the index cannot resolve silently shrink the
+        // candidate pool. Say so, once, at construction.
+        for (path, order) in &playlist_orders {
+            let root = path.parent();
+            let resolved = order
+                .iter()
+                .filter(|base| {
+                    media_library.iter().any(|m| {
+                        root.map(|r| m.path.starts_with(r)).unwrap_or(false)
+                            && m.path
+                                .file_name()
+                                .map(|f| f.to_string_lossy().to_lowercase() == **base)
+                                .unwrap_or(false)
+                    })
+                })
+                .count();
+            if resolved < order.len() {
+                tracing::warn!(
+                    "playlist {:?}: only {}/{} entries resolve to indexed media — unresolved entries are skipped",
+                    path.file_name().unwrap_or_default(),
+                    resolved,
+                    order.len()
+                );
+            }
+        }
+        // #69 field finding: a playlist named one thing while the schedule
+        // references another silently falls back to directory matching. Surface the missed wiring with the exact slug
+        // to schedule (or rename the playlist to a scheduled slug).
+        for ch in &channels {
+            for (file, slug) in Self::unreferenced_playlists(ch) {
+                tracing::warn!(
+                    "channel {}: playlist {:?} (slug \"{}\") is not referenced by any scheduled program — schedule \"{}\" (or rename the playlist to match a scheduled slug) to air its entries in playlist order",
+                    ch.id.0,
+                    file,
+                    slug,
+                    slug
+                );
             }
         }
         Self {
@@ -70,6 +116,7 @@ impl ScheduleGenerator {
             media_library,
             norm_components,
             playlist_sets,
+            playlist_orders,
             bump_affinity: std::cell::RefCell::new(std::collections::HashMap::new()),
         }
     }
@@ -499,15 +546,101 @@ impl ScheduleGenerator {
         let mut seen = std::collections::HashSet::new();
         let mut out: Vec<&MediaItem> = Vec::new();
         for src in &channel.media_sources {
-            let mut batch: Vec<&MediaItem> = self
-                .media_library
-                .iter()
-                .filter(|m| self.in_source(src, m) && seen.insert(&m.path))
-                .collect();
-            batch.sort_by(|a, b| a.path.cmp(&b.path));
+            let batch: Vec<&MediaItem> = if src.is_playlist() {
+                // Playlist entries keep PLAYLIST order — the ordering is the
+                // playlist's entire point (#69).
+                self.playlist_ordered_items(src)
+                    .into_iter()
+                    .filter(|m| seen.insert(&m.path))
+                    .collect()
+            } else {
+                let mut b: Vec<&MediaItem> = self
+                    .media_library
+                    .iter()
+                    .filter(|m| self.in_source(src, m) && seen.insert(&m.path))
+                    .collect();
+                b.sort_by(|a, b| a.path.cmp(&b.path));
+                b
+            };
             out.extend(batch);
         }
         out
+    }
+
+    /// #69 field finding: a playlist whose stem slug no scheduled program
+    /// references never airs playlist-ordered — its entries reach the
+    /// channel only through generic directory matching (path-sorted, the
+    /// pre-#69 behavior). Returns (playlist file name, expected slug) pairs
+    /// so construction can warn actionably.
+    fn unreferenced_playlists(channel: &Channel) -> Vec<(String, String)> {
+        let crate::core::channel::ScheduleTemplate::Serialized { schedule, .. } = &channel.template
+        else {
+            return Vec::new();
+        };
+        let slugs: std::collections::HashSet<String> = schedule
+            .values()
+            .flatten()
+            .map(|s| normalize_show_name(s))
+            .collect();
+        channel
+            .media_sources
+            .iter()
+            .filter(|s| s.is_playlist())
+            .filter_map(|src| {
+                let stem = src.path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+                let slug = normalize_show_name(stem);
+                (!slug.is_empty() && !slugs.contains(&slug)).then(|| {
+                    (
+                        src.path
+                            .file_name()
+                            .map(|f| f.to_string_lossy().into_owned())
+                            .unwrap_or_default(),
+                        slug,
+                    )
+                })
+            })
+            .collect()
+    }
+
+    /// #69: resolve a schedule slug against the channel's playlist sources.
+    /// Returns None when the slug names no playlist; Some(episodes) — the
+    /// playlist's indexed entries in playlist order — when it does.
+    fn playlist_show_episodes(
+        &self,
+        channel: &Channel,
+        show_name: &str,
+    ) -> Option<Vec<&MediaItem>> {
+        let want = normalize_show_name(show_name);
+        for src in channel.media_sources.iter().filter(|s| s.is_playlist()) {
+            let stem = src.path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+            if normalize_show_name(stem) != want {
+                continue;
+            }
+            return Some(self.playlist_ordered_items(src));
+        }
+        None
+    }
+
+    /// A playlist source's indexed items in PLAYLIST order (#69): entries
+    /// resolve to media by basename under the playlist's tree; unresolved
+    /// entries are skipped (a warning is logged at construction).
+    fn playlist_ordered_items(&self, src: &crate::core::media::MediaSource) -> Vec<&MediaItem> {
+        let Some(order) = self.playlist_orders.get(&src.path) else {
+            return Vec::new();
+        };
+        let mut eps = Vec::new();
+        for base in order {
+            if let Some(item) = self.media_library.iter().find(|m| {
+                self.in_source(src, m)
+                    && m.path
+                        .file_name()
+                        .map(|f| f.to_string_lossy().to_lowercase() == *base)
+                        .unwrap_or(false)
+            }) {
+                eps.push(item);
+            }
+        }
+        eps
     }
 
     /// Filter media library to items whose path starts with one of the channel's media_sources paths
@@ -532,6 +665,20 @@ impl ScheduleGenerator {
         show_name: &str,
         airing: usize,
     ) -> crate::Result<MediaItem> {
+        // #69: a playlist source doubles as a pseudo-show — schedule it by
+        // its normalized file stem ("Roadtrip Mix.mpcpl" → roadtrip-mix)
+        // alongside regular slugs. Episodes air in PLAYLIST order (no path
+        // sort), advancing serially per airing exactly like show episodes.
+        if let Some(eps) = self.playlist_show_episodes(channel, show_name) {
+            if eps.is_empty() {
+                return Err(crate::WhatsOnError::MediaNotFound(format!(
+                    "playlist show {} has no indexed entries",
+                    show_name
+                )));
+            }
+            return Ok(eps[airing % eps.len()].clone());
+        }
+
         let mut episodes = self.show_episodes(channel, show_name);
 
         if episodes.is_empty() {
@@ -600,13 +747,19 @@ impl ScheduleGenerator {
         // historical path-sorted pool. Both keep the daily stride below —
         // rotation only ever changed the day's starting offset, and the
         // stride is what stops midnight from resetting to the same episodes.
-        let listed = matches!(
-            channel.template,
-            crate::core::channel::ScheduleTemplate::Marathon {
-                order: crate::core::channel::MarathonOrder::Listed,
-                ..
-            }
-        );
+        // Playlist-bearing channels always assemble listed-style: a playlist
+        // is an explicit ordering, and path-sorting its entries is what
+        // produced the #69 gap-loop (subset resolving, out of order).
+        // `rotate` still applies the daily starting offset below either way.
+        let has_playlist = channel.media_sources.iter().any(|s| s.is_playlist());
+        let listed = has_playlist
+            || matches!(
+                channel.template,
+                crate::core::channel::ScheduleTemplate::Marathon {
+                    order: crate::core::channel::MarathonOrder::Listed,
+                    ..
+                }
+            );
         let mut candidates = if listed {
             self.channel_media_listed(channel)
         } else {
@@ -1501,6 +1654,159 @@ schedule:
                 block_dur
             );
         }
+    }
+
+    #[test]
+    fn test_unreferenced_playlist_detected_for_serialized_channel() {
+        use crate::core::channel::ScheduleTemplate;
+        use std::collections::HashMap;
+        // Schedule references shows by slug; the playlist file is named
+        // something else entirely — the two never connect.
+        let mut schedule = HashMap::new();
+        schedule.insert(
+            crate::core::types::Weekday::Monday,
+            vec!["some-show".to_string(), "other-show".to_string()],
+        );
+        let mut ch = Channel::new(
+            crate::core::types::ChannelId("family".to_string()),
+            "Family",
+            ScheduleTemplate::Serialized {
+                block_duration: None,
+                schedule_start: None,
+                schedule,
+            },
+        );
+        ch.media_sources = vec![crate::core::media::MediaSource {
+            path: std::path::PathBuf::from("/lib/Curated & Mix.mpcpl"),
+            recursive: true,
+            patterns: Vec::new(),
+            exclude: Vec::new(),
+        }];
+        let missing = ScheduleGenerator::unreferenced_playlists(&ch);
+        assert_eq!(missing.len(), 1);
+        assert_eq!(missing[0].0, "Curated & Mix.mpcpl");
+        assert_eq!(missing[0].1, "curated-mix");
+
+        // Renaming the playlist to a scheduled slug clears it
+        ch.media_sources[0].path = std::path::PathBuf::from("/lib/Some Show.mpcpl");
+        assert!(ScheduleGenerator::unreferenced_playlists(&ch).is_empty());
+        // ...as does scheduling the playlist's own slug
+        ch.media_sources[0].path = std::path::PathBuf::from("/lib/Curated & Mix.mpcpl");
+        if let ScheduleTemplate::Serialized { schedule, .. } = &mut ch.template {
+            schedule
+                .get_mut(&crate::core::types::Weekday::Monday)
+                .unwrap()
+                .push("curated-mix".to_string());
+        }
+        assert!(ScheduleGenerator::unreferenced_playlists(&ch).is_empty());
+    }
+
+    #[test]
+    fn test_playlist_airs_as_pseudo_show_in_playlist_order() {
+        // #69: a serialized lineup references a playlist by its normalized
+        // file stem; entries air in PLAYLIST order (not path order),
+        // advancing per airing like show episodes.
+        let dir = std::env::temp_dir().join("whatson-test-pl-69");
+        std::fs::create_dir_all(&dir).unwrap();
+        let pl = dir.join("Roadtrip Mix.m3u");
+        // Counter-alphabetical on purpose: path order would be a, b, c
+        std::fs::write(
+            &pl,
+            "C:\\stuff\\b-song.mkv\n/old/box/c-song.mkv\na-song.mkv\n",
+        )
+        .unwrap();
+
+        let mut ch = make_serialized_channel(vec![(Weekday::Sunday, vec!["roadtrip-mix"])]);
+        ch.media_sources = vec![MediaSource {
+            path: pl.clone(),
+            recursive: true,
+            patterns: Vec::new(),
+            exclude: Vec::new(),
+        }];
+        // Indexed media live under the playlist's directory tree
+        let media = vec![
+            make_episode_at(dir.join("a-song.mkv").to_str().unwrap(), 1400),
+            make_episode_at(dir.join("b-song.mkv").to_str().unwrap(), 1400),
+            make_episode_at(dir.join("c-song.mkv").to_str().unwrap(), 1400),
+        ];
+        let generator = ScheduleGenerator::new(vec![ch.clone()], media);
+
+        let seq: Vec<String> = (0..4)
+            .map(|airing| {
+                generator
+                    .find_media_by_show(&ch, "roadtrip-mix", airing)
+                    .unwrap()
+                    .path
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        assert_eq!(
+            seq,
+            vec!["b-song.mkv", "c-song.mkv", "a-song.mkv", "b-song.mkv"],
+            "playlist order with wrap, not path order"
+        );
+
+        // A slug that names no playlist still resolves the normal way
+        assert!(generator.playlist_show_episodes(&ch, "some-show").is_none());
+        let _ = std::fs::remove_file(&pl);
+    }
+
+    #[test]
+    fn test_marathon_playlist_plays_full_list_in_order_despite_gaps() {
+        // #69 marathon half: intentional gaps in entry names (ep02 ep03 ep06
+        // ep09 ep10) must NOT shrink or reorder the cycle — next file is the
+        // next LIST entry until exhaustion, then wrap to the first.
+        let dir = std::env::temp_dir().join("whatson-test-pl-69-marathon");
+        std::fs::create_dir_all(&dir).unwrap();
+        let pl = dir.join("Gappy Mix.m3u");
+        std::fs::write(&pl, "ep02.mkv\nep03.mkv\nep06.mkv\nep09.mkv\nep10.mkv\n").unwrap();
+
+        let mut ch = make_marathon_channel(Some(Duration::minutes(30)));
+        ch.media_sources = vec![MediaSource {
+            path: pl.clone(),
+            recursive: true,
+            patterns: Vec::new(),
+            exclude: Vec::new(),
+        }];
+        let media: Vec<MediaItem> = ["ep02", "ep03", "ep06", "ep09", "ep10"]
+            .iter()
+            .map(|n| make_episode_at(dir.join(format!("{}.mkv", n)).to_str().unwrap(), 1700))
+            .collect();
+        let generator = ScheduleGenerator::new(vec![ch.clone()], media);
+        let date = chrono::NaiveDate::from_ymd_opt(2000, 1, 2).unwrap();
+
+        let seq: Vec<String> = (0..6)
+            .map(|slot| {
+                generator
+                    .find_next_episode(&ch, slot, date)
+                    .unwrap()
+                    .path
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        // All five air (no subset loop), in list order rotationally, wrapping
+        let names = ["ep02.mkv", "ep03.mkv", "ep06.mkv", "ep09.mkv", "ep10.mkv"];
+        let pos: Vec<usize> = names
+            .iter()
+            .map(|n| seq.iter().position(|x| x == n).expect("every entry airs"))
+            .collect();
+        for w in 0..names.len() - 1 {
+            assert_eq!(
+                (pos[w] + 1) % 5,
+                pos[w + 1] % 5,
+                "list order preserved: {} -> {}",
+                names[w],
+                names[w + 1]
+            );
+        }
+        assert_eq!(seq[5], seq[0], "cycle wraps to the first entry");
+        let _ = std::fs::remove_file(&pl);
     }
 
     #[test]
