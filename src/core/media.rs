@@ -183,6 +183,18 @@ impl MediaSource {
                 None
             };
             if let Some(e) = entry {
+                // Dolphin-style copies paste file:// URLs, where special
+                // characters arrive percent-encoded ("[" → "%5B") — common
+                // in bracketed release names. A URL is unambiguous to
+                // decode; bare paths stay untouched so a literal "%5B" in
+                // a real filename keeps matching.
+                let decoded;
+                let e = if e.len() >= 7 && e[..7].eq_ignore_ascii_case("file://") {
+                    decoded = percent_decode(e);
+                    decoded.as_str()
+                } else {
+                    e
+                };
                 if let Some(base) = e.rsplit(['\\', '/']).next() {
                     if !base.is_empty() {
                         let lower = base.to_lowercase();
@@ -271,6 +283,35 @@ impl MediaPool {
     }
 }
 
+/// Minimal %XX decoder for file:// playlist entries (no external crate).
+/// Invalid or truncated sequences pass through unchanged.
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(h), Some(l)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
+                out.push(h * 16 + l);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -301,5 +342,45 @@ mod tests {
         item.mark_played();
         assert_eq!(item.play_count, 1);
         assert!(item.last_played.is_some());
+    }
+
+    #[test]
+    fn test_percent_decode_urls() {
+        assert_eq!(
+            percent_decode("file:///lib/%5Bgroup%5D%20some%20show%20-%2001%20%5B1080p%5D.mkv"),
+            "file:///lib/[group] some show - 01 [1080p].mkv"
+        );
+        // invalid / truncated sequences pass through unchanged
+        assert_eq!(percent_decode("a%zz%5"), "a%zz%5");
+    }
+
+    #[test]
+    fn test_playlist_file_urls_resolve_encoded_brackets() {
+        let dir = std::env::temp_dir().join("whatson-m3u-decode-test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let pl = dir.join("Curated.m3u");
+        std::fs::write(
+            &pl,
+            "file:///mnt/lib/some show/%5Bgroup%5D some show - 01 %5B1080p%5D.mkv\n\
+             file:///mnt/lib/some show/02 - plain.mkv\n\
+             /mnt/lib/literal %5B stays.mkv\n",
+        )
+        .unwrap();
+        let src = MediaSource {
+            path: pl.clone(),
+            recursive: true,
+            patterns: Vec::new(),
+            exclude: Vec::new(),
+        };
+        let entries = src.playlist_entries_ordered();
+        assert_eq!(
+            entries,
+            vec![
+                "[group] some show - 01 [1080p].mkv".to_string(),
+                "02 - plain.mkv".to_string(),
+                "literal %5b stays.mkv".to_string(),
+            ]
+        );
+        let _ = std::fs::remove_file(&pl);
     }
 }
