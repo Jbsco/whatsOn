@@ -38,6 +38,9 @@ impl ScheduleExecutor {
 
     /// Generate or retrieve cached schedule for a channel at the given time.
     /// Returns the schedule blocks (cloned from cache or freshly generated).
+    ///
+    /// See [`generate_schedule_window`] for the generation itself — shared
+    /// with the API's cold-start fallback so both produce identical entries.
     async fn generate_or_cache(
         &mut self,
         channel_id: &str,
@@ -51,50 +54,26 @@ impl ScheduleExecutor {
         };
 
         if needs_generate {
-            let media = self.state.db.get_all_media().await?;
-            let generator = ScheduleGenerator::new(self.state.config.channels.clone(), media);
-
-            let day_start = now.date_naive().and_hms_opt(0, 0, 0).unwrap();
-            let start = Utc.from_local_datetime(&day_start).unwrap();
-
-            let ch_id = crate::core::types::ChannelId::new(channel_id);
-            let tomorrow_start = start + Duration::hours(24);
-
-            let mut blocks = Vec::new();
-            // Broadcast-day-anchored auto channels generate [anchor, +24h)
-            // windows, so wall-clock hours BEFORE today's anchor belong to
-            // yesterday's chain — generate it too (best effort).
-            let is_broadcast_day = self
-                .state
-                .config
-                .channels
-                .iter()
-                .find(|c| c.id.0 == channel_id)
-                .is_some_and(|c| c.is_broadcast_day_auto());
-            if is_broadcast_day {
-                match generator.generate_day_schedule(&ch_id, start - Duration::hours(24)) {
-                    Ok(prev) => blocks.extend(prev),
-                    Err(e) => warn!(
-                        "Channel '{}': previous broadcast day failed: {}",
-                        channel_id, e
-                    ),
-                }
-            }
-            blocks.extend(generator.generate_day_schedule(&ch_id, start)?);
-            blocks.extend(generator.generate_day_schedule(&ch_id, tomorrow_start)?);
+            let media = self.state.media().await?;
+            let (key, blocks) = generate_schedule_window(
+                &self.state.config.channels,
+                (*media).clone(),
+                channel_id,
+                now,
+            )?;
 
             info!(
                 "Generated {} schedule blocks for channel '{}' on {}",
                 blocks.len(),
                 channel_id,
-                date_key
+                key
             );
 
             self.state
                 .schedule_cache
                 .write()
                 .await
-                .insert(channel_id.to_string(), (date_key, blocks));
+                .insert(channel_id.to_string(), (key, blocks));
         }
 
         Ok(self
@@ -278,6 +257,49 @@ impl ScheduleExecutor {
             }
         }
     }
+}
+
+/// #82: one channel's full cached-window generation — (date_key, blocks
+/// covering [maybe yesterday +] today + tomorrow) — shared by the executor
+/// and `get_schedule`'s cold-start fallback so both produce IDENTICAL cache
+/// entries. Broadcast-day-anchored channels need yesterday's chain for the
+/// hours before today's anchor; a fallback writing a today-only entry would
+/// starve their early hours for the rest of the day.
+pub(crate) fn generate_schedule_window(
+    channels: &[crate::core::channel::Channel],
+    media: Vec<crate::core::media::MediaItem>,
+    channel_id: &str,
+    now: DateTime<Utc>,
+) -> crate::Result<(String, Vec<ScheduleBlock>)> {
+    let date_key = now.format("%Y-%m-%d").to_string();
+    let generator = ScheduleGenerator::new(channels.to_vec(), media);
+
+    let day_start = now.date_naive().and_hms_opt(0, 0, 0).unwrap();
+    let start = Utc.from_local_datetime(&day_start).unwrap();
+    let ch_id = crate::core::types::ChannelId::new(channel_id);
+    let tomorrow_start = start + Duration::hours(24);
+
+    let mut blocks = Vec::new();
+    // Broadcast-day-anchored auto channels generate [anchor, +24h) windows,
+    // so wall-clock hours BEFORE today's anchor belong to yesterday's
+    // chain — generate it too (best effort).
+    let is_broadcast_day = channels
+        .iter()
+        .find(|c| c.id.0 == channel_id)
+        .is_some_and(|c| c.is_broadcast_day_auto());
+    if is_broadcast_day {
+        match generator.generate_day_schedule(&ch_id, start - Duration::hours(24)) {
+            Ok(prev) => blocks.extend(prev),
+            Err(e) => warn!(
+                "Channel '{}': previous broadcast day failed: {}",
+                channel_id, e
+            ),
+        }
+    }
+    blocks.extend(generator.generate_day_schedule(&ch_id, start)?);
+    blocks.extend(generator.generate_day_schedule(&ch_id, tomorrow_start)?);
+
+    Ok((date_key, blocks))
 }
 
 #[cfg(test)]

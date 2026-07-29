@@ -217,13 +217,13 @@ pub async fn slug_preview(
     State(state): State<AppState>,
     Json(req): Json<SlugPreviewRequest>,
 ) -> Result<Json<SlugPreviewResponse>, StatusCode> {
+    // #82: served from the in-memory media cache, not a DB scan
     let media = state
-        .db
-        .get_all_media()
+        .media()
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let (files, rank, dirs) = crate::schedule_engine::generator::preview_slug_matches(
-        &media,
+        media.as_slice(),
         &req.media_sources,
         &req.slug,
     );

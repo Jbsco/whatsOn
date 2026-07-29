@@ -155,6 +155,11 @@ async fn main() -> anyhow::Result<()> {
                             "Startup index: +{} new, -{} pruned — refreshing schedules",
                             report.stored, report.pruned
                         );
+                        // #82: the backfill wrote the DB after any lazy cache
+                        // load — reload before the executor regenerates.
+                        if let Err(e) = idx_state.refresh_media_cache().await {
+                            warn!("media cache refresh failed: {}", e);
+                        }
                         idx_state.request_schedule_refresh();
                     }
                 }
