@@ -291,7 +291,11 @@ pub async fn get_queue() -> Result<QueueInfo, ApiError> {
                 .collect()
         })
         .unwrap_or_default();
-    Ok(QueueInfo { current, items })
+    Ok(QueueInfo {
+        current,
+        items,
+        playing: v["playing"].as_bool().unwrap_or(false),
+    })
 }
 
 /// Enqueue a media item by id
@@ -633,4 +637,21 @@ pub struct SystemStatus {
     pub status: String,
     pub channel_count: usize,
     pub current_time: DateTime<Utc>,
+}
+
+/// Start or pause queue playback (#59). `playing = true` anchors the clock at
+/// press time; `false` freezes it, retaining the head's position.
+pub async fn queue_set_playing(playing: bool) -> Result<(), ApiError> {
+    let client = reqwest::Client::new();
+    let ep = if playing { "start" } else { "pause" };
+    let url = format!("{}/api/queue/{}", api_base_url(), ep);
+    let response = client
+        .post(&url)
+        .send()
+        .await
+        .map_err(|e| ApiError::Request(e.to_string()))?;
+    if !response.status().is_success() {
+        return Err(ApiError::Request(format!("status: {}", response.status())));
+    }
+    Ok(())
 }

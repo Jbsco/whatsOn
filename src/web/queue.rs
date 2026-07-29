@@ -46,6 +46,8 @@ pub struct LibraryResponse {
 pub struct QueueResponse {
     pub current: Option<QueueCurrentInfo>,
     pub items: Vec<QueueItemInfo>,
+    /// false = building/paused: nothing plays or advances until /start
+    pub playing: bool,
 }
 
 #[derive(Serialize)]
@@ -141,6 +143,7 @@ pub async fn get_queue(State(state): State<AppState>) -> Json<QueueResponse> {
     let mut queue = state.queue.write().await;
 
     let started = queue.started_at();
+    let playing = queue.is_playing();
     let items = queue.snapshot(now);
 
     let current = items
@@ -153,9 +156,11 @@ pub async fn get_queue(State(state): State<AppState>) -> Json<QueueResponse> {
             offset_seconds: (now - started).num_seconds().max(0),
         });
 
+    // While building/paused there is no on-screen head: every item is
+    // pending (and reorderable, including position 0).
     let pending = items
         .iter()
-        .skip(1)
+        .skip(usize::from(current.is_some()))
         .map(|i| QueueItemInfo {
             uid: i.uid,
             title: i.media.display_name(),
@@ -166,7 +171,22 @@ pub async fn get_queue(State(state): State<AppState>) -> Json<QueueResponse> {
     Json(QueueResponse {
         current,
         items: pending,
+        playing,
     })
+}
+
+/// POST /api/queue/start — begin (or resume) playback. Anchors the clock at
+/// press time, so item 1 plays from 0:00 no matter how long the list took to
+/// build (#59). No-op (returns playing:false) on an empty queue.
+pub async fn start(State(state): State<AppState>) -> Json<serde_json::Value> {
+    let playing = state.queue.write().await.start(Utc::now());
+    Json(serde_json::json!({ "playing": playing }))
+}
+
+/// POST /api/queue/pause — freeze playback, retaining the head's position.
+pub async fn pause(State(state): State<AppState>) -> Json<serde_json::Value> {
+    state.queue.write().await.pause(Utc::now());
+    Json(serde_json::json!({ "playing": false }))
 }
 
 /// POST /api/queue — enqueue an indexed media item

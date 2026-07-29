@@ -62,6 +62,9 @@ pub struct QueueItemInfo {
 pub struct QueueInfo {
     pub current: Option<QueueCurrentInfo>,
     pub items: Vec<QueueItemInfo>,
+    /// false = building/paused (nothing plays until started)
+    #[serde(default)]
+    pub playing: bool,
 }
 
 /// The currently-playing queue item with live offset
