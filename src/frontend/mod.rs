@@ -1488,6 +1488,7 @@ pub fn Config() -> Element {
                                 }
                             }
 
+                            // #64: both templates creatable from the builder
                             button {
                                 class: "btn",
                                 onclick: move |_| {
@@ -1509,7 +1510,29 @@ pub fn Config() -> Element {
                                         c.channels.push(nc);
                                     }
                                 },
-                                "➕ Add channel"
+                                "➕ Marathon channel"
+                            }
+                            button {
+                                class: "btn",
+                                onclick: move |_| {
+                                    if let Some(c) = cfg.write().as_mut() {
+                                        let n = c.channels.len() + 1;
+                                        let mut nc = CoreChannel::new(
+                                            ChannelId::new(format!("channel-{}", n)),
+                                            format!("New Channel {}", n),
+                                            ScheduleTemplate::Serialized {
+                                                block_duration: None,
+                                                schedule_start: None,
+                                                schedule: Default::default(),
+                                            },
+                                        );
+                                        nc.media_sources.push(MediaSource::new(
+                                            std::path::PathBuf::from("/mnt/media1/shows"),
+                                        ));
+                                        c.channels.push(nc);
+                                    }
+                                },
+                                "➕ Serialized channel"
                             }
 
                             p {
@@ -1611,6 +1634,45 @@ fn ChannelCard(index: usize, cfg: Signal<Option<crate::core::config::AppConfig>>
                                     if let Some(ch) = c.channels.get_mut(index) { ch.id.0 = e.value(); }
                                 }
                             },
+                        }
+                    }
+                    // #64: template selector — both editors already exist in
+                    // this card; the switch just converts the variant. Shared
+                    // block_duration carries over; type-specific settings
+                    // (day schedules / play order) reset on switch.
+                    div { class: "cc-row",
+                        label { "Type" }
+                        if ttype == "movies" {
+                            span { class: "cc-type", "movies" }
+                        } else {
+                            select {
+                                title: "Switching resets type-specific settings (day schedules / play order)",
+                                value: "{ttype}",
+                                onchange: move |e| {
+                                    if let Some(c) = cfg.write().as_mut() {
+                                        if let Some(ch) = c.channels.get_mut(index) {
+                                            let bd = match &ch.template {
+                                                ScheduleTemplate::Serialized { block_duration, .. }
+                                                | ScheduleTemplate::Marathon { block_duration, .. } => *block_duration,
+                                                _ => None,
+                                            };
+                                            ch.template = match e.value().as_str() {
+                                                "serialized" => ScheduleTemplate::Serialized {
+                                                    block_duration: bd,
+                                                    schedule_start: None,
+                                                    schedule: Default::default(),
+                                                },
+                                                _ => ScheduleTemplate::Marathon {
+                                                    block_duration: bd,
+                                                    order: crate::core::channel::MarathonOrder::Listed,
+                                                },
+                                            };
+                                        }
+                                    }
+                                },
+                                option { value: "marathon", "marathon" }
+                                option { value: "serialized", "serialized" }
+                            }
                         }
                     }
                     div { class: "cc-row",
