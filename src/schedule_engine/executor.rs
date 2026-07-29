@@ -54,13 +54,35 @@ impl ScheduleExecutor {
         };
 
         if needs_generate {
+            // #82: serialize generation (lock shared with the API fallback)
+            // and run it OFF the async workers — it is pure CPU for seconds
+            // to tens of seconds on a large library, and running it inline
+            // blocked every worker after a cold start (even /health).
+            let _g = self.state.generate_lock.lock().await;
+            let still_needed = match self.state.schedule_cache.read().await.get(channel_id) {
+                Some((cached_date, _)) => cached_date != &date_key,
+                None => true,
+            };
+            if !still_needed {
+                return Ok(self
+                    .state
+                    .schedule_cache
+                    .read()
+                    .await
+                    .get(channel_id)
+                    .map(|(_, b)| b.clone())
+                    .unwrap_or_default());
+            }
             let media = self.state.media().await?;
-            let (key, blocks) = generate_schedule_window(
-                &self.state.config.channels,
-                (*media).clone(),
-                channel_id,
-                now,
-            )?;
+            let channels = self.state.config.channels.clone();
+            let cid = channel_id.to_string();
+            let (key, blocks) = tokio::task::spawn_blocking(move || {
+                generate_schedule_window(&channels, (*media).clone(), &cid, now)
+            })
+            .await
+            .map_err(|e| {
+                crate::WhatsOnError::Scheduling(format!("generation task failed: {e}"))
+            })??;
 
             info!(
                 "Generated {} schedule blocks for channel '{}' on {}",

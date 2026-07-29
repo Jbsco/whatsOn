@@ -144,25 +144,45 @@ pub async fn get_schedule(
         Some(blocks) => blocks,
         None => {
             // Cold start (#82): the executor hasn't primed this channel yet.
-            // Generate the SAME window the executor would (incl. yesterday's
-            // chain for broadcast-day channels) and write it into the shared
-            // cache, so a guide's concurrent requests collapse to one
-            // generation instead of a per-request stampede — and none of
-            // them scans the DB (the media cache serves the library).
-            let media = state.media().await.map_err(|e| e.to_string())?;
-            let (key, blocks) = crate::schedule_engine::executor::generate_schedule_window(
-                &state.config.channels,
-                (*media).clone(),
-                &channel_id,
-                now,
-            )
-            .map_err(|e| e.to_string())?;
-            state
+            // Single-flight (lock shared with the executor), then generate
+            // the SAME window the executor would (incl. yesterday's chain
+            // for broadcast-day channels) OFF the async workers — the
+            // generation is pure CPU (~20 s observed on a serialized
+            // channel over a 33k library) and running it inline on N
+            // concurrent guide requests starved the whole runtime.
+            let _g = state.generate_lock.lock().await;
+            // A request that waited here finds the winner's entry.
+            let rechecked = state
                 .schedule_cache
-                .write()
+                .read()
                 .await
-                .insert(channel_id.clone(), (key, blocks.clone()));
-            blocks
+                .get(&channel_id)
+                .map(|(_, b)| b.clone());
+            match rechecked {
+                Some(blocks) => blocks,
+                None => {
+                    let media = state.media().await.map_err(|e| e.to_string())?;
+                    let channels = state.config.channels.clone();
+                    let cid = channel_id.clone();
+                    let (key, blocks) = tokio::task::spawn_blocking(move || {
+                        crate::schedule_engine::executor::generate_schedule_window(
+                            &channels,
+                            (*media).clone(),
+                            &cid,
+                            now,
+                        )
+                    })
+                    .await
+                    .map_err(|e| format!("generation task failed: {e}"))?
+                    .map_err(|e| e.to_string())?;
+                    state
+                        .schedule_cache
+                        .write()
+                        .await
+                        .insert(channel_id.clone(), (key, blocks.clone()));
+                    blocks
+                }
+            }
         }
     };
 
