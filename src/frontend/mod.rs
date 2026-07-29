@@ -986,8 +986,20 @@ pub fn Queue() -> Element {
                                                         shell.write().channel = Some("queue".to_string());
                                                     }
                                                     spawn(async move {
-                                                        let _ = api::queue_set_playing(!playing).await;
+                                                        let starting = !playing;
+                                                        let _ = api::queue_set_playing(starting).await;
                                                         refresh.set(refresh() + 1);
+                                                        // #83: kick the player NOW — the standby
+                                                        // retry loop only polls every 5 s, and
+                                                        // Start re-asserting an already-tuned
+                                                        // channel fires no reload on its own.
+                                                        if starting {
+                                                            document::eval(&format!(
+                                                                "(function(){{var v=document.getElementById('{}');                                                                 if(v&&v._reload){{v._reload('{}/api/stream/queue?r='+Date.now());}}}})()",
+                                                                crate::frontend::components::shell_player::SHELL_VIDEO_ID,
+                                                                api::api_base_url(),
+                                                            ));
+                                                        }
                                                     });
                                                 },
                                                 if playing { "⏸ Pause" } else { "▶ Start" }
