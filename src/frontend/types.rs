@@ -146,6 +146,9 @@ pub enum WsServerMessage {
 /// Timeline scale options for the Channel Guide
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq)]
 pub enum TimelineScale {
+    /// #80: phone-width span — four hours across ~300 px renders 15-min
+    /// programs as unreadable slivers; two hours doubles every block.
+    TwoHours,
     #[default]
     FourHours,
     EightHours,
@@ -156,6 +159,7 @@ pub enum TimelineScale {
 impl TimelineScale {
     pub fn duration_hours(&self) -> i64 {
         match self {
+            TimelineScale::TwoHours => 2,
             TimelineScale::FourHours => 4,
             TimelineScale::EightHours => 8,
             TimelineScale::TwentyFourHours => 24,
@@ -168,6 +172,7 @@ impl TimelineScale {
     /// that crowds short spans and starves long ones.
     pub fn tick_interval_minutes(&self) -> i64 {
         match self {
+            TimelineScale::TwoHours => 15,
             TimelineScale::FourHours => 30,
             TimelineScale::EightHours => 60,
             TimelineScale::TwentyFourHours => 180,
@@ -177,10 +182,11 @@ impl TimelineScale {
 
     pub fn next(&self) -> Self {
         match self {
+            TimelineScale::TwoHours => TimelineScale::FourHours,
             TimelineScale::FourHours => TimelineScale::EightHours,
             TimelineScale::EightHours => TimelineScale::TwentyFourHours,
             TimelineScale::TwentyFourHours => TimelineScale::FortyEightHours,
-            TimelineScale::FortyEightHours => TimelineScale::FourHours,
+            TimelineScale::FortyEightHours => TimelineScale::TwoHours,
         }
     }
 }
