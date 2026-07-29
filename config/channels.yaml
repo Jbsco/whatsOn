@@ -224,6 +224,13 @@ app:
   time_sync: true
   ntp_server: "pool.ntp.org"
   check_interval: 60
+  # OPTIONAL management-network fence: networks from which the mutating
+  # API (config edits, apply, queue changes) is reachable at all.
+  # Empty/absent = off (the norm — account auth is the preferred
+  # mechanism; see #70). Loopback always passes; viewing is never fenced.
+  # management_networks:
+  #   - "192.168.1.0/24"   # example LAN
+  #   - "10.8.0.5"         # example bare-IP host route
 
 # Global media paths (fallback for all channels)
 media_paths:

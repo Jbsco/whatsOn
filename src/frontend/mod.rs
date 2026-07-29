@@ -33,6 +33,13 @@ pub struct AppConfig {
 #[derive(Clone, Copy, PartialEq, Default)]
 pub struct KidMode(pub bool);
 
+/// #66: whether this client may use the admin surface. Today the verdict
+/// comes from the optional management-network fence; at #70 it becomes the
+/// session role. Drives tab VISIBILITY only — the server enforces
+/// regardless. Defaults to true (fail-open UI) until the probe answers.
+#[derive(Clone, Copy, PartialEq)]
+pub struct IsAdmin(pub bool);
+
 /// Channels a kid-mode device is allowed to surface.
 pub(crate) fn family_filter(channels: &[ChannelInfo], kid: bool) -> Vec<ChannelInfo> {
     if kid {
@@ -57,6 +64,12 @@ pub fn App() -> Element {
     use_context_provider(|| Signal::new(AppConfig::default()));
     // The persistent player's tuned channel — shared by every page
     use_context_provider(|| Signal::new(ShellPlayerState::default()));
+    // #66: probe whether this client is on an admin network (tab visibility)
+    let mut admin_boot = use_context_provider(|| Signal::new(IsAdmin(true)));
+    use_future(move || async move {
+        let verdict = api::get_admin_check().await;
+        admin_boot.set(IsAdmin(verdict));
+    });
     // #68: kid mode, read once from this device's localStorage
     let mut kid_boot = use_context_provider(|| Signal::new(KidMode::default()));
     use_future(move || async move {

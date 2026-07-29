@@ -50,6 +50,17 @@ pub struct AppSettings {
     /// gracefully ignored when the media lacks a matching track).
     #[serde(default)]
     pub queue_subtitle_language: Option<String>,
+    /// #66: OPTIONAL management-network fence for the mutating API surface
+    /// (config API, apply, schedule refresh, queue mutations). This is a
+    /// network-reachability fence, NOT an identity mechanism — account auth
+    /// (#70) is the preferred enforcement for this deployment, where
+    /// self-auth and admin clients share the same local networks. Empty
+    /// (the default) = fence off. Set here via deployment YAML; exposed to
+    /// admin accounts under #70's admin-only config surface. Entries are
+    /// CIDRs or bare-IP host routes, e.g. ["192.168.1.0/24", "10.8.0.5"].
+    /// Loopback always passes; watch endpoints are never fenced.
+    #[serde(default)]
+    pub management_networks: Vec<String>,
 }
 
 impl Default for AppSettings {
@@ -62,6 +73,7 @@ impl Default for AppSettings {
             check_interval: default_check_interval(),
             queue_audio_language: None,
             queue_subtitle_language: None,
+            management_networks: Vec::new(),
         }
     }
 }
