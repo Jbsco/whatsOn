@@ -1,0 +1,47 @@
+# CI (#49): thin wrapper around ci/check.sh — ALL gate logic lives in the
+# script so a developer can run the identical gate locally before pushing.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # Toolchain comes from rust-toolchain.toml (pinned version, rustfmt +
+      # clippy components, wasm32 target) — rustup resolves it here exactly
+      # as it does on a workstation. `rustup show` triggers the install.
+      - name: Install pinned toolchain
+        run: rustup show
+
+      # Registry + target-dir caching keeps warm runs well under the ~5 min
+      # target; the wasm release build dominates the first (cold) run.
+      - uses: Swatinem/rust-cache@v2
+
+      # dx pinned to the version validated on the workstation. Prebuilt via
+      # binstall (seconds) and cached; binstall falls back to a source build
+      # automatically if no binary exists for this version/platform.
+      - name: Cache dx
+        id: cache-dx
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/dx
+          key: dx-0.7.3-${{ runner.os }}
+      - name: Install cargo-binstall
+        if: steps.cache-dx.outputs.cache-hit != 'true'
+        uses: cargo-bins/cargo-binstall@main
+      - name: Install dx
+        if: steps.cache-dx.outputs.cache-hit != 'true'
+        run: cargo binstall --no-confirm dioxus-cli@0.7.3
+
+      - name: Run the gate
+        run: bash ci/check.sh

@@ -349,7 +349,7 @@ mod tests {
     #[test]
     fn test_adjacency_hard_rule_and_preference() {
         let c = BumpClassifier::new(corpus());
-        let pool = vec![
+        let pool = [
             bump("The_Boondocks_Up_Next.mp4"), // 0: boondocks-affine
             bump("SGC2C_Coming_Up.mp4"),       // 1: space-ghost-affine
             bump("ATHF_Later.mp4"),            // 2: athf-affine

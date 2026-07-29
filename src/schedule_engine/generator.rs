@@ -1089,7 +1089,7 @@ mod tests {
                 "never two bumps in a row"
             );
         }
-        assert!(blocks.iter().any(|b| is_bump(b)), "bumps present");
+        assert!(blocks.iter().any(is_bump), "bumps present");
 
         // Deterministic: regeneration yields the identical chain
         let again = generator
