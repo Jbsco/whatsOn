@@ -126,6 +126,8 @@ pub fn get_global_config() -> AppConfig {
 pub fn Home() -> Element {
     // Fetch channels from the backend API
     let channels_resource = use_resource(api::get_channels);
+    // #68: top-level context read (hook discipline — see ShellPlayer)
+    let kid = use_context::<Signal<KidMode>>();
 
     rsx! {
         Layout {
@@ -145,7 +147,7 @@ pub fn Home() -> Element {
                     match channels_resource.read().as_ref() {
                         Some(Ok(channels)) => rsx! {
                             ChannelGrid {
-                                channels: family_filter(channels, use_context::<Signal<KidMode>>()().0)
+                                channels: family_filter(channels, kid().0)
                             }
                         },
                         Some(Err(e)) => rsx! {
@@ -201,6 +203,8 @@ pub fn Guide() -> Element {
 
     // Fetch channels from backend
     let channels_resource = use_resource(api::get_channels);
+    // #68: top-level context read (hook discipline — see ShellPlayer)
+    let kid = use_context::<Signal<KidMode>>();
 
     // Refresh counter — incremented periodically to trigger schedule re-fetch
     let mut refresh_counter = use_signal(|| 0u32);
@@ -367,7 +371,7 @@ pub fn Guide() -> Element {
 
                             rsx! {
                                 GuideGrid {
-                                    channels: family_filter(&channels, use_context::<Signal<KidMode>>()().0),
+                                    channels: family_filter(channels, kid().0),
                                     blocks: all_blocks,
                                     scale: *scale.read(),
                                     selected_channel: selected_channel.read().clone(),
