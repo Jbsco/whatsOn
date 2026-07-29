@@ -97,6 +97,20 @@ impl ScheduleGenerator {
                 );
             }
         }
+        // #69 field finding: a playlist named one thing while the schedule
+        // references another silently falls back to directory matching. Surface the missed wiring with the exact slug
+        // to schedule (or rename the playlist to a scheduled slug).
+        for ch in &channels {
+            for (file, slug) in Self::unreferenced_playlists(ch) {
+                tracing::warn!(
+                    "channel {}: playlist {:?} (slug \"{}\") is not referenced by any scheduled program — schedule \"{}\" (or rename the playlist to match a scheduled slug) to air its entries in playlist order",
+                    ch.id.0,
+                    file,
+                    slug,
+                    slug
+                );
+            }
+        }
         Self {
             channels,
             media_library,
@@ -551,6 +565,41 @@ impl ScheduleGenerator {
             out.extend(batch);
         }
         out
+    }
+
+    /// #69 field finding: a playlist whose stem slug no scheduled program
+    /// references never airs playlist-ordered — its entries reach the
+    /// channel only through generic directory matching (path-sorted, the
+    /// pre-#69 behavior). Returns (playlist file name, expected slug) pairs
+    /// so construction can warn actionably.
+    fn unreferenced_playlists(channel: &Channel) -> Vec<(String, String)> {
+        let crate::core::channel::ScheduleTemplate::Serialized { schedule, .. } = &channel.template
+        else {
+            return Vec::new();
+        };
+        let slugs: std::collections::HashSet<String> = schedule
+            .values()
+            .flatten()
+            .map(|s| normalize_show_name(s))
+            .collect();
+        channel
+            .media_sources
+            .iter()
+            .filter(|s| s.is_playlist())
+            .filter_map(|src| {
+                let stem = src.path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+                let slug = normalize_show_name(stem);
+                (!slug.is_empty() && !slugs.contains(&slug)).then(|| {
+                    (
+                        src.path
+                            .file_name()
+                            .map(|f| f.to_string_lossy().into_owned())
+                            .unwrap_or_default(),
+                        slug,
+                    )
+                })
+            })
+            .collect()
     }
 
     /// #69: resolve a schedule slug against the channel's playlist sources.
@@ -1605,6 +1654,51 @@ schedule:
                 block_dur
             );
         }
+    }
+
+    #[test]
+    fn test_unreferenced_playlist_detected_for_serialized_channel() {
+        use crate::core::channel::ScheduleTemplate;
+        use std::collections::HashMap;
+        // Schedule references shows by slug; the playlist file is named
+        // something else entirely — the two never connect.
+        let mut schedule = HashMap::new();
+        schedule.insert(
+            crate::core::types::Weekday::Monday,
+            vec!["some-show".to_string(), "other-show".to_string()],
+        );
+        let mut ch = Channel::new(
+            crate::core::types::ChannelId("family".to_string()),
+            "Family",
+            ScheduleTemplate::Serialized {
+                block_duration: None,
+                schedule_start: None,
+                schedule,
+            },
+        );
+        ch.media_sources = vec![crate::core::media::MediaSource {
+            path: std::path::PathBuf::from("/lib/Curated & Mix.mpcpl"),
+            recursive: true,
+            patterns: Vec::new(),
+            exclude: Vec::new(),
+        }];
+        let missing = ScheduleGenerator::unreferenced_playlists(&ch);
+        assert_eq!(missing.len(), 1);
+        assert_eq!(missing[0].0, "Curated & Mix.mpcpl");
+        assert_eq!(missing[0].1, "curated-mix");
+
+        // Renaming the playlist to a scheduled slug clears it
+        ch.media_sources[0].path = std::path::PathBuf::from("/lib/Some Show.mpcpl");
+        assert!(ScheduleGenerator::unreferenced_playlists(&ch).is_empty());
+        // ...as does scheduling the playlist's own slug
+        ch.media_sources[0].path = std::path::PathBuf::from("/lib/Curated & Mix.mpcpl");
+        if let ScheduleTemplate::Serialized { schedule, .. } = &mut ch.template {
+            schedule
+                .get_mut(&crate::core::types::Weekday::Monday)
+                .unwrap()
+                .push("curated-mix".to_string());
+        }
+        assert!(ScheduleGenerator::unreferenced_playlists(&ch).is_empty());
     }
 
     #[test]
