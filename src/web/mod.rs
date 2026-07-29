@@ -86,6 +86,7 @@ fn create_router(state: AppState) -> Router {
             "/api/config/slug-preview",
             axum::routing::post(config_api::slug_preview),
         )
+        .route("/api/config/export", get(config_api::export_config))
         .route("/api/queue", axum::routing::post(queue::enqueue))
         .route(
             "/api/queue/files",
