@@ -77,8 +77,8 @@ pub fn ShellPlayer() -> Element {
             None => ("null".to_string(), "0".to_string()),
         };
         document::eval(&format!(
-            "var v=document.getElementById('{}'); if(v){{v._queueUid={}; if(v._vodEnsureDuration){{v._vodEnsureDuration({});}}else{{v._queueDuration={};}}}}",
-            SHELL_VIDEO_ID, uid_js, dur_js, dur_js
+            "var v=document.getElementById('{}'); if(v){{if(v._queueUid!=={} && v._queueUid!==null){{v._vodForce=false;}} v._queueUid={}; if(v._vodEnsureDuration){{v._vodEnsureDuration({});}}else{{v._queueDuration={};}}}}",
+            SHELL_VIDEO_ID, uid_js, uid_js, dur_js, dur_js
         ));
     });
 
@@ -291,7 +291,7 @@ pub fn ShellPlayer() -> Element {
                             document::eval(&format!(
                                 "var v=document.getElementById('{id}');\
                                  if(v&&v._reload&&v._channelId)\
-                                 v._reload('{base}/api/stream/'+v._channelId+'?r='+Date.now());",
+                                 v._reload('{base}/api/stream/'+v._channelId+'?r='+Date.now()+(v._channelId==='queue'?('&start='+(v.currentTime||0)):''));",
                                 id = SHELL_VIDEO_ID,
                                 base = api::api_base_url(),
                             ));
@@ -482,7 +482,10 @@ fn shell_mount_js() -> String {
             sb.addEventListener('error', function() {{
                 // Decode/mux rejections surface as EVENTS, not appendBuffer
                 // exceptions — without this they were an invisible dead end.
-                console.warn('[whatson] SourceBuffer error (decode/mux rejected)');
+                // Mark the ITEM: every subsequent session for it transcodes
+                // (fresh encodes are the config MSE demonstrably plays).
+                console.warn('[whatson] SourceBuffer error (decode/mux rejected) — forcing transcode for this item');
+                v._vodForce = true;
                 v.dispatchEvent(new Event('error'));
             }});
             sb.addEventListener('updateend', function() {{
@@ -504,7 +507,7 @@ fn shell_mount_js() -> String {
                 finishIfDrained();
                 pumpAppend();
             }});
-            fetch('{base_url}/api/stream/queue?r=' + Date.now() + '&start=' + startAt + (forceTranscode ? '&transcode=force' : ''), {{ signal: s.abort.signal }})
+            fetch('{base_url}/api/stream/queue?r=' + Date.now() + '&start=' + startAt + ((forceTranscode || v._vodForce) ? '&transcode=force' : ''), {{ signal: s.abort.signal }})
                 .then(function(r) {{
                     if (s.dead) return;
                     if (!r.ok || !r.body) {{ v.dispatchEvent(new Event('error')); return; }}
@@ -677,6 +680,7 @@ fn shell_mount_js() -> String {
             var go = function(j) {{
                 if (j && j.next) {{
                     v._queueUid = j.next.uid;
+                    v._vodForce = false; // per-item flag — new item, fresh copy attempt
                     v._vodEnsureDuration(j.next.duration_seconds);
                 }} else if (j && j.playing === false) {{
                     v._queueUid = null;
