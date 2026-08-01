@@ -753,8 +753,30 @@ main.channel {
     display: flex;
     align-items: center;
     justify-content: center;
+    /* #79: SMPTE-style color bars as the offline backdrop — the classic
+       75%-amplitude bar field, dimmed toward the bottom so the standby
+       text stays readable. Drawn in CSS: no asset, works offline. */
+    background:
+        linear-gradient(
+            to bottom,
+            rgba(0, 0, 0, 0.25) 0%,
+            rgba(0, 0, 0, 0.25) 55%,
+            rgba(0, 0, 0, 0.78) 75%,
+            rgba(0, 0, 0, 0.86) 100%
+        ),
+        linear-gradient(
+            to right,
+            #b4b4b4 0% 14.28%,
+            #b4b410 14.28% 28.57%,
+            #10b4b4 28.57% 42.86%,
+            #10b410 42.86% 57.14%,
+            #b410b4 57.14% 71.43%,
+            #b41010 71.43% 85.71%,
+            #1010b4 85.71% 100%
+        );
     background-color: #000;
-    color: var(--text-secondary);
+    color: #fff;
+    text-shadow: 0 1px 6px rgba(0, 0, 0, 0.9);
     font-size: 1.1rem;
     letter-spacing: 0.05em;
 }
