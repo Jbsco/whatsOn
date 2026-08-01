@@ -123,6 +123,9 @@ fn create_router(state: AppState) -> Router {
         .route("/api/library", get(queue::list_library))
         .route("/api/browse", get(browse::browse))
         .route("/api/queue", get(queue::get_queue))
+        // #105: client-side player diagnostics -> journal (watch surface;
+        // it must work for any viewer whose player needs to narrate)
+        .route("/api/queue/diag", axum::routing::post(queue::diag))
         .route("/api/stream/:channel_id", get(streaming::stream_channel))
         .route(
             "/api/stream/:channel_id/tracks",

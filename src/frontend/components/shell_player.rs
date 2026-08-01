@@ -386,6 +386,27 @@ fn shell_mount_js() -> String {
     }};
 
     // ── #73 VOD MSE session (queue only) ────────────────────────────
+    // #105: narrate to console AND the server journal — field reports
+    // then carry the client's story without a devtools session.
+    function diag(m) {{
+        try {{
+            console.warn('[whatson] ' + m);
+            fetch('{base_url}/api/queue/diag', {{
+                method: 'POST',
+                headers: {{'Content-Type': 'application/json'}},
+                body: JSON.stringify({{msg: m}})
+            }});
+        }} catch(e) {{}}
+    }}
+    function vodState() {{
+        var b = '';
+        try {{
+            for (var i = 0; i < v.buffered.length; i++) {{
+                b += (i ? ',' : '') + v.buffered.start(i).toFixed(1) + '-' + v.buffered.end(i).toFixed(1);
+            }}
+        }} catch(e) {{ b = '?'; }}
+        return 'ct=' + (v.currentTime || 0).toFixed(1) + ' rs=' + v.readyState + ' ns=' + v.networkState + ' paused=' + v.paused + ' buf=[' + b + '] dur=' + (v._queueDuration || 0) + ' force=' + !!v._vodForce;
+    }}
     var vod = null;
     // Declare/refresh the live session's duration the moment it's known —
     // the first session raced the queue poll and opened with duration 0,
@@ -425,6 +446,7 @@ fn shell_mount_js() -> String {
         // #101: dedupe — a same-offset reopen within 2.5 s is the
         // start-kick vs tune-effect race, not a real request.
         if (vod && !vod.dead && vod.startAt === startAt && (Date.now() - vod.born) < 5000) return;
+        diag('session open start=' + startAt.toFixed(1) + (forceTranscode || v._vodForce ? ' TRANSCODED' : ' copy'));
         var s = {{ abort: new AbortController(), ms: new MediaSource(), dead: false, settling: false, startAt: startAt, born: Date.now() }};
         vod = s;
         v.src = URL.createObjectURL(s.ms);
@@ -484,7 +506,7 @@ fn shell_mount_js() -> String {
                 // exceptions — without this they were an invisible dead end.
                 // Mark the ITEM: every subsequent session for it transcodes
                 // (fresh encodes are the config MSE demonstrably plays).
-                console.warn('[whatson] SourceBuffer error (decode/mux rejected) — forcing transcode for this item');
+                diag('SourceBuffer error (decode/mux rejected) -> forcing transcode');
                 v._vodForce = true;
                 v.dispatchEvent(new Event('error'));
             }});
@@ -557,12 +579,12 @@ fn shell_mount_js() -> String {
                     // silently rejects); the retry forces a transcode —
                     // freshly encoded output is the config MSE demonstrably
                     // plays. Costs CPU for those files only.
-                    console.warn('[whatson] vod start never positioned — retrying TRANSCODED at', t.toFixed(1) + 's');
+                    diag('start never positioned ' + vodState() + ' -> retry transcoded');
                     startVodMSE(t, true);
                     if (vod) vod.retried = true; // the retry session carries the mark
                 }} else if (!vod.gaveUp) {{
                     vod.gaveUp = true;
-                    console.warn('[whatson] vod start failed twice — surfacing error');
+                    diag('start failed twice -> surfacing error');
                     v.dispatchEvent(new Event('error'));
                 }}
             }}
@@ -582,12 +604,12 @@ fn shell_mount_js() -> String {
                 // (field: sessions stayed copy through every stall).
                 v._stallCount = (v._stallCount || 0) + 1;
                 if (v._stallCount >= 2 && !v._vodForce) {{
-                    console.warn('[whatson] repeated stalls — forcing transcode for this item');
+                    diag('repeated stalls -> forcing transcode');
                     v._vodForce = true;
                 }}
                 // Marker distinguishes watchdog recoveries from user seeks
                 // in field reports (the server log cannot tell them apart).
-                console.warn('[whatson] vod stall self-heal at', v.currentTime.toFixed(1) + 's');
+                diag('stall self-heal ' + vodState());
                 startVodMSE(Math.max(0, v.currentTime));
             }}
         }} else {{
@@ -687,7 +709,7 @@ fn shell_mount_js() -> String {
             // truncated fetch) — that's a mid-stream failure, not an item
             // transition: mark the item for transcode and resume in place.
             if (v._queueDuration && v.currentTime < v._queueDuration - 5) {{
-                console.warn('[whatson] spurious ended at', v.currentTime.toFixed(1) + 's of', v._queueDuration + 's — resuming transcoded');
+                diag('spurious ended ' + vodState() + ' -> resume transcoded');
                 v._vodForce = true;
                 v._reload('{base_url}/api/stream/queue?r=' + Date.now() + '&start=' + Math.max(0, v.currentTime));
                 return;
