@@ -502,6 +502,10 @@ fn shell_mount_js() -> String {
         var r = v.getBoundingClientRect();
         b.style.left = Math.max(0, r.left - wr.left) + 'px';
         b.style.width = r.width + 'px';
+        // Sit just above the native control strip, inside the video box —
+        // where seek intuition reaches (field: the top-edge strip went
+        // entirely unnoticed; the native bar was used instead).
+        b.style.top = Math.max(0, r.top - wr.top + r.height - 64) + 'px';
         if (!v._queueDuration) {{ f.style.width = '0%'; return; }}
         var pos = (v._vodOffset || 0) + (v.currentTime || 0);
         f.style.width = Math.min(100, pos / v._queueDuration * 100) + '%';
