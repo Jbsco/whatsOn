@@ -413,7 +413,7 @@ fn shell_mount_js() -> String {
         try {{ if (vod.ms.readyState === 'open') vod.ms.endOfStream(); }} catch(e) {{}}
         vod = null;
     }}
-    function startVodMSE(startAt) {{
+    function startVodMSE(startAt, forceTranscode) {{
         stopVod();
         if (v._mseCleanup) {{ try {{ v._mseCleanup(); }} catch(e) {{}} v._mseCleanup = null; }}
         var mime = 'video/mp4; codecs="avc1.640028,mp4a.40.2"';
@@ -479,6 +479,12 @@ fn shell_mount_js() -> String {
                     }} else {{ v.dispatchEvent(new Event('error')); }}
                 }}
             }}
+            sb.addEventListener('error', function() {{
+                // Decode/mux rejections surface as EVENTS, not appendBuffer
+                // exceptions — without this they were an invisible dead end.
+                console.warn('[whatson] SourceBuffer error (decode/mux rejected)');
+                v.dispatchEvent(new Event('error'));
+            }});
             sb.addEventListener('updateend', function() {{
                 appending = false;
                 if (!positioned) {{
@@ -498,7 +504,7 @@ fn shell_mount_js() -> String {
                 finishIfDrained();
                 pumpAppend();
             }});
-            fetch('{base_url}/api/stream/queue?r=' + Date.now() + '&start=' + startAt, {{ signal: s.abort.signal }})
+            fetch('{base_url}/api/stream/queue?r=' + Date.now() + '&start=' + startAt + (forceTranscode ? '&transcode=force' : ''), {{ signal: s.abort.signal }})
                 .then(function(r) {{
                     if (s.dead) return;
                     if (!r.ok || !r.body) {{ v.dispatchEvent(new Event('error')); return; }}
@@ -543,8 +549,13 @@ fn shell_mount_js() -> String {
             if (Date.now() - vod.born > 25000) {{
                 if (!vod.retried) {{
                     var t = Math.max(0, v.currentTime);
-                    console.warn('[whatson] vod start never positioned — one retry at', t.toFixed(1) + 's');
-                    startVodMSE(t);
+                    // Copy-mode muxes are the observed never-positioned
+                    // class (a movie's original bitstream the SourceBuffer
+                    // silently rejects); the retry forces a transcode —
+                    // freshly encoded output is the config MSE demonstrably
+                    // plays. Costs CPU for those files only.
+                    console.warn('[whatson] vod start never positioned — retrying TRANSCODED at', t.toFixed(1) + 's');
+                    startVodMSE(t, true);
                     if (vod) vod.retried = true; // the retry session carries the mark
                 }} else if (!vod.gaveUp) {{
                     vod.gaveUp = true;
