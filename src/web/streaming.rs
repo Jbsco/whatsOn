@@ -110,6 +110,8 @@ struct ProbeStream {
     #[serde(default)]
     pix_fmt: Option<String>,
     #[serde(default)]
+    channels: Option<u32>,
+    #[serde(default)]
     tags: HashMap<String, String>,
 }
 
@@ -125,7 +127,7 @@ async fn probe_streams(path: &std::path::Path) -> Vec<ProbeStream> {
             "-v",
             "quiet",
             "-show_entries",
-            "stream=index,codec_type,codec_name,pix_fmt:stream_tags=language,title",
+            "stream=index,codec_type,codec_name,pix_fmt,channels:stream_tags=language,title",
             "-of",
             "json",
         ])
@@ -171,7 +173,10 @@ fn analyze_transcode_needs(streams: &[ProbeStream]) -> (bool, bool) {
             // AAC only: MP3 copied from AVI yields malformed packets in
             // fMP4 (silent, undecodable audio); Opus-in-MP4 is spotty.
             // Audio transcode is cheap — reliability wins.
-            !matches!(codec, "aac")
+            // #93: >2 channels also forces transcode — multichannel AAC
+            // (5.1/7.1) copied into fMP4 fails MSE audio-config init (the
+            // grey-spinner, no-video class); we downmix to stereo below.
+            !matches!(codec, "aac") || s.channels.unwrap_or(0) > 2
         })
         .unwrap_or(true);
 
@@ -519,14 +524,17 @@ pub async fn stream_channel(
         }
     }
 
-    // If we selected a non-default audio track, check if *that* track needs transcode
+    // If we selected a non-default audio track, check if *that* track needs
+    // transcode — by codec AND channel count (#93). A file's first track may
+    // be a safe stereo AAC while the language-matched track is 5.1: the
+    // decision must follow the track we actually map.
     let needs_audio_transcode = if let Some(idx) = audio_stream_index {
         streams
             .iter()
             .find(|s| s.index == idx)
             .map(|s| {
                 let codec = s.codec_name.as_deref().unwrap_or("");
-                !matches!(codec, "aac")
+                !matches!(codec, "aac") || s.channels.unwrap_or(0) > 2
             })
             .unwrap_or(needs_audio_transcode)
     } else {
@@ -852,7 +860,18 @@ pub async fn stream_channel(
 
     // Audio codec
     if needs_audio_transcode {
-        args.extend_from_slice(&["-c:a".into(), "aac".into(), "-b:a".into(), "192k".into()]);
+        // #93: force stereo. Browser MSE reliably decodes stereo AAC;
+        // multichannel (esp. a 5.1(side) source, which encodes to AAC with
+        // channel_layout=unknown) fails the audio-config init and the whole
+        // element stalls on a grey frame. -ac 2 is a no-op on mono/stereo.
+        args.extend_from_slice(&[
+            "-c:a".into(),
+            "aac".into(),
+            "-ac".into(),
+            "2".into(),
+            "-b:a".into(),
+            "192k".into(),
+        ]);
     } else {
         args.extend_from_slice(&["-c:a".into(), "copy".into()]);
     }
@@ -1189,6 +1208,7 @@ mod tests {
                 codec_type: "video".into(),
                 codec_name: Some("h264".into()),
                 pix_fmt: None,
+                channels: None,
                 tags: HashMap::new(),
             },
             ProbeStream {
@@ -1196,6 +1216,7 @@ mod tests {
                 codec_type: "audio".into(),
                 codec_name: Some("aac".into()),
                 pix_fmt: None,
+                channels: None,
                 tags: [("language".into(), "eng".into())].into(),
             },
             ProbeStream {
@@ -1203,6 +1224,7 @@ mod tests {
                 codec_type: "audio".into(),
                 codec_name: Some("flac".into()),
                 pix_fmt: None,
+                channels: None,
                 tags: [("language".into(), "jpn".into())].into(),
             },
         ];
@@ -1219,6 +1241,7 @@ mod tests {
                 codec_type: "subtitle".into(),
                 codec_name: Some("ass".into()),
                 pix_fmt: None,
+                channels: None,
                 tags: [("language".into(), "eng".into())].into(),
             },
             ProbeStream {
@@ -1226,6 +1249,7 @@ mod tests {
                 codec_type: "subtitle".into(),
                 codec_name: Some("hdmv_pgs_subtitle".into()),
                 pix_fmt: None,
+                channels: None,
                 tags: [("language".into(), "eng".into())].into(),
             },
         ];
@@ -1240,6 +1264,7 @@ mod tests {
             codec_type: "subtitle".into(),
             codec_name: Some("hdmv_pgs_subtitle".into()),
             pix_fmt: None,
+            channels: None,
             tags: [("language".into(), "eng".into())].into(),
         }];
         let result = find_subtitle_stream(&streams, "eng");
@@ -1254,6 +1279,7 @@ mod tests {
                 codec_type: "video".into(),
                 codec_name: None,
                 pix_fmt: None,
+                channels: None,
                 tags: HashMap::new(),
             },
             ProbeStream {
@@ -1261,6 +1287,7 @@ mod tests {
                 codec_type: "audio".into(),
                 codec_name: None,
                 pix_fmt: None,
+                channels: None,
                 tags: HashMap::new(),
             },
             ProbeStream {
@@ -1268,6 +1295,7 @@ mod tests {
                 codec_type: "subtitle".into(),
                 codec_name: Some("ass".into()),
                 pix_fmt: None,
+                channels: None,
                 tags: [("language".into(), "eng".into())].into(),
             },
             ProbeStream {
@@ -1275,6 +1303,7 @@ mod tests {
                 codec_type: "subtitle".into(),
                 codec_name: Some("ass".into()),
                 pix_fmt: None,
+                channels: None,
                 tags: [("language".into(), "jpn".into())].into(),
             },
         ];
@@ -1290,6 +1319,7 @@ mod tests {
                 codec_type: "video".into(),
                 codec_name: Some("h264".into()),
                 pix_fmt: Some("yuv420p".into()),
+                channels: None,
                 tags: HashMap::new(),
             },
             ProbeStream {
@@ -1297,6 +1327,7 @@ mod tests {
                 codec_type: "audio".into(),
                 codec_name: Some("aac".into()),
                 pix_fmt: None,
+                channels: None,
                 tags: HashMap::new(),
             },
         ];
@@ -1311,6 +1342,7 @@ mod tests {
                 codec_type: "video".into(),
                 codec_name: Some("h264".into()),
                 pix_fmt: Some("yuv420p10le".into()),
+                channels: None,
                 tags: HashMap::new(),
             },
             ProbeStream {
@@ -1318,9 +1350,60 @@ mod tests {
                 codec_type: "audio".into(),
                 codec_name: Some("flac".into()),
                 pix_fmt: None,
+                channels: None,
                 tags: HashMap::new(),
             },
         ];
         assert_eq!(analyze_transcode_needs(&streams), (true, true));
+    }
+
+    #[test]
+    fn test_analyze_transcode_needs_multichannel_aac_transcodes() {
+        // #93: h264 video is copy-safe, but a 5.1 AAC track must be
+        // transcoded (→ downmixed to stereo) — copied multichannel AAC
+        // fails MSE audio-config init (grey spinner, no video).
+        let streams = vec![
+            ProbeStream {
+                index: 0,
+                codec_type: "video".into(),
+                codec_name: Some("h264".into()),
+                pix_fmt: Some("yuv420p".into()),
+                channels: None,
+                tags: HashMap::new(),
+            },
+            ProbeStream {
+                index: 1,
+                codec_type: "audio".into(),
+                codec_name: Some("aac".into()),
+                pix_fmt: None,
+                channels: Some(6),
+                tags: HashMap::new(),
+            },
+        ];
+        assert_eq!(analyze_transcode_needs(&streams), (false, true));
+    }
+
+    #[test]
+    fn test_analyze_transcode_needs_stereo_aac_copies() {
+        // Stereo AAC stays copy — the downmix only triggers above 2ch.
+        let streams = vec![
+            ProbeStream {
+                index: 0,
+                codec_type: "video".into(),
+                codec_name: Some("h264".into()),
+                pix_fmt: Some("yuv420p".into()),
+                channels: None,
+                tags: HashMap::new(),
+            },
+            ProbeStream {
+                index: 1,
+                codec_type: "audio".into(),
+                codec_name: Some("aac".into()),
+                pix_fmt: None,
+                channels: Some(2),
+                tags: HashMap::new(),
+            },
+        ];
+        assert_eq!(analyze_transcode_needs(&streams), (false, false));
     }
 }
