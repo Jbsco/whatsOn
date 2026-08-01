@@ -444,6 +444,12 @@ fn shell_mount_js() -> String {
             if (v._queueDuration) {{ try {{ s.ms.duration = v._queueDuration; }} catch(e) {{}} }}
             try {{ sb.timestampOffset = startAt; }} catch(e) {{}}
             var chunks = [], appending = false, srcDone = false, positioned = false;
+            var qBytes = 0; // #105: gate reads by BYTES — copy-mode movies
+                            // arrive at remux speed (GB in seconds) and 64
+                            // huge chunks blew the SourceBuffer quota before
+                            // playback ever started, where eviction is
+                            // impossible (nothing is behind the playhead).
+            s.positionedRef = function() {{ return positioned; }};
             function finishIfDrained() {{
                 if (srcDone && !chunks.length && !sb.updating) {{
                     try {{ if (s.ms.readyState === 'open') s.ms.endOfStream(); }} catch(e) {{}}
@@ -453,11 +459,13 @@ fn shell_mount_js() -> String {
                 if (s.dead || appending || !chunks.length || sb.updating) return;
                 appending = true;
                 var c = chunks.shift();
+                qBytes -= c.byteLength || 0;
                 try {{ sb.appendBuffer(c); }}
                 catch(e) {{
                     appending = false;
                     if (e.name === 'QuotaExceededError') {{
                         chunks.unshift(c);
+                        qBytes += c.byteLength || 0;
                         // #101: evict aggressively (anything meaningfully
                         // behind the playhead) and ALWAYS schedule a retry —
                         // the old path could wedge permanently when no
@@ -501,11 +509,12 @@ fn shell_mount_js() -> String {
                         // pacing on queue streams) so quota stays sane
                         var ahead = 0;
                         try {{ if (v.buffered.length) ahead = v.buffered.end(v.buffered.length - 1) - v.currentTime; }} catch(e) {{}}
-                        if (ahead > 90 || chunks.length > 64) {{ setTimeout(pump, 1000); return; }}
+                        if (ahead > 90 || qBytes > 32 * 1024 * 1024) {{ setTimeout(pump, 1000); return; }}
                         reader.read().then(function(res) {{
                             if (s.dead) return;
                             if (res.done) {{ srcDone = true; finishIfDrained(); return; }}
                             chunks.push(res.value);
+                            qBytes += res.value.byteLength || 0;
                             pumpAppend();
                             pump();
                         }}).catch(function() {{}});
@@ -523,7 +532,29 @@ fn shell_mount_js() -> String {
     // starved readyState for ~6 s reopens a fresh session at currentTime.
     var stallTicks = 0;
     setInterval(function() {{
-        if (!vod || vod.dead || v._channelId !== 'queue' || v.paused || v.seeking) {{ stallTicks = 0; return; }}
+        if (!vod || vod.dead || v._channelId !== 'queue' || v.seeking) {{ stallTicks = 0; return; }}
+        // #105: a session that never reached playback is PAUSED — the old
+        // paused-skip made a failed start an unrecoverable silent spinner
+        // (field: 'queuing a movie just spins'). Give startup a generous
+        // grace, then ONE fresh session; a second failure surfaces the
+        // error machinery instead of looping ffmpeg sessions forever.
+        var started = vod.positionedRef && vod.positionedRef() && !v.paused;
+        if (!started) {{
+            if (Date.now() - vod.born > 25000) {{
+                if (!vod.retried) {{
+                    var t = Math.max(0, v.currentTime);
+                    console.warn('[whatson] vod start never positioned — one retry at', t.toFixed(1) + 's');
+                    startVodMSE(t);
+                    if (vod) vod.retried = true; // the retry session carries the mark
+                }} else if (!vod.gaveUp) {{
+                    vod.gaveUp = true;
+                    console.warn('[whatson] vod start failed twice — surfacing error');
+                    v.dispatchEvent(new Event('error'));
+                }}
+            }}
+            return;
+        }}
+        if (v.paused) {{ stallTicks = 0; return; }}
         var edge = 0;
         try {{ if (v.buffered.length) edge = v.buffered.end(v.buffered.length - 1); }} catch(e) {{}}
         var starved = v.readyState < 3 && edge - v.currentTime < 0.75;
