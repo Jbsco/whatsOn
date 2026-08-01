@@ -124,6 +124,12 @@ pub async fn put_config(
         tokio::fs::copy(&path, &backup)
             .await
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        // #55: the .bak survives exactly one further save — also keep a
+        // timestamped snapshot (retained window) so any prior lineup is
+        // recoverable from the server without external backups.
+        if let Err(e) = snapshot_config(&path).await {
+            tracing::warn!("config snapshot failed (save continues): {}", e);
+        }
         Some(backup.to_string_lossy().to_string())
     } else {
         None
@@ -144,6 +150,61 @@ pub async fn put_config(
         errors: Vec::new(),
         restart_required: true,
     }))
+}
+
+/// #55: copy the outgoing config into `config-snapshots/` beside it,
+/// named by UTC timestamp, keeping the newest `SNAPSHOT_KEEP` files.
+const SNAPSHOT_KEEP: usize = 20;
+
+async fn snapshot_config(path: &std::path::Path) -> std::io::Result<()> {
+    let Some(parent) = path.parent() else {
+        return Ok(());
+    };
+    let dir = parent.join("config-snapshots");
+    tokio::fs::create_dir_all(&dir).await?;
+    let ts = chrono::Utc::now().format("%Y%m%dT%H%M%SZ");
+    tokio::fs::copy(path, dir.join(format!("channels-{ts}.yaml"))).await?;
+
+    // Retention: timestamp-named files sort lexicographically = by age.
+    let mut snaps: Vec<std::path::PathBuf> = std::fs::read_dir(&dir)?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| {
+            p.extension().is_some_and(|x| x == "yaml")
+                && p.file_name()
+                    .is_some_and(|n| n.to_string_lossy().starts_with("channels-"))
+        })
+        .collect();
+    snaps.sort();
+    while snaps.len() > SNAPSHOT_KEEP {
+        let victim = snaps.remove(0);
+        let _ = std::fs::remove_file(victim);
+    }
+    Ok(())
+}
+
+/// #55: download the live YAML exactly as stored (comments, .bak lineage
+/// and all) — the builder's Export button.
+pub async fn export_config(
+    State(state): State<AppState>,
+) -> Result<axum::response::Response, StatusCode> {
+    use axum::response::IntoResponse;
+    let Some(path) = state.config_path.clone() else {
+        return Err(StatusCode::NOT_FOUND);
+    };
+    let bytes = tokio::fs::read(&path)
+        .await
+        .map_err(|_| StatusCode::NOT_FOUND)?;
+    Ok((
+        [
+            (axum::http::header::CONTENT_TYPE, "application/yaml"),
+            (
+                axum::http::header::CONTENT_DISPOSITION,
+                "attachment; filename=\"channels.yaml\"",
+            ),
+        ],
+        bytes,
+    )
+        .into_response())
 }
 
 #[derive(Deserialize)]

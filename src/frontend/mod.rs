@@ -1345,6 +1345,13 @@ pub fn Config() -> Element {
                         },
                         "Save"
                     }
+                    // #55: the saved YAML, exactly as stored on the server
+                    a {
+                        class: "btn btn-small",
+                        href: "{api::api_base_url()}/api/config/export",
+                        download: "channels.yaml",
+                        "Export YAML"
+                    }
                     if confirm_apply() {
                         button {
                             class: "btn btn-small btn-danger",
