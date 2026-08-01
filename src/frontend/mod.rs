@@ -208,10 +208,28 @@ pub fn Home() -> Element {
     }
 }
 
+/// #80: narrow viewports open the guide at the two-hour span. Width is
+/// only knowable in the browser; native/desktop keeps the wide default.
+fn default_guide_scale() -> TimelineScale {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let narrow = web_sys::window()
+            .and_then(|w| w.inner_width().ok())
+            .and_then(|v| v.as_f64())
+            .is_some_and(|w| w <= 768.0);
+        if narrow {
+            return TimelineScale::TwoHours;
+        }
+    }
+    TimelineScale::FourHours
+}
+
 /// Channel Guide page - matches existing HTML structure
 #[component]
 pub fn Guide() -> Element {
-    let mut scale = use_signal(|| TimelineScale::FourHours);
+    // #80: phones default to the two-hour span — four hours across a
+    // ~300 px strip renders typical programs as unreadable slivers.
+    let mut scale = use_signal(default_guide_scale);
     let mut selected_channel = use_signal(|| Option::<String>::None);
     // Selecting a channel in the guide tunes the persistent docked player
     let mut shell = use_context::<Signal<ShellPlayerState>>();
