@@ -1189,45 +1189,6 @@ main.config {
 }
 .browse-dir .browse-name { font-weight: 500; }
 .browse-icon, .browse-check, .browse-chevron { flex: none; }
-/* #73: the queue's VOD seek bar — a real seek bar riding just above the
-   native control strip (the mount script pins it to the video box; field
-   testing showed a top-edge strip goes unnoticed while intuition reaches
-   for the bottom). Full duration, always visible while queue-tuned. */
-.vod-bar {
-    position: absolute;
-    top: 0; /* mount script repositions to ~64px above the video bottom */
-    left: 0;
-    right: 0;
-    height: 10px;
-    border-radius: 5px;
-    background: rgba(0, 0, 0, 0.55);
-    box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.25);
-    cursor: pointer;
-    z-index: 30;
-}
-.vod-bar:hover {
-    transform: scaleY(1.35);
-}
-.vod-fill {
-    position: relative;
-    height: 100%;
-    width: 0%;
-    border-radius: 5px;
-    background: var(--accent, #4a9eff);
-    pointer-events: none;
-}
-.vod-fill::after {
-    content: "";
-    position: absolute;
-    right: -7px;
-    top: 50%;
-    transform: translateY(-50%);
-    width: 14px;
-    height: 14px;
-    border-radius: 50%;
-    background: #fff;
-    box-shadow: 0 0 4px rgba(0, 0, 0, 0.7);
-}
 .builder-draft-note {
     display: flex;
     align-items: center;

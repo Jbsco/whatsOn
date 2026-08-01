@@ -44,10 +44,10 @@ pub fn ShellPlayer() -> Element {
     // and corrupts hook state; this exact miss shipped once).
     let kid = use_context::<Signal<crate::frontend::KidMode>>();
 
-    // #73: when tuned to the queue the player owns the timeline. Poll the
-    // queue for the head's uid/duration and mirror them onto the video
-    // element, where the mount script's ended/seek machinery reads them.
-    let tuned_queue = shell.read().channel.as_deref() == Some("queue");
+    // #73: while tuned to the queue, poll the head's uid/duration and
+    // mirror them onto the video element — the mount script's VOD MSE
+    // session declares the duration (native seek bar spans the file) and
+    // reports the uid on ended.
     let mut vod_tick = use_signal(|| 0u32);
     use_future(move || async move {
         loop {
@@ -252,17 +252,6 @@ pub fn ShellPlayer() -> Element {
             // ── The one true video element ────────────────────────────────
             div {
                 class: "shell-video-wrap",
-                // #73: the queue's seek bar — the player owns position
-                // (shown = session offset + currentTime; click = fresh
-                // session at that offset). Queue only; channels stay live.
-                if tuned_queue {
-                    div {
-                        id: "shell-vod-bar",
-                        class: "vod-bar",
-                        title: "Seek",
-                        div { id: "shell-vod-fill", class: "vod-fill" }
-                    }
-                }
                 if error_state {
                     div { class: "video-standby", "Please stand by" }
                 }
@@ -376,6 +365,16 @@ fn shell_mount_js() -> String {
 
     v._reload = function(newUrl) {{
         v._stalled = 0;
+        // #73: queue playback ALWAYS goes through VOD MSE — the real
+        // duration is declared to the element, so the NATIVE seek bar is
+        // the seek bar (full length, native fade, works in fullscreen).
+        if (v._channelId === 'queue' && newUrl.indexOf('/api/stream/queue') !== -1) {{
+            var m = newUrl.match(/[?&]start=([0-9.]+)/);
+            useMSE = true;
+            startVodMSE(m ? parseFloat(m[1]) : 0);
+            return;
+        }}
+        if (vod) {{ stopVod(); useMSE = false; }}
         if (useMSE) {{
             if (v._mseCleanup) {{ try {{ v._mseCleanup(); }} catch(e) {{}} }}
             startMSE(v, newUrl);
@@ -385,6 +384,115 @@ fn shell_mount_js() -> String {
             tryPlay();
         }}
     }};
+
+    // ── #73 VOD MSE session (queue only) ────────────────────────────
+    var vod = null;
+    function stopVod() {{
+        if (!vod) return;
+        vod.dead = true;
+        try {{ vod.abort.abort(); }} catch(e) {{}}
+        try {{ if (vod.ms.readyState === 'open') vod.ms.endOfStream(); }} catch(e) {{}}
+        vod = null;
+    }}
+    function startVodMSE(startAt) {{
+        stopVod();
+        if (v._mseCleanup) {{ try {{ v._mseCleanup(); }} catch(e) {{}} v._mseCleanup = null; }}
+        var mime = 'video/mp4; codecs="avc1.640028,mp4a.40.2"';
+        if (!window.MediaSource || !MediaSource.isTypeSupported(mime)) {{
+            v.src = '{base_url}/api/stream/queue?r=' + Date.now() + '&start=' + startAt;
+            v.load(); tryPlay();
+            return;
+        }}
+        var s = {{ abort: new AbortController(), ms: new MediaSource(), dead: false, settling: false }};
+        vod = s;
+        v.src = URL.createObjectURL(s.ms);
+        s.ms.addEventListener('sourceopen', function() {{
+            if (s.dead) return;
+            var sb;
+            try {{ sb = s.ms.addSourceBuffer(mime); }} catch(e) {{ v.dispatchEvent(new Event('error')); return; }}
+            if (v._queueDuration) {{ try {{ s.ms.duration = v._queueDuration; }} catch(e) {{}} }}
+            try {{ sb.timestampOffset = startAt; }} catch(e) {{}}
+            var chunks = [], appending = false, srcDone = false, positioned = false;
+            function finishIfDrained() {{
+                if (srcDone && !chunks.length && !sb.updating) {{
+                    try {{ if (s.ms.readyState === 'open') s.ms.endOfStream(); }} catch(e) {{}}
+                }}
+            }}
+            function pumpAppend() {{
+                if (s.dead || appending || !chunks.length || sb.updating) return;
+                appending = true;
+                var c = chunks.shift();
+                try {{ sb.appendBuffer(c); }}
+                catch(e) {{
+                    appending = false;
+                    if (e.name === 'QuotaExceededError') {{
+                        chunks.unshift(c);
+                        // evict played media well behind the playhead
+                        try {{
+                            if (v.buffered.length && v.currentTime - v.buffered.start(0) > 30) {{
+                                sb.remove(v.buffered.start(0), v.currentTime - 15);
+                            }}
+                        }} catch(e2) {{}}
+                    }} else {{ v.dispatchEvent(new Event('error')); }}
+                }}
+            }}
+            sb.addEventListener('updateend', function() {{
+                appending = false;
+                if (!positioned) {{
+                    try {{
+                        for (var i = 0; i < v.buffered.length; i++) {{
+                            if (startAt >= v.buffered.start(i) - 0.5 && startAt < v.buffered.end(i)) {{
+                                positioned = true;
+                                s.settling = true;
+                                v.currentTime = Math.max(v.buffered.start(i), startAt);
+                                setTimeout(function() {{ s.settling = false; }}, 500);
+                                tryPlay();
+                                break;
+                            }}
+                        }}
+                    }} catch(e) {{}}
+                }}
+                finishIfDrained();
+                pumpAppend();
+            }});
+            fetch('{base_url}/api/stream/queue?r=' + Date.now() + '&start=' + startAt, {{ signal: s.abort.signal }})
+                .then(function(r) {{
+                    if (s.dead) return;
+                    if (!r.ok || !r.body) {{ v.dispatchEvent(new Event('error')); return; }}
+                    var reader = r.body.getReader();
+                    function pump() {{
+                        if (s.dead) return;
+                        // backpressure: cap client-side buffering (no server
+                        // pacing on queue streams) so quota stays sane
+                        var ahead = 0;
+                        try {{ if (v.buffered.length) ahead = v.buffered.end(v.buffered.length - 1) - v.currentTime; }} catch(e) {{}}
+                        if (ahead > 90 || chunks.length > 64) {{ setTimeout(pump, 1000); return; }}
+                        reader.read().then(function(res) {{
+                            if (s.dead) return;
+                            if (res.done) {{ srcDone = true; finishIfDrained(); return; }}
+                            chunks.push(res.value);
+                            pumpAppend();
+                            pump();
+                        }}).catch(function() {{}});
+                    }}
+                    pump();
+                }})
+                .catch(function(e) {{ if (e.name !== 'AbortError' && !s.dead) v.dispatchEvent(new Event('error')); }});
+        }});
+    }}
+    // Native-bar seeks: within buffered plays on; outside opens a fresh
+    // session at the target (the server fast-seeks; timestampOffset keeps
+    // currentTime global, so the native bar position is always true).
+    v.addEventListener('seeking', function() {{
+        if (v._channelId !== 'queue' || !vod || vod.settling) return;
+        var t = v.currentTime;
+        try {{
+            for (var i = 0; i < v.buffered.length; i++) {{
+                if (t >= v.buffered.start(i) - 0.5 && t <= v.buffered.end(i) + 0.5) return;
+            }}
+        }} catch(e) {{}}
+        startVodMSE(Math.max(0, t));
+    }});
 
     // ── Slot positioner ─────────────────────────────────────────────
     // Pages render div#player-slot where their layout wants the video frame;
@@ -462,8 +570,14 @@ fn shell_mount_js() -> String {
             // the engine never advances on its own. The uid guard makes a
             // racing duplicate report a no-op server-side.
             var uid = v._queueUid;
-            var go = function() {{
-                v._vodOffset = 0;
+            var go = function(j) {{
+                if (j && j.next) {{
+                    v._queueUid = j.next.uid;
+                    v._queueDuration = j.next.duration_seconds;
+                }} else if (j && j.playing === false) {{
+                    v._queueUid = null;
+                    v._queueDuration = 0;
+                }}
                 v._reload('{base_url}/api/stream/queue?r=' + Date.now() + '&start=0');
             }};
             if (uid === null || uid === undefined) {{ go(); return; }}
@@ -479,37 +593,6 @@ fn shell_mount_js() -> String {
             v._reload('{base_url}/api/stream/' + v._channelId + '?r=' + Date.now());
         }}, 400);
     }});
-
-    // #73: seek = a fresh session from the clicked fraction of the media
-    document.addEventListener('click', function(e) {{
-        var b = document.getElementById('shell-vod-bar');
-        if (!b || !b.contains(e.target)) return;
-        if (v._channelId !== 'queue' || !v._queueDuration) return;
-        var rect = b.getBoundingClientRect();
-        var frac = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
-        var t = frac * v._queueDuration;
-        v._vodOffset = t;
-        v._reload('{base_url}/api/stream/queue?r=' + Date.now() + '&start=' + t);
-    }});
-    setInterval(function() {{
-        var b = document.getElementById('shell-vod-bar');
-        var f = document.getElementById('shell-vod-fill');
-        if (!b || !f || v._channelId !== 'queue') return;
-        // Hug the VIDEO's box, not the wrap: the wrap flex-centers the
-        // video with letter/pillarboxing, so a wrap-wide bar changed
-        // length with every layout and mapped clicks past the picture.
-        var wr = b.parentElement.getBoundingClientRect();
-        var r = v.getBoundingClientRect();
-        b.style.left = Math.max(0, r.left - wr.left) + 'px';
-        b.style.width = r.width + 'px';
-        // Sit just above the native control strip, inside the video box —
-        // where seek intuition reaches (field: the top-edge strip went
-        // entirely unnoticed; the native bar was used instead).
-        b.style.top = Math.max(0, r.top - wr.top + r.height - 64) + 'px';
-        if (!v._queueDuration) {{ f.style.width = '0%'; return; }}
-        var pos = (v._vodOffset || 0) + (v.currentTime || 0);
-        f.style.width = Math.min(100, pos / v._queueDuration * 100) + '%';
-    }}, 500);
 
     // Direct-src health check: only while a load is actually in flight, with
     // an 8 s grace (VAAPI warmup + subtitle extraction routinely take a few
