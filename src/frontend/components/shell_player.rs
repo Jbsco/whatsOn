@@ -77,8 +77,8 @@ pub fn ShellPlayer() -> Element {
             None => ("null".to_string(), "0".to_string()),
         };
         document::eval(&format!(
-            "var v=document.getElementById('{}'); if(v){{v._queueUid={}; v._queueDuration={};}}",
-            SHELL_VIDEO_ID, uid_js, dur_js
+            "var v=document.getElementById('{}'); if(v){{v._queueUid={}; if(v._vodEnsureDuration){{v._vodEnsureDuration({});}}else{{v._queueDuration={};}}}}",
+            SHELL_VIDEO_ID, uid_js, dur_js, dur_js
         ));
     });
 
@@ -387,6 +387,25 @@ fn shell_mount_js() -> String {
 
     // ── #73 VOD MSE session (queue only) ────────────────────────────
     var vod = null;
+    // Declare/refresh the live session's duration the moment it's known —
+    // the first session raced the queue poll and opened with duration 0,
+    // leaving the native bar spanning only the buffered length (field:
+    // 'maxes out from playback, cannot skip ahead'). Growing the duration
+    // is always legal; retry around append windows where setting throws.
+    v._vodEnsureDuration = function(d) {{
+        v._queueDuration = d || 0;
+        if (!vod || !d) return;
+        var tries = 0;
+        (function apply() {{
+            if (!vod || vod.dead) return;
+            if (vod.ms.readyState !== 'open') {{ if (++tries < 20) setTimeout(apply, 250); return; }}
+            try {{
+                if (!isFinite(vod.ms.duration) || Math.abs(vod.ms.duration - d) > 1) {{
+                    vod.ms.duration = d;
+                }}
+            }} catch(e) {{ if (++tries < 20) setTimeout(apply, 250); }}
+        }})();
+    }};
     function stopVod() {{
         if (!vod) return;
         vod.dead = true;
@@ -406,6 +425,15 @@ fn shell_mount_js() -> String {
         var s = {{ abort: new AbortController(), ms: new MediaSource(), dead: false, settling: false }};
         vod = s;
         v.src = URL.createObjectURL(s.ms);
+        // Self-sufficient head info: don't depend on the 3 s poll having
+        // run — fetch uid/duration now and apply to this session.
+        fetch('{base_url}/api/queue').then(function(r) {{ return r.json(); }}).then(function(q) {{
+            if (s.dead || !q) return;
+            if (q.current) {{
+                v._queueUid = q.current.uid;
+                v._vodEnsureDuration(q.current.duration_seconds);
+            }}
+        }}).catch(function() {{}});
         s.ms.addEventListener('sourceopen', function() {{
             if (s.dead) return;
             var sb;
@@ -573,7 +601,7 @@ fn shell_mount_js() -> String {
             var go = function(j) {{
                 if (j && j.next) {{
                     v._queueUid = j.next.uid;
-                    v._queueDuration = j.next.duration_seconds;
+                    v._vodEnsureDuration(j.next.duration_seconds);
                 }} else if (j && j.playing === false) {{
                     v._queueUid = null;
                     v._queueDuration = 0;
