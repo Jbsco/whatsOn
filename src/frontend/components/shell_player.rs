@@ -492,8 +492,17 @@ fn shell_mount_js() -> String {
         v._reload('{base_url}/api/stream/queue?r=' + Date.now() + '&start=' + t);
     }});
     setInterval(function() {{
+        var b = document.getElementById('shell-vod-bar');
         var f = document.getElementById('shell-vod-fill');
-        if (!f || v._channelId !== 'queue' || !v._queueDuration) return;
+        if (!b || !f || v._channelId !== 'queue') return;
+        // Hug the VIDEO's box, not the wrap: the wrap flex-centers the
+        // video with letter/pillarboxing, so a wrap-wide bar changed
+        // length with every layout and mapped clicks past the picture.
+        var wr = b.parentElement.getBoundingClientRect();
+        var r = v.getBoundingClientRect();
+        b.style.left = Math.max(0, r.left - wr.left) + 'px';
+        b.style.width = r.width + 'px';
+        if (!v._queueDuration) {{ f.style.width = '0%'; return; }}
         var pos = (v._vodOffset || 0) + (v.currentTime || 0);
         f.style.width = Math.min(100, pos / v._queueDuration * 100) + '%';
     }}, 500);

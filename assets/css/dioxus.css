@@ -1194,9 +1194,10 @@ main.config {
     position: absolute;
     top: 0;
     left: 0;
-    right: 0;
-    height: 7px;
-    background: rgba(255, 255, 255, 0.18);
+    right: 0; /* fallback until the mount script sizes it to the video box */
+    height: 8px;
+    background: rgba(255, 255, 255, 0.22);
+    border-bottom: 1px solid rgba(0, 0, 0, 0.5);
     cursor: pointer;
     z-index: 30;
 }
