@@ -56,6 +56,10 @@ pub struct StreamParams {
     pub audio: Option<usize>,
     /// Override subtitle track: absolute stream index, or "none" to disable
     pub sub: Option<String>,
+    /// #73: VOD seek offset in seconds — honored for the ad-hoc queue only.
+    /// The queue player owns its timeline; each seek opens a fresh session
+    /// from this offset. Broadcast channels ignore it (wall-clock rules).
+    pub start: Option<f64>,
 }
 
 /// Determine MIME type from file extension
@@ -278,6 +282,24 @@ fn subtitle_relative_index(streams: &[ProbeStream], abs_index: usize) -> usize {
         .count()
 }
 
+/// #73: pick the stream offset. The ad-hoc queue is VOD: an explicit,
+/// finite, non-negative `start` wins, clamped just under the media's end so
+/// a seek-to-end still opens a session (which then `ended`s immediately).
+/// Everything else — broadcast channels, absent/garbage starts — uses the
+/// wall-clock offset.
+fn vod_offset(is_queue: bool, start: Option<f64>, wall: f64, duration: f64) -> f64 {
+    match start {
+        Some(s) if is_queue && s.is_finite() && s >= 0.0 => {
+            if duration > 0.1 {
+                s.min((duration - 0.1).max(0.0))
+            } else {
+                s
+            }
+        }
+        _ => wall,
+    }
+}
+
 /// Returns true if the codec is a bitmap subtitle format
 fn is_bitmap_subtitle(codec: &str) -> bool {
     matches!(codec, "hdmv_pgs_subtitle" | "dvd_subtitle" | "dvbsub")
@@ -476,9 +498,18 @@ pub async fn stream_channel(
         .signed_duration_since(block.start_time)
         .num_milliseconds()
         .max(0);
-    let offset_secs = offset_ms as f64 / 1000.0;
     let media_duration_ms = block.primary_media.duration.num_milliseconds();
     let media_duration = media_duration_ms as f64 / 1000.0;
+    // #73: the queue is VOD — an explicit ?start=T wins over the engine
+    // clock (each seek is a fresh session from T). Broadcast channels
+    // always derive from wall time; a stray ?start cannot desync them.
+    let is_queue = channel_id == crate::shared_state::QUEUE_CHANNEL_ID;
+    let offset_secs = vod_offset(
+        is_queue,
+        params.start,
+        offset_ms as f64 / 1000.0,
+        media_duration,
+    );
 
     // If the media has already finished within this block, nothing to stream
     if media_duration > 0.1 && offset_secs >= media_duration {
@@ -723,11 +754,19 @@ pub async fn stream_channel(
     // re-muting audio each cycle). A 10 s initial burst keeps startup
     // instant; 1.5x steady-state keeps the client comfortably ahead while
     // the connection stays open for the whole block.
+    // #73: queue streams are VOD — no realtime pacing. The pacing exists to
+    // keep BROADCAST streams honest (stop the buffer-close-resume cycle);
+    // a VOD client is supposed to buffer ahead, fire `ended` naturally, and
+    // seek by opening a fresh session at ?start.
+    if !is_queue {
+        args.extend_from_slice(&[
+            "-readrate".into(),
+            "1.5".into(),
+            "-readrate_initial_burst".into(),
+            "10".into(),
+        ]);
+    }
     args.extend_from_slice(&[
-        "-readrate".into(),
-        "1.5".into(),
-        "-readrate_initial_burst".into(),
-        "10".into(),
         "-ss".into(),
         offset_str.clone(),
         "-i".into(),
@@ -1181,6 +1220,28 @@ mod tests {
             mime_from_path(FilePath::new("video.mkv")),
             "video/x-matroska"
         );
+    }
+
+    #[test]
+    fn test_vod_offset_queue_start_honored_and_clamped() {
+        // queue + valid start wins
+        assert_eq!(vod_offset(true, Some(42.0), 7.0, 600.0), 42.0);
+        // clamped just under duration
+        assert_eq!(vod_offset(true, Some(900.0), 7.0, 600.0), 599.9);
+        // seek to 0 is exact
+        assert_eq!(vod_offset(true, Some(0.0), 7.0, 600.0), 0.0);
+        // unknown duration: start passes through
+        assert_eq!(vod_offset(true, Some(42.0), 7.0, 0.0), 42.0);
+    }
+
+    #[test]
+    fn test_vod_offset_ignored_for_channels_and_garbage() {
+        // broadcast channels: wall clock always
+        assert_eq!(vod_offset(false, Some(42.0), 7.0, 600.0), 7.0);
+        // absent / negative / non-finite: wall clock
+        assert_eq!(vod_offset(true, None, 7.0, 600.0), 7.0);
+        assert_eq!(vod_offset(true, Some(-3.0), 7.0, 600.0), 7.0);
+        assert_eq!(vod_offset(true, Some(f64::NAN), 7.0, 600.0), 7.0);
     }
 
     #[test]
