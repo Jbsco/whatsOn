@@ -77,7 +77,7 @@ pub fn ShellPlayer() -> Element {
             None => ("null".to_string(), "0".to_string()),
         };
         document::eval(&format!(
-            "var v=document.getElementById('{}'); if(v){{if(v._queueUid!=={} && v._queueUid!==null){{v._vodForce=false;}} v._queueUid={}; if(v._vodEnsureDuration){{v._vodEnsureDuration({});}}else{{v._queueDuration={};}}}}",
+            "var v=document.getElementById('{}'); if(v){{if(v._queueUid!=={} && v._queueUid!==null){{v._vodForce=false;v._stallCount=0;}} v._queueUid={}; if(v._vodEnsureDuration){{v._vodEnsureDuration({});}}else{{v._queueDuration={};}}}}",
             SHELL_VIDEO_ID, uid_js, uid_js, dur_js, dur_js
         ));
     });
@@ -577,6 +577,14 @@ fn shell_mount_js() -> String {
             stallTicks += 1;
             if (stallTicks >= 3) {{
                 stallTicks = 0;
+                // #105: repeated silent stalls on one item escalate to
+                // transcode — sb-error events aren't the only failure mode
+                // (field: sessions stayed copy through every stall).
+                v._stallCount = (v._stallCount || 0) + 1;
+                if (v._stallCount >= 2 && !v._vodForce) {{
+                    console.warn('[whatson] repeated stalls — forcing transcode for this item');
+                    v._vodForce = true;
+                }}
                 // Marker distinguishes watchdog recoveries from user seeks
                 // in field reports (the server log cannot tell them apart).
                 console.warn('[whatson] vod stall self-heal at', v.currentTime.toFixed(1) + 's');
@@ -673,6 +681,17 @@ fn shell_mount_js() -> String {
     v.addEventListener('ended', function() {{
         if (!v._channelId) return;
         if (v._channelId === 'queue') {{
+            // #105: a REAL end happens at the declared duration. 'ended'
+            // far from it means the session's stream terminated early
+            // (defective copy-mode remux EOF'd / MSE endOfStream on a
+            // truncated fetch) — that's a mid-stream failure, not an item
+            // transition: mark the item for transcode and resume in place.
+            if (v._queueDuration && v.currentTime < v._queueDuration - 5) {{
+                console.warn('[whatson] spurious ended at', v.currentTime.toFixed(1) + 's of', v._queueDuration + 's — resuming transcoded');
+                v._vodForce = true;
+                v._reload('{base_url}/api/stream/queue?r=' + Date.now() + '&start=' + Math.max(0, v.currentTime));
+                return;
+            }}
             // #73/#39: the player reports the head ended, THEN reloads —
             // the engine never advances on its own. The uid guard makes a
             // racing duplicate report a no-op server-side.
@@ -680,7 +699,8 @@ fn shell_mount_js() -> String {
             var go = function(j) {{
                 if (j && j.next) {{
                     v._queueUid = j.next.uid;
-                    v._vodForce = false; // per-item flag — new item, fresh copy attempt
+                    v._vodForce = false; // per-item flags — new item, fresh copy attempt
+                    v._stallCount = 0;
                     v._vodEnsureDuration(j.next.duration_seconds);
                 }} else if (j && j.playing === false) {{
                     v._queueUid = null;
