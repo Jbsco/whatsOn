@@ -51,6 +51,20 @@ pub struct SharedAppState {
     /// never pay for a full library load + day regeneration.
     pub schedule_cache: Arc<RwLock<ScheduleCache>>,
 
+    /// #82: the in-memory media library. `media_items` only changes when an
+    /// indexer writes (startup backfill, daily incremental, manual index +
+    /// refresh nudge), so request paths never scan the DB — they read this
+    /// cache, loaded lazily and refreshed on the same signals that refresh
+    /// schedules. None = never loaded.
+    pub media_cache: Arc<RwLock<Option<Arc<Vec<MediaItem>>>>>,
+
+    /// #82: single-flight guards. Concurrent cold paths must not multiply
+    /// the expensive work — observed on a cold start: 4 simultaneous full
+    /// library loads, and concurrent ~20 s generations that occupied every
+    /// async worker and starved the runtime (even /health went dark).
+    pub media_load_lock: Arc<tokio::sync::Mutex<()>>,
+    pub generate_lock: Arc<tokio::sync::Mutex<()>>,
+
     /// Broadcast channel for real-time updates
     pub update_tx: broadcast::Sender<StateUpdate>,
 }
@@ -304,6 +318,9 @@ impl SharedAppState {
             active_streams: Arc::new(AtomicUsize::new(0)),
             schedule_refresh: Arc::new(tokio::sync::Notify::new()),
             schedule_cache: Arc::new(RwLock::new(HashMap::new())),
+            media_cache: Arc::new(RwLock::new(None)),
+            media_load_lock: Arc::new(tokio::sync::Mutex::new(())),
+            generate_lock: Arc::new(tokio::sync::Mutex::new(())),
             update_tx,
         }
     }
@@ -318,6 +335,32 @@ impl SharedAppState {
     /// is honored on its next wait.
     pub fn request_schedule_refresh(&self) {
         self.schedule_refresh.notify_one();
+    }
+
+    /// #82: the media library snapshot for request/generation paths. Loads
+    /// from the DB once, then serves the cached Arc (clone-cheap). Per-
+    /// request full scans on a 33k-item library starved the connection pool
+    /// and left the guide bar-less until the stampede cleared.
+    pub async fn media(&self) -> crate::Result<Arc<Vec<MediaItem>>> {
+        if let Some(cached) = self.media_cache.read().await.as_ref() {
+            return Ok(cached.clone());
+        }
+        // Single-flight the initial load: N concurrent misses ran N full
+        // scans (4 observed at one instant on the 33k library).
+        let _g = self.media_load_lock.lock().await;
+        if let Some(cached) = self.media_cache.read().await.as_ref() {
+            return Ok(cached.clone());
+        }
+        self.refresh_media_cache().await
+    }
+
+    /// #82: reload the media cache from the DB — called when an index run
+    /// completes (startup backfill, the indexer's refresh nudge), the only
+    /// points where `media_items` changes.
+    pub async fn refresh_media_cache(&self) -> crate::Result<Arc<Vec<MediaItem>>> {
+        let items = Arc::new(self.db.get_all_media().await?);
+        *self.media_cache.write().await = Some(items.clone());
+        Ok(items)
     }
 
     /// Get playback state for a channel
@@ -419,6 +462,36 @@ impl SharedScheduleEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn test_media_cache_lazy_load_then_explicit_refresh() {
+        let db = MediaDatabase::new_in_memory().await.unwrap();
+        let cfg = AppConfig {
+            app: Default::default(),
+            channels: Vec::new(),
+            media_paths: Vec::new(),
+        };
+        let state = SharedAppState::new(cfg, db);
+
+        let mk = |n: &str| {
+            MediaItem::new(
+                crate::core::types::MediaId::new(n),
+                std::path::PathBuf::from(format!("/lib/{n}.mp4")),
+                Duration::seconds(60),
+                crate::core::types::MediaType::Episode,
+            )
+        };
+        state.db.upsert_media(&mk("a")).await.unwrap();
+        state.db.upsert_media(&mk("b")).await.unwrap();
+
+        assert_eq!(state.media().await.unwrap().len(), 2);
+        // New rows must NOT appear until an explicit refresh — request
+        // paths never rescan on their own.
+        state.db.upsert_media(&mk("c")).await.unwrap();
+        assert_eq!(state.media().await.unwrap().len(), 2);
+        state.refresh_media_cache().await.unwrap();
+        assert_eq!(state.media().await.unwrap().len(), 3);
+    }
     use crate::core::types::{MediaId, MediaType};
     use std::path::PathBuf;
 

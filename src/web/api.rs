@@ -6,11 +6,9 @@ use axum::{
     extract::{Path, State},
     Json,
 };
-use chrono::{TimeZone, Utc};
+use chrono::Utc;
 use serde::Serialize;
 
-use crate::core::types::ChannelId;
-use crate::schedule_engine::generator::ScheduleGenerator;
 use crate::web::AppState;
 
 /// Channel list response
@@ -90,6 +88,12 @@ pub async fn health(State(state): State<AppState>) -> Json<HealthResponse> {
 /// Called by the indexer when a re-index completes so new media applies live
 /// (no restart, viewers uninterrupted). Config changes still need a restart.
 pub async fn refresh_schedule(State(state): State<AppState>) -> axum::http::StatusCode {
+    // #82: the indexer's post-run nudge — reload the media cache before
+    // waking the executor so regeneration sees the fresh index.
+    match state.refresh_media_cache().await {
+        Ok(items) => tracing::info!("media cache refreshed: {} items", items.len()),
+        Err(e) => tracing::warn!("media cache refresh failed: {}", e),
+    }
     state.request_schedule_refresh();
     axum::http::StatusCode::NO_CONTENT
 }
@@ -139,21 +143,46 @@ pub async fn get_schedule(
     let all_blocks = match cached {
         Some(blocks) => blocks,
         None => {
-            // Fallback (executor hasn't generated this channel yet)
-            let media = state.db.get_all_media().await.map_err(|e| e.to_string())?;
-            let generator = ScheduleGenerator::new(state.config.channels.clone(), media);
-            let day_start = now.date_naive().and_hms_opt(0, 0, 0).unwrap();
-            let start = Utc.from_local_datetime(&day_start).unwrap();
-            let tomorrow_start = start + chrono::Duration::hours(24);
-            let mut blocks = generator
-                .generate_day_schedule(&ChannelId::new(&channel_id), start)
-                .map_err(|e| e.to_string())?;
-            blocks.extend(
-                generator
-                    .generate_day_schedule(&ChannelId::new(&channel_id), tomorrow_start)
-                    .map_err(|e| e.to_string())?,
-            );
-            blocks
+            // Cold start (#82): the executor hasn't primed this channel yet.
+            // Single-flight (lock shared with the executor), then generate
+            // the SAME window the executor would (incl. yesterday's chain
+            // for broadcast-day channels) OFF the async workers — the
+            // generation is pure CPU (~20 s observed on a serialized
+            // channel over a 33k library) and running it inline on N
+            // concurrent guide requests starved the whole runtime.
+            let _g = state.generate_lock.lock().await;
+            // A request that waited here finds the winner's entry.
+            let rechecked = state
+                .schedule_cache
+                .read()
+                .await
+                .get(&channel_id)
+                .map(|(_, b)| b.clone());
+            match rechecked {
+                Some(blocks) => blocks,
+                None => {
+                    let media = state.media().await.map_err(|e| e.to_string())?;
+                    let channels = state.config.channels.clone();
+                    let cid = channel_id.clone();
+                    let (key, blocks) = tokio::task::spawn_blocking(move || {
+                        crate::schedule_engine::executor::generate_schedule_window(
+                            &channels,
+                            (*media).clone(),
+                            &cid,
+                            now,
+                        )
+                    })
+                    .await
+                    .map_err(|e| format!("generation task failed: {e}"))?
+                    .map_err(|e| e.to_string())?;
+                    state
+                        .schedule_cache
+                        .write()
+                        .await
+                        .insert(channel_id.clone(), (key, blocks.clone()));
+                    blocks
+                }
+            }
         }
     };
 

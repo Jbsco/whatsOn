@@ -100,9 +100,9 @@ pub async fn list_library(
     State(state): State<AppState>,
     Query(params): Query<LibraryParams>,
 ) -> Result<Json<LibraryResponse>, StatusCode> {
+    // #82: served from the in-memory media cache, not a DB scan
     let media = state
-        .db
-        .get_all_media()
+        .media()
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
@@ -110,7 +110,7 @@ pub async fn list_library(
     let limit = params.limit.unwrap_or(200).min(1000);
 
     let mut matches: Vec<_> = media
-        .into_iter()
+        .iter()
         .filter(|m| {
             needle.is_empty()
                 || m.display_name().to_lowercase().contains(&needle)
