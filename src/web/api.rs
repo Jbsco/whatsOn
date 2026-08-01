@@ -180,6 +180,11 @@ pub async fn get_schedule(
                         .write()
                         .await
                         .insert(channel_id.clone(), (key, blocks.clone()));
+                    // #100: warm restarts — persist off the request path
+                    let st = state.clone();
+                    tokio::spawn(async move {
+                        st.persist_schedule_cache().await;
+                    });
                     blocks
                 }
             }
