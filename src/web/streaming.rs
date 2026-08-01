@@ -867,14 +867,29 @@ pub async fn stream_channel(
                 parts.push("hwupload".into());
                 parts
             };
-            args.extend_from_slice(&[
-                "-vf".into(),
-                vf_parts.join(","),
-                "-c:v".into(),
-                "h264_vaapi".into(),
-                "-qp".into(),
-                "24".into(),
-            ]);
+            args.extend_from_slice(&["-vf".into(), vf_parts.join(",")]);
+            if is_queue {
+                // #105: queue sessions must OUTRUN realtime sustainably —
+                // CQP spiked past what VAAPI encodes at >1x on complex
+                // 1080p stretches, draining the client buffer (field:
+                // brief mid-movie freezes, self-healed). VBR with a cap
+                // keeps encode speed and the client's quota maths bounded.
+                args.extend_from_slice(&[
+                    "-c:v".into(),
+                    "h264_vaapi".into(),
+                    "-b:v".into(),
+                    "6M".into(),
+                    "-maxrate".into(),
+                    "8M".into(),
+                ]);
+            } else {
+                args.extend_from_slice(&[
+                    "-c:v".into(),
+                    "h264_vaapi".into(),
+                    "-qp".into(),
+                    "24".into(),
+                ]);
+            }
         } else {
             // CPU fallback: libx264 software encoding
             // Limit threads to avoid a single transcode consuming all cores
@@ -890,6 +905,16 @@ pub async fn stream_channel(
                 "-threads".into(),
                 "4".into(),
             ]);
+            if is_queue {
+                // #105: capped-CRF for queue CPU fallback (same rationale
+                // as the VAAPI cap above)
+                args.extend_from_slice(&[
+                    "-maxrate".into(),
+                    "8M".into(),
+                    "-bufsize".into(),
+                    "16M".into(),
+                ]);
+            }
 
             // Build -vf chain: [setpts+] -> [subs] -> [setpts-] -> [scale]
             let mut vf_parts: Vec<String> = Vec::new();

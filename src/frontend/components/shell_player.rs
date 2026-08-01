@@ -512,6 +512,15 @@ fn shell_mount_js() -> String {
             }});
             sb.addEventListener('updateend', function() {{
                 appending = false;
+                // #105: proactive eviction — trim well-played media BEFORE
+                // quota bites (Firefox's video budget is small; reactive
+                // quota-eviction churn contributed to falling behind).
+                try {{
+                    if (!sb.updating && v.buffered.length &&
+                        v.currentTime - v.buffered.start(0) > 25) {{
+                        sb.remove(v.buffered.start(0), v.currentTime - 10);
+                    }}
+                }} catch(e) {{}}
                 if (!positioned) {{
                     try {{
                         for (var i = 0; i < v.buffered.length; i++) {{
