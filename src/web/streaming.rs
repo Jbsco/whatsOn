@@ -534,7 +534,7 @@ pub async fn stream_channel(
     let force_transcode = params.transcode.as_deref() == Some("force");
     let streams = probe_streams(file_path).await;
 
-    let (mut needs_video_transcode, needs_audio_transcode) = if force_transcode {
+    let (needs_video_transcode, needs_audio_transcode) = if force_transcode {
         (true, true)
     } else {
         analyze_transcode_needs(&streams)
@@ -572,6 +572,21 @@ pub async fn stream_channel(
     } else {
         needs_audio_transcode
     };
+
+    // #105: queue sessions ALWAYS transcode. The VOD path feeds MSE, and
+    // copy-mode remuxes of raw rips carry whatever mux quirks they came
+    // with — Firefox's demuxer rejects several such shapes SILENTLY
+    // (stalls, no error event; four field rounds of mid-movie freezes).
+    // Freshly encoded fMP4 is the one shape weeks of playback has proven
+    // on every client. Broadcast channels keep copy — their direct
+    // <video> playback tolerates rips fine.
+    let (needs_video_transcode, needs_audio_transcode) =
+        if channel_id == crate::shared_state::QUEUE_CHANNEL_ID {
+            (true, true)
+        } else {
+            (needs_video_transcode, needs_audio_transcode)
+        };
+    let mut needs_video_transcode = needs_video_transcode;
 
     // Resolve subtitle track
     let mut subtitle_info = subtitle_language
