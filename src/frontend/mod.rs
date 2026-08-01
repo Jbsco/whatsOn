@@ -40,6 +40,12 @@ pub struct KidMode(pub bool);
 #[derive(Clone, Copy, PartialEq)]
 pub struct IsAdmin(pub bool);
 
+/// #63: the channel-builder working copy, held at app level so navigating
+/// away from the Config page (e.g. to stop a stream that blocks Apply)
+/// never discards edits. Cleared on Apply or explicit Discard.
+#[derive(Clone, Default)]
+pub struct ConfigDraft(pub Option<crate::core::config::AppConfig>);
+
 /// Channels a kid-mode device is allowed to surface.
 pub(crate) fn family_filter(channels: &[ChannelInfo], kid: bool) -> Vec<ChannelInfo> {
     if kid {
@@ -64,6 +70,8 @@ pub fn App() -> Element {
     use_context_provider(|| Signal::new(AppConfig::default()));
     // The persistent player's tuned channel — shared by every page
     use_context_provider(|| Signal::new(ShellPlayerState::default()));
+    // #63: builder draft survives navigation
+    use_context_provider(|| Signal::new(ConfigDraft::default()));
     // #66: probe whether this client is on an admin network (tab visibility)
     let mut admin_boot = use_context_provider(|| Signal::new(IsAdmin(true)));
     use_future(move || async move {
@@ -1266,11 +1274,26 @@ pub fn Config() -> Element {
     let mut preview = use_signal(String::new);
     let mut preview_slug = use_signal(String::new);
     let mut confirm_apply = use_signal(|| false);
+    // #63: the app-level draft — edits mirror into it (effect below), and a
+    // remount picks it up instead of refetching, so navigating away (e.g.
+    // to stop the stream that blocks Apply) never loses work.
+    let mut draft = use_context::<Signal<ConfigDraft>>();
 
     use_future(move || async move {
+        if let Some(d) = draft.peek().0.clone() {
+            cfg.set(Some(d));
+            return;
+        }
         match api::get_config().await {
             Ok(c) => cfg.set(Some(c)),
             Err(e) => status.set(format!("Failed to load config: {}", e)),
+        }
+    });
+
+    // Mirror every edit into the app-level draft (cfg is page-local state).
+    use_effect(move || {
+        if let Some(c) = cfg.read().clone() {
+            draft.set(ConfigDraft(Some(c)));
         }
     });
 
@@ -1329,7 +1352,11 @@ pub fn Config() -> Element {
                                 confirm_apply.set(false);
                                 spawn(async move {
                                     match api::apply_config(false).await {
-                                        Ok((_, msg)) => status.set(msg),
+                                        Ok((_, msg)) => {
+                                            // #63: applied — the draft is live now
+                                            draft.set(ConfigDraft(None));
+                                            status.set(msg);
+                                        }
                                         Err(e) => status.set(format!("Apply failed: {}", e)),
                                     }
                                 });
@@ -1350,6 +1377,30 @@ pub fn Config() -> Element {
                         }
                     }
                     span { class: "builder-status", "{status}" }
+                }
+
+                // #63: the working copy survives page changes — say so, and
+                // offer the way back to the saved file.
+                if draft().0.is_some() {
+                    div {
+                        class: "builder-draft-note",
+                        span { "Edits are kept while you navigate — Save writes the file, Apply makes it live." }
+                        button {
+                            class: "btn btn-small btn-ghost",
+                            onclick: move |_| {
+                                draft.set(ConfigDraft(None));
+                                cfg.set(None);
+                                status.set(String::new());
+                                spawn(async move {
+                                    match api::get_config().await {
+                                        Ok(c) => cfg.set(Some(c)),
+                                        Err(e) => status.set(format!("Failed to load config: {}", e)),
+                                    }
+                                });
+                            },
+                            "Discard draft (reload saved)"
+                        }
+                    }
                 }
 
                 if !issues.read().is_empty() {
