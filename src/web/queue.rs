@@ -197,7 +197,19 @@ pub async fn advance(
 ) -> Json<serde_json::Value> {
     let mut q = state.queue.write().await;
     let advanced = q.advance(req.uid, Utc::now());
-    Json(serde_json::json!({ "advanced": advanced, "playing": q.is_playing() }))
+    // #73: hand the player the next head so it can declare the new
+    // duration to MSE before opening the session (no 3 s poll lag).
+    let next = q.snapshot().first().map(|h| {
+        serde_json::json!({
+            "uid": h.uid,
+            "duration_seconds": h.media.duration.num_seconds(),
+        })
+    });
+    Json(serde_json::json!({
+        "advanced": advanced,
+        "playing": q.is_playing(),
+        "next": next,
+    }))
 }
 
 /// POST /api/queue/pause — freeze playback, retaining the head's position.

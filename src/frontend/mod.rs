@@ -993,24 +993,30 @@ pub fn Queue() -> Element {
                                                     if shell.peek().channel.as_deref() != Some("queue") {
                                                         shell.write().channel = Some("queue".to_string());
                                                     }
-                                                    spawn(async move {
-                                                        let starting = !playing;
-                                                        let _ = api::queue_set_playing(starting).await;
-                                                        refresh.set(refresh() + 1);
-                                                        // #83: kick the player NOW — the standby
-                                                        // retry loop only polls every 5 s, and
-                                                        // Start re-asserting an already-tuned
-                                                        // channel fires no reload on its own.
-                                                        if starting {
+                                                    if playing {
+                                                        // #73: pause is the CLIENT's — instant frame-
+                                                        // freeze, no engine round-trip. The engine stays
+                                                        // 'playing'; position is client-owned under VOD.
+                                                        document::eval(&format!(
+                                                            "(function(){{var v=document.getElementById('{}'); if(v){{if(v.paused){{v.play();}}else{{v.pause();}}}}}})()",
+                                                            crate::frontend::components::shell_player::SHELL_VIDEO_ID,
+                                                        ));
+                                                    } else {
+                                                        spawn(async move {
+                                                            let _ = api::queue_set_playing(true).await;
+                                                            refresh.set(refresh() + 1);
+                                                            // #83: kick the player NOW — the standby retry
+                                                            // loop only polls every 5 s. #73: sessions are
+                                                            // explicit — open at 0.
                                                             document::eval(&format!(
-                                                                "(function(){{var v=document.getElementById('{}');                                                                 if(v&&v._reload){{v._reload('{}/api/stream/queue?r='+Date.now());}}}})()",
+                                                                "(function(){{var v=document.getElementById('{}'); if(v&&v._reload){{v._vodOffset=0;v._reload('{}/api/stream/queue?r='+Date.now()+'&start=0');}}}})()",
                                                                 crate::frontend::components::shell_player::SHELL_VIDEO_ID,
                                                                 api::api_base_url(),
                                                             ));
-                                                        }
-                                                    });
+                                                        });
+                                                    }
                                                 },
-                                                if playing { "⏸ Pause" } else { "▶ Start" }
+                                                if playing { "⏯ Pause / resume" } else { "▶ Start" }
                                             }
                                             if !playing && !has_current {
                                                 span { class: "queue-status", "Building — nothing plays until you press Start" }
@@ -1034,6 +1040,15 @@ pub fn Queue() -> Element {
                                                     spawn(async move {
                                                         let _ = api::remove_queued(uid).await;
                                                         refresh.set(refresh() + 1);
+                                                        // #73/#39: deterministic skip — the head
+                                                        // is gone server-side; open the next item
+                                                        // at 0:00 now instead of waiting for the
+                                                        // watchdog + retry cadence.
+                                                        document::eval(&format!(
+                                                            "(function(){{var v=document.getElementById('{}'); if(v&&v._reload&&v._channelId==='queue'){{v._vodOffset=0;v._reload('{}/api/stream/queue?r='+Date.now()+'&start=0');}}}})()",
+                                                            crate::frontend::components::shell_player::SHELL_VIDEO_ID,
+                                                            api::api_base_url(),
+                                                        ));
                                                     });
                                                 },
                                                 "Skip"

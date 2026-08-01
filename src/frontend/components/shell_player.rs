@@ -44,6 +44,44 @@ pub fn ShellPlayer() -> Element {
     // and corrupts hook state; this exact miss shipped once).
     let kid = use_context::<Signal<crate::frontend::KidMode>>();
 
+    // #73: while tuned to the queue, poll the head's uid/duration and
+    // mirror them onto the video element — the mount script's VOD MSE
+    // session declares the duration (native seek bar spans the file) and
+    // reports the uid on ended.
+    let mut vod_tick = use_signal(|| 0u32);
+    use_future(move || async move {
+        loop {
+            crate::frontend::platform::sleep_secs(3).await;
+            vod_tick.set(vod_tick() + 1);
+        }
+    });
+    let queue_head = use_resource(move || {
+        let tuned = shell.read().channel.clone();
+        let _tick = vod_tick();
+        async move {
+            if tuned.as_deref() == Some("queue") {
+                api::get_queue().await.ok()
+            } else {
+                None
+            }
+        }
+    });
+    use_effect(move || {
+        let (uid_js, dur_js) = match queue_head
+            .read()
+            .as_ref()
+            .and_then(|o| o.as_ref())
+            .and_then(|q| q.current.as_ref())
+        {
+            Some(c) => (c.uid.to_string(), c.duration_seconds.to_string()),
+            None => ("null".to_string(), "0".to_string()),
+        };
+        document::eval(&format!(
+            "var v=document.getElementById('{}'); if(v){{v._queueUid={}; if(v._vodEnsureDuration){{v._vodEnsureDuration({});}}else{{v._queueDuration={};}}}}",
+            SHELL_VIDEO_ID, uid_js, dur_js, dur_js
+        ));
+    });
+
     // Poll the now-playing title for the header strip (Signal is Copy — the
     // same shell handle is captured into the future).
     use_future(move || async move {
@@ -327,6 +365,16 @@ fn shell_mount_js() -> String {
 
     v._reload = function(newUrl) {{
         v._stalled = 0;
+        // #73: queue playback ALWAYS goes through VOD MSE — the real
+        // duration is declared to the element, so the NATIVE seek bar is
+        // the seek bar (full length, native fade, works in fullscreen).
+        if (v._channelId === 'queue' && newUrl.indexOf('/api/stream/queue') !== -1) {{
+            var m = newUrl.match(/[?&]start=([0-9.]+)/);
+            useMSE = true;
+            startVodMSE(m ? parseFloat(m[1]) : 0);
+            return;
+        }}
+        if (vod) {{ stopVod(); useMSE = false; }}
         if (useMSE) {{
             if (v._mseCleanup) {{ try {{ v._mseCleanup(); }} catch(e) {{}} }}
             startMSE(v, newUrl);
@@ -336,6 +384,143 @@ fn shell_mount_js() -> String {
             tryPlay();
         }}
     }};
+
+    // ── #73 VOD MSE session (queue only) ────────────────────────────
+    var vod = null;
+    // Declare/refresh the live session's duration the moment it's known —
+    // the first session raced the queue poll and opened with duration 0,
+    // leaving the native bar spanning only the buffered length (field:
+    // 'maxes out from playback, cannot skip ahead'). Growing the duration
+    // is always legal; retry around append windows where setting throws.
+    v._vodEnsureDuration = function(d) {{
+        v._queueDuration = d || 0;
+        if (!vod || !d) return;
+        var tries = 0;
+        (function apply() {{
+            if (!vod || vod.dead) return;
+            if (vod.ms.readyState !== 'open') {{ if (++tries < 20) setTimeout(apply, 250); return; }}
+            try {{
+                if (!isFinite(vod.ms.duration) || Math.abs(vod.ms.duration - d) > 1) {{
+                    vod.ms.duration = d;
+                }}
+            }} catch(e) {{ if (++tries < 20) setTimeout(apply, 250); }}
+        }})();
+    }};
+    function stopVod() {{
+        if (!vod) return;
+        vod.dead = true;
+        try {{ vod.abort.abort(); }} catch(e) {{}}
+        try {{ if (vod.ms.readyState === 'open') vod.ms.endOfStream(); }} catch(e) {{}}
+        vod = null;
+    }}
+    function startVodMSE(startAt) {{
+        stopVod();
+        if (v._mseCleanup) {{ try {{ v._mseCleanup(); }} catch(e) {{}} v._mseCleanup = null; }}
+        var mime = 'video/mp4; codecs="avc1.640028,mp4a.40.2"';
+        if (!window.MediaSource || !MediaSource.isTypeSupported(mime)) {{
+            v.src = '{base_url}/api/stream/queue?r=' + Date.now() + '&start=' + startAt;
+            v.load(); tryPlay();
+            return;
+        }}
+        var s = {{ abort: new AbortController(), ms: new MediaSource(), dead: false, settling: false }};
+        vod = s;
+        v.src = URL.createObjectURL(s.ms);
+        // Self-sufficient head info: don't depend on the 3 s poll having
+        // run — fetch uid/duration now and apply to this session.
+        fetch('{base_url}/api/queue').then(function(r) {{ return r.json(); }}).then(function(q) {{
+            if (s.dead || !q) return;
+            if (q.current) {{
+                v._queueUid = q.current.uid;
+                v._vodEnsureDuration(q.current.duration_seconds);
+            }}
+        }}).catch(function() {{}});
+        s.ms.addEventListener('sourceopen', function() {{
+            if (s.dead) return;
+            var sb;
+            try {{ sb = s.ms.addSourceBuffer(mime); }} catch(e) {{ v.dispatchEvent(new Event('error')); return; }}
+            if (v._queueDuration) {{ try {{ s.ms.duration = v._queueDuration; }} catch(e) {{}} }}
+            try {{ sb.timestampOffset = startAt; }} catch(e) {{}}
+            var chunks = [], appending = false, srcDone = false, positioned = false;
+            function finishIfDrained() {{
+                if (srcDone && !chunks.length && !sb.updating) {{
+                    try {{ if (s.ms.readyState === 'open') s.ms.endOfStream(); }} catch(e) {{}}
+                }}
+            }}
+            function pumpAppend() {{
+                if (s.dead || appending || !chunks.length || sb.updating) return;
+                appending = true;
+                var c = chunks.shift();
+                try {{ sb.appendBuffer(c); }}
+                catch(e) {{
+                    appending = false;
+                    if (e.name === 'QuotaExceededError') {{
+                        chunks.unshift(c);
+                        // evict played media well behind the playhead
+                        try {{
+                            if (v.buffered.length && v.currentTime - v.buffered.start(0) > 30) {{
+                                sb.remove(v.buffered.start(0), v.currentTime - 15);
+                            }}
+                        }} catch(e2) {{}}
+                    }} else {{ v.dispatchEvent(new Event('error')); }}
+                }}
+            }}
+            sb.addEventListener('updateend', function() {{
+                appending = false;
+                if (!positioned) {{
+                    try {{
+                        for (var i = 0; i < v.buffered.length; i++) {{
+                            if (startAt >= v.buffered.start(i) - 0.5 && startAt < v.buffered.end(i)) {{
+                                positioned = true;
+                                s.settling = true;
+                                v.currentTime = Math.max(v.buffered.start(i), startAt);
+                                setTimeout(function() {{ s.settling = false; }}, 500);
+                                tryPlay();
+                                break;
+                            }}
+                        }}
+                    }} catch(e) {{}}
+                }}
+                finishIfDrained();
+                pumpAppend();
+            }});
+            fetch('{base_url}/api/stream/queue?r=' + Date.now() + '&start=' + startAt, {{ signal: s.abort.signal }})
+                .then(function(r) {{
+                    if (s.dead) return;
+                    if (!r.ok || !r.body) {{ v.dispatchEvent(new Event('error')); return; }}
+                    var reader = r.body.getReader();
+                    function pump() {{
+                        if (s.dead) return;
+                        // backpressure: cap client-side buffering (no server
+                        // pacing on queue streams) so quota stays sane
+                        var ahead = 0;
+                        try {{ if (v.buffered.length) ahead = v.buffered.end(v.buffered.length - 1) - v.currentTime; }} catch(e) {{}}
+                        if (ahead > 90 || chunks.length > 64) {{ setTimeout(pump, 1000); return; }}
+                        reader.read().then(function(res) {{
+                            if (s.dead) return;
+                            if (res.done) {{ srcDone = true; finishIfDrained(); return; }}
+                            chunks.push(res.value);
+                            pumpAppend();
+                            pump();
+                        }}).catch(function() {{}});
+                    }}
+                    pump();
+                }})
+                .catch(function(e) {{ if (e.name !== 'AbortError' && !s.dead) v.dispatchEvent(new Event('error')); }});
+        }});
+    }}
+    // Native-bar seeks: within buffered plays on; outside opens a fresh
+    // session at the target (the server fast-seeks; timestampOffset keeps
+    // currentTime global, so the native bar position is always true).
+    v.addEventListener('seeking', function() {{
+        if (v._channelId !== 'queue' || !vod || vod.settling) return;
+        var t = v.currentTime;
+        try {{
+            for (var i = 0; i < v.buffered.length; i++) {{
+                if (t >= v.buffered.start(i) - 0.5 && t <= v.buffered.end(i) + 0.5) return;
+            }}
+        }} catch(e) {{}}
+        startVodMSE(Math.max(0, t));
+    }});
 
     // ── Slot positioner ─────────────────────────────────────────────
     // Pages render div#player-slot where their layout wants the video frame;
@@ -401,8 +586,36 @@ fn shell_mount_js() -> String {
     }}
     positionToSlot();
 
+    // #73 VOD state: session offset + head identity, pushed from the app
+    v._vodOffset = 0;
+    v._queueUid = null;
+    v._queueDuration = 0;
+
     v.addEventListener('ended', function() {{
         if (!v._channelId) return;
+        if (v._channelId === 'queue') {{
+            // #73/#39: the player reports the head ended, THEN reloads —
+            // the engine never advances on its own. The uid guard makes a
+            // racing duplicate report a no-op server-side.
+            var uid = v._queueUid;
+            var go = function(j) {{
+                if (j && j.next) {{
+                    v._queueUid = j.next.uid;
+                    v._vodEnsureDuration(j.next.duration_seconds);
+                }} else if (j && j.playing === false) {{
+                    v._queueUid = null;
+                    v._queueDuration = 0;
+                }}
+                v._reload('{base_url}/api/stream/queue?r=' + Date.now() + '&start=0');
+            }};
+            if (uid === null || uid === undefined) {{ go(); return; }}
+            fetch('{base_url}/api/queue/advance', {{
+                method: 'POST',
+                headers: {{'Content-Type': 'application/json'}},
+                body: JSON.stringify({{uid: uid}})
+            }}).then(function(r) {{ return r.json(); }}).then(go).catch(go);
+            return;
+        }}
         setTimeout(function() {{
             if (!v._channelId) return;
             v._reload('{base_url}/api/stream/' + v._channelId + '?r=' + Date.now());
