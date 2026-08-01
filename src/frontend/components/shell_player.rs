@@ -422,7 +422,10 @@ fn shell_mount_js() -> String {
             v.load(); tryPlay();
             return;
         }}
-        var s = {{ abort: new AbortController(), ms: new MediaSource(), dead: false, settling: false }};
+        // #101: dedupe — a same-offset reopen within 2.5 s is the
+        // start-kick vs tune-effect race, not a real request.
+        if (vod && !vod.dead && vod.startAt === startAt && (Date.now() - vod.born) < 5000) return;
+        var s = {{ abort: new AbortController(), ms: new MediaSource(), dead: false, settling: false, startAt: startAt, born: Date.now() }};
         vod = s;
         v.src = URL.createObjectURL(s.ms);
         // Self-sufficient head info: don't depend on the 3 s poll having
@@ -455,12 +458,16 @@ fn shell_mount_js() -> String {
                     appending = false;
                     if (e.name === 'QuotaExceededError') {{
                         chunks.unshift(c);
-                        // evict played media well behind the playhead
+                        // #101: evict aggressively (anything meaningfully
+                        // behind the playhead) and ALWAYS schedule a retry —
+                        // the old path could wedge permanently when no
+                        // eviction was possible (no updateend ever came).
                         try {{
-                            if (v.buffered.length && v.currentTime - v.buffered.start(0) > 30) {{
-                                sb.remove(v.buffered.start(0), v.currentTime - 15);
+                            if (v.buffered.length && v.currentTime - v.buffered.start(0) > 6) {{
+                                sb.remove(v.buffered.start(0), Math.max(v.buffered.start(0) + 1, v.currentTime - 5));
                             }}
                         }} catch(e2) {{}}
+                        setTimeout(pumpAppend, 500);
                     }} else {{ v.dispatchEvent(new Event('error')); }}
                 }}
             }}
@@ -508,6 +515,33 @@ fn shell_mount_js() -> String {
                 .catch(function(e) {{ if (e.name !== 'AbortError' && !s.dead) v.dispatchEvent(new Event('error')); }});
         }});
     }}
+    // #101: the VOD self-heal. A mid-stream wedge (append deadlock,
+    // server-side transcode stall, network drop) fires NO error event —
+    // the element just waits at the buffered edge forever, which field
+    // testing saw as a permanent spinner mid-episode. While playing and
+    // not cleanly finished, a playhead pinned at the buffered edge with
+    // starved readyState for ~6 s reopens a fresh session at currentTime.
+    var stallTicks = 0;
+    setInterval(function() {{
+        if (!vod || vod.dead || v._channelId !== 'queue' || v.paused || v.seeking) {{ stallTicks = 0; return; }}
+        var edge = 0;
+        try {{ if (v.buffered.length) edge = v.buffered.end(v.buffered.length - 1); }} catch(e) {{}}
+        var starved = v.readyState < 3 && edge - v.currentTime < 0.75;
+        var atDeclaredEnd = v._queueDuration && v.currentTime > v._queueDuration - 2;
+        if (starved && !atDeclaredEnd) {{
+            stallTicks += 1;
+            if (stallTicks >= 3) {{
+                stallTicks = 0;
+                // Marker distinguishes watchdog recoveries from user seeks
+                // in field reports (the server log cannot tell them apart).
+                console.warn('[whatson] vod stall self-heal at', v.currentTime.toFixed(1) + 's');
+                startVodMSE(Math.max(0, v.currentTime));
+            }}
+        }} else {{
+            stallTicks = 0;
+        }}
+    }}, 2000);
+
     // Native-bar seeks: within buffered plays on; outside opens a fresh
     // session at the target (the server fast-seeks; timestampOffset keeps
     // currentTime global, so the native bar position is always true).
