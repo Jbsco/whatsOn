@@ -33,6 +33,11 @@ pub struct ScheduleGenerator {
     playlist_sets: std::collections::HashMap<std::path::PathBuf, std::collections::HashSet<String>>,
     /// The same entries in PLAYLIST ORDER (pseudo-show episode order, #69)
     playlist_orders: std::collections::HashMap<std::path::PathBuf, Vec<String>>,
+    /// #100: lowercased file basename → library indices (library order).
+    /// Playlist entry resolution was a full library scan PER ENTRY
+    /// (O(entries × library) — a 347 s generation on a 33k library);
+    /// this map makes it O(entries + library).
+    basename_index: std::collections::HashMap<String, Vec<usize>>,
     /// Bump-affinity classification per channel id (the pool classification
     /// runs against the whole show corpus — cache it per generator instead of
     /// re-running for every generated day).
@@ -71,6 +76,19 @@ impl ScheduleGenerator {
                 }
             }
         }
+        // #100: one pass builds the basename index every playlist lookup
+        // uses (construction warning below + per-slot resolution later).
+        let mut basename_index: std::collections::HashMap<String, Vec<usize>> =
+            std::collections::HashMap::new();
+        for (i, m) in media_library.iter().enumerate() {
+            if let Some(f) = m.path.file_name() {
+                basename_index
+                    .entry(f.to_string_lossy().to_lowercase())
+                    .or_default()
+                    .push(i);
+            }
+        }
+
         // Visibility for #69's "a few files play then repeat": entries a
         // playlist names but the index cannot resolve silently shrink the
         // candidate pool. Say so, once, at construction.
@@ -79,12 +97,11 @@ impl ScheduleGenerator {
             let resolved = order
                 .iter()
                 .filter(|base| {
-                    media_library.iter().any(|m| {
-                        root.map(|r| m.path.starts_with(r)).unwrap_or(false)
-                            && m.path
-                                .file_name()
-                                .map(|f| f.to_string_lossy().to_lowercase() == **base)
+                    basename_index.get(*base).is_some_and(|idxs| {
+                        idxs.iter().any(|&i| {
+                            root.map(|r| media_library[i].path.starts_with(r))
                                 .unwrap_or(false)
+                        })
                     })
                 })
                 .count();
@@ -117,6 +134,7 @@ impl ScheduleGenerator {
             norm_components,
             playlist_sets,
             playlist_orders,
+            basename_index,
             bump_affinity: std::cell::RefCell::new(std::collections::HashMap::new()),
         }
     }
@@ -630,12 +648,13 @@ impl ScheduleGenerator {
         };
         let mut eps = Vec::new();
         for base in order {
-            if let Some(item) = self.media_library.iter().find(|m| {
-                self.in_source(src, m)
-                    && m.path
-                        .file_name()
-                        .map(|f| f.to_string_lossy().to_lowercase() == *base)
-                        .unwrap_or(false)
+            // #100: candidates by basename (map lookup), first one inside
+            // this source wins — identical semantics to the old full scan
+            // (library order preserved within candidates), O(1) per entry.
+            if let Some(item) = self.basename_index.get(base).and_then(|idxs| {
+                idxs.iter()
+                    .map(|&i| &self.media_library[i])
+                    .find(|m| self.in_source(src, m))
             }) {
                 eps.push(item);
             }
@@ -1656,6 +1675,59 @@ schedule:
                 block_dur
             );
         }
+    }
+
+    #[test]
+    fn test_playlist_duplicate_basenames_resolve_within_source() {
+        // #100: two library items share a basename in different trees; a
+        // playlist must resolve to the one under ITS OWN tree, exactly as
+        // the pre-index full scan did.
+        use std::io::Write;
+        let dir = std::env::temp_dir().join("whatson-dupe-base-test");
+        let lib_a = dir.join("tree-a");
+        let lib_b = dir.join("tree-b");
+        std::fs::create_dir_all(&lib_a).unwrap();
+        std::fs::create_dir_all(&lib_b).unwrap();
+        let pl = lib_b.join("Curated.m3u");
+        let mut f = std::fs::File::create(&pl).unwrap();
+        writeln!(f, "ep01.mkv").unwrap();
+        drop(f);
+
+        let mk = |p: &std::path::Path| {
+            MediaItem::new(
+                crate::core::types::MediaId::new(p.to_string_lossy()),
+                p.to_path_buf(),
+                chrono::Duration::seconds(60),
+                crate::core::types::MediaType::Video,
+            )
+        };
+        let media = vec![mk(&lib_a.join("ep01.mkv")), mk(&lib_b.join("ep01.mkv"))];
+
+        let mut ch = Channel::new(
+            crate::core::types::ChannelId("dupe".to_string()),
+            "Dupe",
+            crate::core::channel::ScheduleTemplate::Marathon {
+                block_duration: None,
+                order: crate::core::channel::MarathonOrder::Listed,
+            },
+        );
+        ch.media_sources = vec![crate::core::media::MediaSource {
+            path: pl.clone(),
+            recursive: true,
+            patterns: Vec::new(),
+            exclude: Vec::new(),
+        }];
+
+        let generator = ScheduleGenerator::new(vec![ch.clone()], media);
+        let src = &ch.media_sources[0];
+        let eps = generator.playlist_ordered_items(src);
+        assert_eq!(eps.len(), 1);
+        assert!(
+            eps[0].path.starts_with(&lib_b),
+            "resolved outside the playlist's tree: {:?}",
+            eps[0].path
+        );
+        let _ = std::fs::remove_file(&pl);
     }
 
     #[test]
