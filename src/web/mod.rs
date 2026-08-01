@@ -94,6 +94,14 @@ fn create_router(state: AppState) -> Router {
         )
         .route("/api/queue/order", axum::routing::put(queue::reorder))
         .route("/api/queue/start", axum::routing::post(queue::start))
+        .route(
+            // #73/#39: player-reported advancement (ended/skip). Gated with
+            // the other queue mutations; note for #70 — a fenced-out viewer
+            // of the queue channel cannot advance it (session roles fix
+            // this properly).
+            "/api/queue/advance",
+            axum::routing::post(queue::advance),
+        )
         .route("/api/queue/pause", axum::routing::post(queue::pause))
         .route("/api/queue/:uid", delete(queue::remove))
         .route_layer(axum::middleware::from_fn_with_state(
