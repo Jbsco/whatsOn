@@ -1189,6 +1189,26 @@ main.config {
 }
 .browse-dir .browse-name { font-weight: 500; }
 .browse-icon, .browse-check, .browse-chevron { flex: none; }
+/* #73: the queue's VOD seek bar — thin strip over the top of the video */
+.vod-bar {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 7px;
+    background: rgba(255, 255, 255, 0.18);
+    cursor: pointer;
+    z-index: 30;
+}
+.vod-bar:hover {
+    height: 11px;
+}
+.vod-fill {
+    height: 100%;
+    width: 0%;
+    background: var(--accent, #4a9eff);
+    pointer-events: none;
+}
 .builder-draft-note {
     display: flex;
     align-items: center;

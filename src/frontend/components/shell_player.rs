@@ -44,6 +44,44 @@ pub fn ShellPlayer() -> Element {
     // and corrupts hook state; this exact miss shipped once).
     let kid = use_context::<Signal<crate::frontend::KidMode>>();
 
+    // #73: when tuned to the queue the player owns the timeline. Poll the
+    // queue for the head's uid/duration and mirror them onto the video
+    // element, where the mount script's ended/seek machinery reads them.
+    let tuned_queue = shell.read().channel.as_deref() == Some("queue");
+    let mut vod_tick = use_signal(|| 0u32);
+    use_future(move || async move {
+        loop {
+            crate::frontend::platform::sleep_secs(3).await;
+            vod_tick.set(vod_tick() + 1);
+        }
+    });
+    let queue_head = use_resource(move || {
+        let tuned = shell.read().channel.clone();
+        let _tick = vod_tick();
+        async move {
+            if tuned.as_deref() == Some("queue") {
+                api::get_queue().await.ok()
+            } else {
+                None
+            }
+        }
+    });
+    use_effect(move || {
+        let (uid_js, dur_js) = match queue_head
+            .read()
+            .as_ref()
+            .and_then(|o| o.as_ref())
+            .and_then(|q| q.current.as_ref())
+        {
+            Some(c) => (c.uid.to_string(), c.duration_seconds.to_string()),
+            None => ("null".to_string(), "0".to_string()),
+        };
+        document::eval(&format!(
+            "var v=document.getElementById('{}'); if(v){{v._queueUid={}; v._queueDuration={};}}",
+            SHELL_VIDEO_ID, uid_js, dur_js
+        ));
+    });
+
     // Poll the now-playing title for the header strip (Signal is Copy — the
     // same shell handle is captured into the future).
     use_future(move || async move {
@@ -214,6 +252,17 @@ pub fn ShellPlayer() -> Element {
             // ── The one true video element ────────────────────────────────
             div {
                 class: "shell-video-wrap",
+                // #73: the queue's seek bar — the player owns position
+                // (shown = session offset + currentTime; click = fresh
+                // session at that offset). Queue only; channels stay live.
+                if tuned_queue {
+                    div {
+                        id: "shell-vod-bar",
+                        class: "vod-bar",
+                        title: "Seek",
+                        div { id: "shell-vod-fill", class: "vod-fill" }
+                    }
+                }
                 if error_state {
                     div { class: "video-standby", "Please stand by" }
                 }
@@ -401,13 +450,53 @@ fn shell_mount_js() -> String {
     }}
     positionToSlot();
 
+    // #73 VOD state: session offset + head identity, pushed from the app
+    v._vodOffset = 0;
+    v._queueUid = null;
+    v._queueDuration = 0;
+
     v.addEventListener('ended', function() {{
         if (!v._channelId) return;
+        if (v._channelId === 'queue') {{
+            // #73/#39: the player reports the head ended, THEN reloads —
+            // the engine never advances on its own. The uid guard makes a
+            // racing duplicate report a no-op server-side.
+            var uid = v._queueUid;
+            var go = function() {{
+                v._vodOffset = 0;
+                v._reload('{base_url}/api/stream/queue?r=' + Date.now() + '&start=0');
+            }};
+            if (uid === null || uid === undefined) {{ go(); return; }}
+            fetch('{base_url}/api/queue/advance', {{
+                method: 'POST',
+                headers: {{'Content-Type': 'application/json'}},
+                body: JSON.stringify({{uid: uid}})
+            }}).then(function(r) {{ return r.json(); }}).then(go).catch(go);
+            return;
+        }}
         setTimeout(function() {{
             if (!v._channelId) return;
             v._reload('{base_url}/api/stream/' + v._channelId + '?r=' + Date.now());
         }}, 400);
     }});
+
+    // #73: seek = a fresh session from the clicked fraction of the media
+    document.addEventListener('click', function(e) {{
+        var b = document.getElementById('shell-vod-bar');
+        if (!b || !b.contains(e.target)) return;
+        if (v._channelId !== 'queue' || !v._queueDuration) return;
+        var rect = b.getBoundingClientRect();
+        var frac = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
+        var t = frac * v._queueDuration;
+        v._vodOffset = t;
+        v._reload('{base_url}/api/stream/queue?r=' + Date.now() + '&start=' + t);
+    }});
+    setInterval(function() {{
+        var f = document.getElementById('shell-vod-fill');
+        if (!f || v._channelId !== 'queue' || !v._queueDuration) return;
+        var pos = (v._vodOffset || 0) + (v.currentTime || 0);
+        f.style.width = Math.min(100, pos / v._queueDuration * 100) + '%';
+    }}, 500);
 
     // Direct-src health check: only while a load is actually in flight, with
     // an 8 s grace (VAAPI warmup + subtitle extraction routinely take a few
