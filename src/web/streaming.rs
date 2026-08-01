@@ -322,7 +322,7 @@ async fn resolve_current_block(
     now: chrono::DateTime<Utc>,
 ) -> Option<crate::schedule_engine::generator::ScheduleBlock> {
     if channel_id == crate::shared_state::QUEUE_CHANNEL_ID {
-        return state.queue.write().await.current_block(now);
+        return state.queue.read().await.current_block();
     }
     let cached = state
         .schedule_cache
@@ -1046,7 +1046,7 @@ pub async fn stream_channel(
                         break;
                     }
                     _ = ticker.tick() => {
-                        let head = wd_state.queue.write().await.current_block(Utc::now());
+                        let head = wd_state.queue.read().await.current_block();
                         let superseded = match head {
                             Some(b) => b.primary_media.path != streamed_path,
                             None => true, // queue emptied

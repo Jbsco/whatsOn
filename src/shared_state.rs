@@ -93,14 +93,18 @@ pub struct QueueItem {
     pub media: MediaItem,
 }
 
-/// The ad-hoc playlist: plays front-to-back on the wall clock, like a
-/// channel whose schedule is the queue. Advancement is lazy — `sync()`
-/// pops items whose play window has fully elapsed, so any reader gets a
-/// consistent "now playing" without a background task.
+/// The ad-hoc playlist under the VOD model (#73/#39): the engine owns the
+/// ORDER and the current head — it NEVER consumes items on its own. The
+/// only forward motion is explicit: `advance()` (the player reporting
+/// `ended`, or skip) and `remove()`. Position within the head is
+/// client-owned (the player seeks via fresh `?start=T` sessions);
+/// `current_started` remains only as a rough anchor so a casual tune-in
+/// (shell dropdown → queue channel, no `?start`) lands near-live.
 #[derive(Debug, Default)]
 pub struct PlaylistQueue {
     items: VecDeque<QueueItem>,
-    /// Wall-clock start of the item at the front of the queue
+    /// Rough wall-clock anchor of the head (start()/advance() time) — an
+    /// ESTIMATE for no-?start tune-ins, not a playback clock.
     current_started: Option<DateTime<Utc>>,
     /// Head-item elapsed frozen at pause; consumed by the next start()
     paused_elapsed: Option<Duration>,
@@ -112,39 +116,36 @@ pub struct PlaylistQueue {
 }
 
 impl PlaylistQueue {
-    /// Advance past items whose play window has elapsed. A building/paused
-    /// queue has no clock — nothing advances.
-    pub fn sync(&mut self, now: DateTime<Utc>) {
-        if !self.playing {
-            return;
-        }
-        while let (Some(head), Some(started)) = (self.items.front(), self.current_started) {
-            let end = started + head.media.duration.max(Duration::seconds(1));
-            if now >= end {
-                self.items.pop_front();
-                self.current_started = if self.items.is_empty() {
-                    None
-                } else {
-                    Some(end)
-                };
-            } else {
-                break;
-            }
-        }
-        if self.items.is_empty() {
-            self.current_started = None;
-            self.playing = false;
-        }
-    }
-
     /// Append media to the queue. Never starts playback — the queue is in
     /// its building state until start() is called explicitly.
-    pub fn enqueue(&mut self, media: MediaItem, now: DateTime<Utc>) -> u64 {
-        self.sync(now);
+    pub fn enqueue(&mut self, media: MediaItem) -> u64 {
         self.next_uid += 1;
         let uid = self.next_uid;
         self.items.push_back(QueueItem { uid, media });
         uid
+    }
+
+    /// #73/#39: the ONLY way the queue moves forward. Pops the head iff its
+    /// uid matches `expected_uid` — the player names which item ended, so a
+    /// racing double-`ended` (two clients, or a reload crossing the event)
+    /// is idempotent: the second call names an already-gone uid and no-ops.
+    /// The next item anchors at `now`; running dry returns to building.
+    pub fn advance(&mut self, expected_uid: u64, now: DateTime<Utc>) -> bool {
+        if !self.playing {
+            return false;
+        }
+        if self.items.front().is_none_or(|h| h.uid != expected_uid) {
+            return false;
+        }
+        self.items.pop_front();
+        self.paused_elapsed = None;
+        if self.items.is_empty() {
+            self.current_started = None;
+            self.playing = false;
+        } else {
+            self.current_started = Some(now);
+        }
+        true
     }
 
     /// Begin (or resume) playback: anchors the wall clock at `now`, resuming
@@ -166,7 +167,6 @@ impl PlaylistQueue {
 
     /// Freeze playback, retaining the head's position for the next start().
     pub fn pause(&mut self, now: DateTime<Utc>) {
-        self.sync(now);
         if self.playing {
             if let Some(started) = self.current_started {
                 self.paused_elapsed = Some((now - started).max(Duration::zero()));
@@ -183,7 +183,6 @@ impl PlaylistQueue {
     /// Remove an item by uid. Removing the currently-playing item skips to
     /// the next one (which starts now). Returns false if the uid is unknown.
     pub fn remove(&mut self, uid: u64, now: DateTime<Utc>) -> bool {
-        self.sync(now);
         let Some(pos) = self.items.iter().position(|i| i.uid == uid) else {
             return false;
         };
@@ -209,8 +208,7 @@ impl PlaylistQueue {
     /// `order` keep their relative order and are appended after the listed
     /// ones. Sending the full desired order makes this idempotent and
     /// robust against races with concurrent add/remove.
-    pub fn set_pending_order(&mut self, order: &[u64], now: DateTime<Utc>) {
-        self.sync(now);
+    pub fn set_pending_order(&mut self, order: &[u64]) {
         if self.items.len() <= 1 {
             return;
         }
@@ -240,9 +238,10 @@ impl PlaylistQueue {
     }
 
     /// Synthesize a ScheduleBlock for the current item so the queue plays
-    /// through the exact same streaming path as configured channels.
-    pub fn current_block(&mut self, now: DateTime<Utc>) -> Option<ScheduleBlock> {
-        self.sync(now);
+    /// through the exact same streaming path as configured channels. The
+    /// block's start_time is the rough anchor — no-?start tune-ins derive
+    /// an approximate offset from it; the queue page always sends ?start.
+    pub fn current_block(&self) -> Option<ScheduleBlock> {
         let started = self.current_started?;
         self.items.front().map(|item| ScheduleBlock {
             id: BlockId::generate(),
@@ -255,8 +254,7 @@ impl PlaylistQueue {
     }
 
     /// All queued items in play order (front = now playing)
-    pub fn snapshot(&mut self, now: DateTime<Utc>) -> Vec<QueueItem> {
-        self.sync(now);
+    pub fn snapshot(&self) -> Vec<QueueItem> {
         self.items.iter().cloned().collect()
     }
 
@@ -520,39 +518,68 @@ mod tests {
     }
 
     #[test]
-    fn test_queue_plays_in_order_on_wall_clock() {
+    fn test_queue_never_advances_on_time_only_on_events() {
+        // #73/#39: the wall clock NEVER consumes items — hours can pass and
+        // the head stays the head. Only advance() moves the queue.
         let mut q = PlaylistQueue::default();
         let t0 = Utc::now();
-        q.enqueue(item("a", 100), t0);
-        q.enqueue(item("b", 200), t0);
+        let a = q.enqueue(item("a", 100));
+        let b = q.enqueue(item("b", 200));
         q.start(t0);
 
-        // During item a
-        let block = q.current_block(t0 + Duration::seconds(50)).unwrap();
-        assert_eq!(block.primary_media.id.0, "a");
+        // Far beyond both items' durations: still a, both items present
+        assert_eq!(q.current_block().unwrap().primary_media.id.0, "a");
+        assert_eq!(q.snapshot().len(), 2);
 
-        // After a's window: b is playing, started exactly at a's end
-        let block = q.current_block(t0 + Duration::seconds(150)).unwrap();
+        // The player reports a ended: b anchors at the advance time
+        let t1 = t0 + Duration::seconds(5000);
+        assert!(q.advance(a, t1));
+        let block = q.current_block().unwrap();
         assert_eq!(block.primary_media.id.0, "b");
-        assert_eq!(block.start_time, t0 + Duration::seconds(100));
+        assert_eq!(block.start_time, t1);
 
-        // After everything: empty
-        assert!(q.current_block(t0 + Duration::seconds(301)).is_none());
-        assert!(q.snapshot(t0 + Duration::seconds(301)).is_empty());
+        // b ends: queue drains back to building
+        assert!(q.advance(b, t1 + Duration::seconds(1)));
+        assert!(q.current_block().is_none());
+        assert!(q.snapshot().is_empty());
+        assert!(!q.is_playing());
+    }
+
+    #[test]
+    fn test_advance_requires_matching_head_uid() {
+        let mut q = PlaylistQueue::default();
+        let t0 = Utc::now();
+        let a = q.enqueue(item("a", 100));
+        let b = q.enqueue(item("b", 100));
+        q.start(t0);
+
+        // Wrong uid (a pending item): no-op
+        assert!(!q.advance(b, t0));
+        assert_eq!(q.current_block().unwrap().primary_media.id.0, "a");
+
+        // Correct uid advances; the RACING second report of the same uid
+        // (double `ended` from two clients) must no-op
+        assert!(q.advance(a, t0));
+        assert!(!q.advance(a, t0));
+        assert_eq!(q.current_block().unwrap().primary_media.id.0, "b");
+
+        // A building/paused queue never advances
+        q.pause(t0);
+        assert!(!q.advance(b, t0));
     }
 
     #[test]
     fn test_queue_remove_head_skips() {
         let mut q = PlaylistQueue::default();
         let t0 = Utc::now();
-        let a = q.enqueue(item("a", 100), t0);
-        q.enqueue(item("b", 200), t0);
+        let a = q.enqueue(item("a", 100));
+        q.enqueue(item("b", 200));
         q.start(t0);
 
         // Remove the playing item: b starts immediately
         let t1 = t0 + Duration::seconds(10);
         assert!(q.remove(a, t1));
-        let block = q.current_block(t1).unwrap();
+        let block = q.current_block().unwrap();
         assert_eq!(block.primary_media.id.0, "b");
         assert_eq!(block.start_time, t1);
     }
@@ -561,12 +588,12 @@ mod tests {
     fn test_queue_remove_pending_leaves_current_untouched() {
         let mut q = PlaylistQueue::default();
         let t0 = Utc::now();
-        q.enqueue(item("a", 100), t0);
-        let b = q.enqueue(item("b", 200), t0);
+        q.enqueue(item("a", 100));
+        let b = q.enqueue(item("b", 200));
         q.start(t0);
         let t1 = t0 + Duration::seconds(10);
         assert!(q.remove(b, t1));
-        let block = q.current_block(t1).unwrap();
+        let block = q.current_block().unwrap();
         assert_eq!(block.primary_media.id.0, "a");
         assert_eq!(block.start_time, t0);
         assert!(!q.remove(999, t1), "unknown uid should return false");
@@ -576,15 +603,15 @@ mod tests {
     fn test_reorder_pending_preserves_head() {
         let mut q = PlaylistQueue::default();
         let t0 = Utc::now();
-        q.enqueue(item("a", 100), t0); // head, uid 1
-        let b = q.enqueue(item("b", 100), t0); // uid 2
-        let c = q.enqueue(item("c", 100), t0); // uid 3
-        let d = q.enqueue(item("d", 100), t0); // uid 4
+        q.enqueue(item("a", 100)); // head, uid 1
+        let b = q.enqueue(item("b", 100)); // uid 2
+        let c = q.enqueue(item("c", 100)); // uid 3
+        let d = q.enqueue(item("d", 100)); // uid 4
         q.start(t0);
 
         // Reverse the pending order: [d, c, b]
-        q.set_pending_order(&[d, c, b], t0 + Duration::seconds(5));
-        let snap = q.snapshot(t0 + Duration::seconds(5));
+        q.set_pending_order(&[d, c, b]);
+        let snap = q.snapshot();
         let ids: Vec<_> = snap.iter().map(|i| i.media.id.0.as_str()).collect();
         assert_eq!(
             ids,
@@ -597,38 +624,36 @@ mod tests {
     fn test_reorder_ignores_unknown_and_appends_omitted() {
         let mut q = PlaylistQueue::default();
         let t0 = Utc::now();
-        q.enqueue(item("a", 100), t0); // head
-        let b = q.enqueue(item("b", 100), t0);
-        let c = q.enqueue(item("c", 100), t0);
-        q.enqueue(item("d", 100), t0); // uid 4, omitted from order
+        q.enqueue(item("a", 100)); // head
+        let b = q.enqueue(item("b", 100));
+        let c = q.enqueue(item("c", 100));
+        q.enqueue(item("d", 100)); // uid 4, omitted from order
         q.start(t0);
 
         // Only name c then b (plus a bogus uid); d must land after them
-        q.set_pending_order(&[c, 999, b], t0);
-        let ids: Vec<_> = q
-            .snapshot(t0)
-            .iter()
-            .map(|i| i.media.id.0.clone())
-            .collect();
+        q.set_pending_order(&[c, 999, b]);
+        let ids: Vec<_> = q.snapshot().iter().map(|i| i.media.id.0.clone()).collect();
         assert_eq!(ids, vec!["a", "c", "b", "d"]);
     }
 
     #[test]
     fn test_enqueue_to_idle_queue_stays_building_until_started() {
-        // Replaces test_enqueue_to_idle_queue_starts_now: auto-start on
-        // enqueue was removed by #59 (content elapsed unseen while building).
+        // #59 semantics under the VOD engine: draining (via advance) returns
+        // to building; later enqueues stay building until an explicit start,
+        // which anchors at press time.
         let mut q = PlaylistQueue::default();
         let t0 = Utc::now();
-        q.enqueue(item("a", 30), t0);
+        let a = q.enqueue(item("a", 30));
         q.start(t0);
-        // let it finish (drains → back to building), then enqueue much later
+        assert!(q.advance(a, t0 + Duration::seconds(30)));
+        // drained → building; a later enqueue must not play on its own
         let t1 = t0 + Duration::seconds(500);
-        q.enqueue(item("b", 30), t1);
-        assert!(q.current_block(t1 + Duration::seconds(5)).is_none());
+        q.enqueue(item("b", 30));
+        assert!(q.current_block().is_none());
         // explicit start anchors b at press time
         let press = t1 + Duration::seconds(10);
         q.start(press);
-        let block = q.current_block(press).unwrap();
+        let block = q.current_block().unwrap();
         assert_eq!(block.primary_media.id.0, "b");
         assert_eq!(block.start_time, press);
     }
@@ -643,22 +668,22 @@ mod tests {
     fn building_queue_never_consumes_or_plays() {
         let mut q = PlaylistQueue::default();
         let t0 = Utc::now();
-        q.enqueue(item("a", 100), t0);
+        q.enqueue(item("a", 100));
         // Hours later, still building: nothing played, nothing consumed
-        let later = t0 + Duration::seconds(10_000);
+        let _hours_later_would_be = t0 + Duration::seconds(10_000);
         assert!(!q.is_playing());
-        assert!(q.current_block(later).is_none());
-        assert_eq!(q.snapshot(later).len(), 1);
+        assert!(q.current_block().is_none());
+        assert_eq!(q.snapshot().len(), 1);
     }
 
     #[test]
     fn start_anchors_at_press_not_at_enqueue() {
         let mut q = PlaylistQueue::default();
         let t0 = Utc::now();
-        q.enqueue(item("a", 100), t0);
+        q.enqueue(item("a", 100));
         let press = t0 + Duration::seconds(300);
         assert!(q.start(press));
-        let block = q.current_block(press).unwrap();
+        let block = q.current_block().unwrap();
         assert_eq!(block.primary_media.id.0, "a");
         assert_eq!(block.start_time, press, "item 1 plays from 0:00 at press");
     }
@@ -667,15 +692,15 @@ mod tests {
     fn pause_freezes_offset_and_resume_continues() {
         let mut q = PlaylistQueue::default();
         let t0 = Utc::now();
-        q.enqueue(item("a", 100), t0);
+        q.enqueue(item("a", 100));
         q.start(t0);
         q.pause(t0 + Duration::seconds(30));
         assert!(!q.is_playing());
-        assert!(q.current_block(t0 + Duration::seconds(60)).is_none());
+        assert!(q.current_block().is_none());
         // Resume much later: head continues from 0:30
         let t1 = t0 + Duration::seconds(900);
         q.start(t1);
-        let block = q.current_block(t1).unwrap();
+        let block = q.current_block().unwrap();
         assert_eq!(block.start_time, t1 - Duration::seconds(30));
     }
 
@@ -683,14 +708,14 @@ mod tests {
     fn remove_head_while_paused_clears_frozen_offset() {
         let mut q = PlaylistQueue::default();
         let t0 = Utc::now();
-        let a = q.enqueue(item("a", 100), t0);
-        q.enqueue(item("b", 100), t0);
+        let a = q.enqueue(item("a", 100));
+        q.enqueue(item("b", 100));
         q.start(t0);
         q.pause(t0 + Duration::seconds(30));
         assert!(q.remove(a, t0 + Duration::seconds(40)));
         let t1 = t0 + Duration::seconds(60);
         q.start(t1);
-        let block = q.current_block(t1).unwrap();
+        let block = q.current_block().unwrap();
         assert_eq!(block.primary_media.id.0, "b");
         assert_eq!(block.start_time, t1, "next head starts from 0:00");
     }
@@ -698,12 +723,11 @@ mod tests {
     #[test]
     fn reorder_while_building_can_move_position_zero() {
         let mut q = PlaylistQueue::default();
-        let t0 = Utc::now();
-        let a = q.enqueue(item("a", 100), t0);
-        let b = q.enqueue(item("b", 100), t0);
-        let c = q.enqueue(item("c", 100), t0);
-        q.set_pending_order(&[c, a, b], t0);
-        let snap = q.snapshot(t0);
+        let a = q.enqueue(item("a", 100));
+        let b = q.enqueue(item("b", 100));
+        let c = q.enqueue(item("c", 100));
+        q.set_pending_order(&[c, a, b]);
+        let snap = q.snapshot();
         let ids: Vec<&str> = snap.iter().map(|i| i.media.id.0.as_str()).collect();
         assert_eq!(ids, vec!["c", "a", "b"], "no pinned head while building");
     }
@@ -712,13 +736,14 @@ mod tests {
     fn queue_runs_dry_back_to_building_state() {
         let mut q = PlaylistQueue::default();
         let t0 = Utc::now();
-        q.enqueue(item("a", 10), t0);
+        let a = q.enqueue(item("a", 10));
         q.start(t0);
-        q.sync(t0 + Duration::seconds(11));
+        // #73: draining happens via the player's ended report, never time
+        assert!(q.advance(a, t0 + Duration::seconds(11)));
         assert!(!q.is_playing(), "drained queue returns to building");
-        q.enqueue(item("b", 10), t0 + Duration::seconds(20));
+        q.enqueue(item("b", 10));
         assert!(
-            q.current_block(t0 + Duration::seconds(21)).is_none(),
+            q.current_block().is_none(),
             "new items after drain do not auto-play"
         );
     }

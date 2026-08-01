@@ -140,11 +140,11 @@ pub async fn list_library(
 /// GET /api/queue — current item + pending items
 pub async fn get_queue(State(state): State<AppState>) -> Json<QueueResponse> {
     let now = Utc::now();
-    let mut queue = state.queue.write().await;
+    let queue = state.queue.read().await;
 
     let started = queue.started_at();
     let playing = queue.is_playing();
-    let items = queue.snapshot(now);
+    let items = queue.snapshot();
 
     let current = items
         .first()
@@ -183,6 +183,23 @@ pub async fn start(State(state): State<AppState>) -> Json<serde_json::Value> {
     Json(serde_json::json!({ "playing": playing }))
 }
 
+/// POST /api/queue/advance — the player reports that the head item ended
+/// (natural `ended` or a skip): #73/#39, the ONLY forward motion the queue
+/// has. The reported uid makes racing duplicate reports idempotent.
+#[derive(Deserialize)]
+pub struct AdvanceRequest {
+    pub uid: u64,
+}
+
+pub async fn advance(
+    State(state): State<AppState>,
+    Json(req): Json<AdvanceRequest>,
+) -> Json<serde_json::Value> {
+    let mut q = state.queue.write().await;
+    let advanced = q.advance(req.uid, Utc::now());
+    Json(serde_json::json!({ "advanced": advanced, "playing": q.is_playing() }))
+}
+
 /// POST /api/queue/pause — freeze playback, retaining the head's position.
 pub async fn pause(State(state): State<AppState>) -> Json<serde_json::Value> {
     state.queue.write().await.pause(Utc::now());
@@ -201,7 +218,7 @@ pub async fn enqueue(
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
         .ok_or(StatusCode::NOT_FOUND)?;
 
-    let uid = state.queue.write().await.enqueue(media, Utc::now());
+    let uid = state.queue.write().await.enqueue(media);
     Ok(Json(EnqueueResponse { uid }))
 }
 
@@ -254,7 +271,7 @@ pub async fn enqueue_files(
         let media_type = MediaScanner::get_media_type(&canon).unwrap_or(MediaType::Video);
         let mut item = MediaItem::new(MediaId::generate(), canon.clone(), duration, media_type);
         item.metadata = metadata;
-        let uid = state.queue.write().await.enqueue(item, Utc::now());
+        let uid = state.queue.write().await.enqueue(item);
         uids.push(uid);
     }
 
@@ -263,11 +280,7 @@ pub async fn enqueue_files(
 
 /// PUT /api/queue/order — reorder the pending items to the given uid order
 pub async fn reorder(State(state): State<AppState>, Json(req): Json<ReorderRequest>) -> StatusCode {
-    state
-        .queue
-        .write()
-        .await
-        .set_pending_order(&req.order, Utc::now());
+    state.queue.write().await.set_pending_order(&req.order);
     StatusCode::NO_CONTENT
 }
 
