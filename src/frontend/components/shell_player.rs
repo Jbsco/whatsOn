@@ -538,30 +538,79 @@ fn shell_mount_js() -> String {
                 finishIfDrained();
                 pumpAppend();
             }});
-            fetch('{base_url}/api/stream/queue?r=' + Date.now() + '&start=' + startAt + ((forceTranscode || v._vodForce) ? '&transcode=force' : ''), {{ signal: s.abort.signal }})
-                .then(function(r) {{
-                    if (s.dead) return;
-                    if (!r.ok || !r.body) {{ v.dispatchEvent(new Event('error')); return; }}
-                    var reader = r.body.getReader();
-                    function pump() {{
+            // #105 round 7: BURST refills — a paused read left the
+            // connection idle and something killed it silently (every
+            // field stall: buffer pinned at the playhead ~90s+pause after
+            // a session start). The connection now never idles: read
+            // full-speed to the runway cap, CLOSE the fetch deliberately,
+            // and reopen at the buffered edge when runway runs low. The
+            // playhead always sits ~90s behind a live refill boundary.
+            var burstBusy = false;
+            function openBurst(at) {{
+                if (s.dead || burstBusy) return;
+                burstBusy = true;
+                var ctrl = new AbortController();
+                s.abort = ctrl; // stopVod aborts the CURRENT burst
+                var closedByCap = false;
+                fetch('{base_url}/api/stream/queue?r=' + Date.now() + '&start=' + at + ((forceTranscode || v._vodForce) ? '&transcode=force' : ''), {{ signal: ctrl.signal }})
+                    .then(function(r) {{
                         if (s.dead) return;
-                        // backpressure: cap client-side buffering (no server
-                        // pacing on queue streams) so quota stays sane
-                        var ahead = 0;
-                        try {{ if (v.buffered.length) ahead = v.buffered.end(v.buffered.length - 1) - v.currentTime; }} catch(e) {{}}
-                        if (ahead > 90 || qBytes > 32 * 1024 * 1024) {{ setTimeout(pump, 1000); return; }}
-                        reader.read().then(function(res) {{
-                            if (s.dead) return;
-                            if (res.done) {{ srcDone = true; finishIfDrained(); return; }}
-                            chunks.push(res.value);
-                            qBytes += res.value.byteLength || 0;
-                            pumpAppend();
-                            pump();
-                        }}).catch(function() {{}});
-                    }}
-                    pump();
-                }})
-                .catch(function(e) {{ if (e.name !== 'AbortError' && !s.dead) v.dispatchEvent(new Event('error')); }});
+                        if (!r.ok || !r.body) {{ burstBusy = false; v.dispatchEvent(new Event('error')); return; }}
+                        // A burst appends from its own offset
+                        var setOff = function() {{
+                            try {{ if (!sb.updating) {{ sb.timestampOffset = at; return true; }} }} catch(e) {{}}
+                            return false;
+                        }};
+                        (function waitOff() {{ if (!setOff() && !s.dead) setTimeout(waitOff, 100); }})();
+                        var reader = r.body.getReader();
+                        function pump() {{
+                            if (s.dead) {{ try {{ ctrl.abort(); }} catch(e) {{}} return; }}
+                            var edge = 0;
+                            try {{ if (v.buffered.length) edge = v.buffered.end(v.buffered.length - 1); }} catch(e) {{}}
+                            var ahead = edge - (v.currentTime || 0);
+                            if (ahead > 90 || qBytes > 32 * 1024 * 1024) {{
+                                // Runway full: END this burst instead of
+                                // idling the socket; resume from the edge.
+                                closedByCap = true;
+                                s.resumeAt = edge > at ? edge : at;
+                                try {{ ctrl.abort(); }} catch(e) {{}}
+                                burstBusy = false;
+                                return;
+                            }}
+                            reader.read().then(function(res) {{
+                                if (s.dead) return;
+                                if (res.done) {{
+                                    burstBusy = false;
+                                    if (!closedByCap) {{ srcDone = true; finishIfDrained(); }}
+                                    return;
+                                }}
+                                chunks.push(res.value);
+                                qBytes += res.value.byteLength || 0;
+                                pumpAppend();
+                                pump();
+                            }}).catch(function() {{ burstBusy = false; }});
+                        }}
+                        pump();
+                    }})
+                    .catch(function(e) {{
+                        burstBusy = false;
+                        if (e.name !== 'AbortError' && !s.dead) v.dispatchEvent(new Event('error'));
+                    }});
+            }}
+            openBurst(startAt);
+            // Refill monitor: reopen at the edge when runway drops
+            var refill = setInterval(function() {{
+                if (s.dead || srcDone) {{ clearInterval(refill); return; }}
+                if (burstBusy) return;
+                var edge = 0;
+                try {{ if (v.buffered.length) edge = v.buffered.end(v.buffered.length - 1); }} catch(e) {{}}
+                var ahead = edge - (v.currentTime || 0);
+                if (ahead < 45 && s.resumeAt !== undefined) {{
+                    var at = s.resumeAt;
+                    s.resumeAt = undefined;
+                    openBurst(at);
+                }}
+            }}, 2000);
         }});
     }}
     // #101: the VOD self-heal. A mid-stream wedge (append deadlock,
@@ -578,8 +627,12 @@ fn shell_mount_js() -> String {
         // (field: 'queuing a movie just spins'). Give startup a generous
         // grace, then ONE fresh session; a second failure surfaces the
         // error machinery instead of looping ffmpeg sessions forever.
-        var started = vod.positionedRef && vod.positionedRef() && !v.paused;
+        // Positioned == started. A PAUSED element (user pause, autoplay
+        // block) is healthy — the field caught the old check retrying a
+        // rs=4 fully-buffered pause as 'never positioned'.
+        var started = vod.positionedRef && vod.positionedRef();
         if (!started) {{
+            if (v.paused) {{ return; }}
             if (Date.now() - vod.born > 25000) {{
                 if (!vod.retried) {{
                     var t = Math.max(0, v.currentTime);
