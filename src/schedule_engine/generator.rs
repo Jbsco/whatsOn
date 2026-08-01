@@ -11,7 +11,7 @@ use chrono::{DateTime, Datelike, Duration, TimeZone, Utc};
 use tracing::warn;
 
 /// A schedule block representing a time slot
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ScheduleBlock {
     pub id: BlockId,
     pub channel_id: ChannelId,

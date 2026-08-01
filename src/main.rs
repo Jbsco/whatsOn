@@ -139,6 +139,15 @@ async fn main() -> anyhow::Result<()> {
     let mut state = SharedAppState::new(config.clone(), db.clone());
     state.config_path = Some(config_path.clone());
 
+    // #100: warm start — prime the media cache and restore persisted
+    // schedules (fingerprint-checked) so a deploy/apply restart serves the
+    // guide instantly instead of opening a bar-less regeneration window.
+    // The backfill below still refreshes everything if the index changed.
+    if let Err(e) = state.media().await {
+        warn!("media cache prime failed: {}", e);
+    }
+    state.load_persisted_schedule_cache().await;
+
     // Backfill the index in the background: an incremental scan probes only
     // files not yet in the DB (a no-op walk when nothing changed), then nudges
     // the executor so new media — e.g. a freshly configured channel's source

@@ -96,6 +96,8 @@ impl ScheduleExecutor {
                 .write()
                 .await
                 .insert(channel_id.to_string(), (key, blocks));
+            // #100: warm restarts — persist after every generation
+            self.state.persist_schedule_cache().await;
         }
 
         Ok(self

@@ -69,6 +69,36 @@ pub struct SharedAppState {
     pub update_tx: broadcast::Sender<StateUpdate>,
 }
 
+/// #100: on-disk schedule persistence — the cache plus a fingerprint of
+/// what generated it.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct PersistedSchedules {
+    fingerprint: u64,
+    cache: ScheduleCache,
+}
+
+/// #100: cheap deterministic signature of (channels config, library).
+/// std's DefaultHasher is stable within a build; across releases a hash
+/// change only causes a safe cold regeneration.
+fn schedule_fingerprint(config: &AppConfig, media: &[MediaItem]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    // Canonicalize through Value: the channels contain HashMaps (day
+    // schedules) whose direct-serialization key order randomizes per
+    // process — the first live verification saw every restart as
+    // 'stale'. serde_json's Value object map is key-sorted (BTreeMap),
+    // making the hashed form process-stable.
+    if let Ok(cfg_val) = serde_json::to_value(&config.channels) {
+        cfg_val.to_string().hash(&mut h);
+    }
+    media.len().hash(&mut h);
+    for m in media {
+        m.path.hash(&mut h);
+        m.duration.num_seconds().hash(&mut h);
+    }
+    h.finish()
+}
+
 /// RAII guard: increments the active-stream count on creation and decrements
 /// it when dropped (i.e. when the ffmpeg reaper task finishes).
 pub struct StreamGuard(Arc<AtomicUsize>);
@@ -361,6 +391,76 @@ impl SharedAppState {
         Ok(items)
     }
 
+    /// #100: where generated schedules persist across restarts — a sibling
+    /// of the database file (the state dir deploys never touch).
+    fn schedule_cache_file(&self) -> Option<std::path::PathBuf> {
+        self.config
+            .app
+            .database_path
+            .parent()
+            .map(|p| p.join("schedule_cache.json"))
+    }
+
+    /// #100: write the current schedule cache + fingerprint to disk
+    /// (temp + rename). Failures warn and never affect serving.
+    pub async fn persist_schedule_cache(&self) {
+        let Some(path) = self.schedule_cache_file() else {
+            return;
+        };
+        let Ok(media) = self.media().await else {
+            return;
+        };
+        let snapshot = self.schedule_cache.read().await.clone();
+        let doc = PersistedSchedules {
+            fingerprint: schedule_fingerprint(&self.config, &media),
+            cache: snapshot,
+        };
+        let Ok(json) = serde_json::to_vec(&doc) else {
+            return;
+        };
+        let tmp = path.with_extension("json.tmp");
+        if let Err(e) = tokio::fs::write(&tmp, &json).await {
+            tracing::warn!("schedule persist failed: {}", e);
+            return;
+        }
+        if let Err(e) = tokio::fs::rename(&tmp, &path).await {
+            tracing::warn!("schedule persist rename failed: {}", e);
+        }
+    }
+
+    /// #100: restore persisted schedules at startup when the fingerprint
+    /// (channels config + library signature) still matches — a deploy or
+    /// apply restart then serves the guide instantly instead of opening a
+    /// bar-less regeneration window. Mismatch or damage = start cold,
+    /// exactly as before.
+    pub async fn load_persisted_schedule_cache(&self) {
+        let Some(path) = self.schedule_cache_file() else {
+            return;
+        };
+        let Ok(bytes) = tokio::fs::read(&path).await else {
+            return;
+        };
+        let Ok(doc) = serde_json::from_slice::<PersistedSchedules>(&bytes) else {
+            tracing::warn!("persisted schedules unreadable — regenerating");
+            return;
+        };
+        let Ok(media) = self.media().await else {
+            return;
+        };
+        if doc.fingerprint != schedule_fingerprint(&self.config, &media) {
+            tracing::info!("persisted schedules stale (config/library changed) — regenerating");
+            return;
+        }
+        let channels = doc.cache.len();
+        let blocks: usize = doc.cache.values().map(|(_, b)| b.len()).sum();
+        *self.schedule_cache.write().await = doc.cache;
+        tracing::info!(
+            "restored persisted schedules: {} channels, {} blocks (warm start)",
+            channels,
+            blocks
+        );
+    }
+
     /// Get playback state for a channel
     pub async fn get_playback_state(&self, channel_id: &str) -> Option<ChannelPlaybackState> {
         let states = self.playback_states.read().await;
@@ -460,6 +560,68 @@ impl SharedScheduleEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn test_schedule_persistence_round_trip_and_fingerprint() {
+        // #100: persist -> restore round-trips when nothing changed;
+        // a config change invalidates via the fingerprint.
+        let dir =
+            std::env::temp_dir().join(format!("whatson-sched-persist-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mk_cfg = |name: &str| {
+            let mut c = AppConfig {
+                app: Default::default(),
+                channels: vec![crate::core::channel::Channel::new(
+                    crate::core::types::ChannelId(name.to_string()),
+                    name.to_string(),
+                    crate::core::channel::ScheduleTemplate::Marathon {
+                        block_duration: None,
+                        order: crate::core::channel::MarathonOrder::Listed,
+                    },
+                )],
+                media_paths: Vec::new(),
+            };
+            c.app.database_path = dir.join("whatson.db");
+            c
+        };
+        let db = MediaDatabase::new_in_memory().await.unwrap();
+        let state = SharedAppState::new(mk_cfg("some-channel"), db.clone());
+
+        let block = crate::schedule_engine::generator::ScheduleBlock {
+            id: BlockId::generate(),
+            channel_id: ChannelId::new("some-channel"),
+            start_time: Utc::now(),
+            end_time: Utc::now() + Duration::seconds(600),
+            primary_media: MediaItem::new(
+                crate::core::types::MediaId::new("x"),
+                std::path::PathBuf::from("/lib/x.mp4"),
+                Duration::seconds(600),
+                crate::core::types::MediaType::Video,
+            ),
+            fill_media: Vec::new(),
+        };
+        state
+            .schedule_cache
+            .write()
+            .await
+            .insert("some-channel".into(), ("2026-01-01".into(), vec![block]));
+        state.persist_schedule_cache().await;
+
+        // Same config + db: restores
+        let fresh = SharedAppState::new(mk_cfg("some-channel"), db.clone());
+        fresh.load_persisted_schedule_cache().await;
+        assert_eq!(fresh.schedule_cache.read().await.len(), 1, "restored");
+
+        // Different channels config: fingerprint mismatch, stays cold
+        let other = SharedAppState::new(mk_cfg("other-channel"), db);
+        other.load_persisted_schedule_cache().await;
+        assert!(
+            other.schedule_cache.read().await.is_empty(),
+            "stale discarded"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[tokio::test]
     async fn test_media_cache_lazy_load_then_explicit_refresh() {
