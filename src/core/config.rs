@@ -119,7 +119,17 @@ impl AppConfig {
     /// with a hint when the file contains tab characters — the most common
     /// hand-edit error, since YAML forbids tabs as indentation.
     pub fn from_yaml_str(content: &str) -> crate::Result<Self> {
-        serde_yaml::from_str(content).map_err(|e| {
+        let parsed: Result<Self, _> = serde_yaml::from_str(content);
+        parsed.map(|mut c| {
+            // #92: heal legacy baked pattern lists to current defaults so
+            // newly supported extensions reach existing configs.
+            for ch in &mut c.channels {
+                for src in &mut ch.media_sources {
+                    src.normalize_patterns();
+                }
+            }
+            c
+        }).map_err(|e| {
             let mut msg = format!("Failed to parse config: {}", e);
             let tab_lines: Vec<usize> = content
                 .lines()
@@ -217,6 +227,27 @@ impl Default for ConfigBuilder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn test_load_heals_legacy_baked_patterns() {
+        // A config saved by an older builder carries the pre-m4v default
+        // pattern list baked in; loading must heal it to current defaults.
+        let yaml = r#"
+channels:
+  - id: some-channel
+    name: Some Channel
+    template:
+      type: marathon
+      block_duration: auto
+    media_sources:
+      - path: /lib/shows
+        patterns: ["*.mp4", "*.mkv", "*.avi", "*.mov", "*.webm"]
+"#;
+        let cfg = AppConfig::from_yaml_str(yaml).unwrap();
+        let pats = &cfg.channels[0].media_sources[0].patterns;
+        assert!(pats.contains(&"*.m4v".to_string()), "healed: {pats:?}");
+    }
 
     #[test]
     fn test_config_builder() {

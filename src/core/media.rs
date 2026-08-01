@@ -111,7 +111,15 @@ pub struct MediaSource {
     pub path: PathBuf,
     #[serde(default = "default_true")]
     pub recursive: bool,
-    #[serde(default = "default_patterns")]
+    /// Scan-time include globs. Serialized only when hand-customized:
+    /// writing the defaults into every saved config froze them in time —
+    /// sources carrying a baked older default silently dropped newer
+    /// extensions at index time (#92, .m4v). Legacy baked lists are
+    /// recognized and healed at config load.
+    #[serde(
+        default = "default_patterns",
+        skip_serializing_if = "is_default_patterns"
+    )]
     pub patterns: Vec<String>,
     /// Per-channel path narrowing: a file whose FULL PATH contains any of
     /// these strings (case-insensitive) is excluded from THIS channel's view
@@ -123,6 +131,15 @@ pub struct MediaSource {
 }
 
 impl MediaSource {
+    /// #92: heal a legacy baked default pattern list to the current
+    /// defaults (called at config load) so newly supported extensions
+    /// reach existing configs without hand edits.
+    pub fn normalize_patterns(&mut self) {
+        if self.patterns == legacy_default_patterns() {
+            self.patterns = default_patterns();
+        }
+    }
+
     pub fn new(path: PathBuf) -> Self {
         Self {
             path,
@@ -229,7 +246,26 @@ fn default_patterns() -> Vec<String> {
         "*.avi".to_string(),
         "*.mov".to_string(),
         "*.webm".to_string(),
+        "*.m4v".to_string(),
     ]
+}
+
+/// The pattern list older builder saves baked into YAML (pre-#92, no m4v).
+/// Recognized as "the defaults" so loads heal it and saves stop writing it.
+fn legacy_default_patterns() -> Vec<String> {
+    vec![
+        "*.mp4".to_string(),
+        "*.mkv".to_string(),
+        "*.avi".to_string(),
+        "*.mov".to_string(),
+        "*.webm".to_string(),
+    ]
+}
+
+/// True when `patterns` is the current default set OR a legacy baked copy
+/// of an older default — either way it expresses "no customization".
+fn is_default_patterns(patterns: &Vec<String>) -> bool {
+    *patterns == default_patterns() || *patterns == legacy_default_patterns()
 }
 
 /// Media pool - collection of media for specific purposes
@@ -342,6 +378,44 @@ mod tests {
         item.mark_played();
         assert_eq!(item.play_count, 1);
         assert!(item.last_played.is_some());
+    }
+
+    #[test]
+    fn test_default_patterns_include_m4v_and_skip_serialization() {
+        // #92: m4v is a default; default (and legacy-default) lists are
+        // not written into saved YAML, so defaults can evolve.
+        assert!(default_patterns().contains(&"*.m4v".to_string()));
+        assert!(is_default_patterns(&default_patterns()));
+        assert!(is_default_patterns(&legacy_default_patterns()));
+        assert!(!is_default_patterns(&vec!["*.mkv".to_string()]));
+
+        let src = MediaSource::new(PathBuf::from("/lib/shows"));
+        let yaml = serde_yaml::to_string(&src).unwrap();
+        assert!(
+            !yaml.contains("patterns"),
+            "default list must not bake: {yaml}"
+        );
+
+        let mut custom = MediaSource::new(PathBuf::from("/lib/shows"));
+        custom.patterns = vec!["*.mkv".to_string()];
+        let yaml = serde_yaml::to_string(&custom).unwrap();
+        assert!(
+            yaml.contains("patterns"),
+            "custom list must persist: {yaml}"
+        );
+    }
+
+    #[test]
+    fn test_normalize_patterns_heals_legacy_baked_default() {
+        let mut src = MediaSource::new(PathBuf::from("/lib/shows"));
+        src.patterns = legacy_default_patterns();
+        src.normalize_patterns();
+        assert_eq!(src.patterns, default_patterns());
+        // A genuinely customized list is untouched
+        let mut custom = MediaSource::new(PathBuf::from("/lib/shows"));
+        custom.patterns = vec!["*.mkv".to_string()];
+        custom.normalize_patterns();
+        assert_eq!(custom.patterns, vec!["*.mkv".to_string()]);
     }
 
     #[test]

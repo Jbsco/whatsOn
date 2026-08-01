@@ -67,6 +67,7 @@ pub fn mime_from_path(path: &FilePath) -> &'static str {
         .as_deref()
     {
         Some("mp4") => "video/mp4",
+        Some("m4v") => "video/mp4",
         Some("mkv") => "video/x-matroska",
         Some("webm") => "video/webm",
         Some("avi") => "video/x-msvideo",
@@ -1180,6 +1181,11 @@ mod tests {
             mime_from_path(FilePath::new("video.mkv")),
             "video/x-matroska"
         );
+    }
+
+    #[test]
+    fn test_mime_from_path_m4v_is_mp4() {
+        assert_eq!(mime_from_path(FilePath::new("video.m4v")), "video/mp4");
     }
 
     #[test]
