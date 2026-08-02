@@ -642,6 +642,9 @@ pub fn Queue() -> Element {
     let mut show_search = use_signal(|| false);
     // Current directory in the file browser (None = the media roots)
     let mut browse_path = use_signal(|| Option::<String>::None);
+    // #107: per-directory scroll memory — going back up restores where
+    // you were instead of dumping you at the top of a long listing.
+    let mut browse_scroll = use_signal(HashMap::<String, f64>::new);
     // Selected file paths (multi-select across directories). A Vec, not a
     // HashSet: iteration order IS the enqueue order the user sees, and a
     // set handed the server an arbitrary shuffle of their click sequence.
@@ -652,6 +655,21 @@ pub fn Queue() -> Element {
     let browse_res = use_resource(move || {
         let p = browse_path.read().clone();
         async move { api::browse(p).await.ok().unwrap_or_default() }
+    });
+
+    // #107: after the listing for the current path renders, restore its
+    // remembered scroll offset (rAF so the rows exist before we scroll).
+    use_effect(move || {
+        let loaded = browse_res.read().as_ref().is_some();
+        let key = browse_path.read().clone().unwrap_or_default();
+        if loaded {
+            if let Some(v) = browse_scroll.peek().get(&key).copied() {
+                document::eval(&format!(
+                    "requestAnimationFrame(function(){{var el=document.getElementById('queue-browse-list'); if(el){{el.scrollTop={};}}}});",
+                    v
+                ));
+            }
+        }
     });
 
     let add_selected = move || {
@@ -852,7 +870,19 @@ pub fn Queue() -> Element {
                                             button {
                                                 class: "btn btn-small",
                                                 disabled: at_root,
-                                                onclick: move |_| browse_path.set(parent.clone()),
+                                                onclick: move |_| {
+                                                    let go = parent.clone();
+                                                    let cur = browse_path.peek().clone().unwrap_or_default();
+                                                    spawn(async move {
+                                                        let mut ev = document::eval(
+                                                            "var el=document.getElementById('queue-browse-list'); dioxus.send(el?el.scrollTop:0);",
+                                                        );
+                                                        if let Ok(v) = ev.recv::<f64>().await {
+                                                            browse_scroll.write().insert(cur, v);
+                                                        }
+                                                        browse_path.set(go);
+                                                    });
+                                                },
                                                 "⬆ Up"
                                             }
                                             span { class: "browse-path", title: "{here}", "{here}" }
@@ -871,6 +901,7 @@ pub fn Queue() -> Element {
                                         }
                                         span { class: "queue-status", "{status}" }
                                         div {
+                                            id: "queue-browse-list",
                                             class: "browse-list",
                                             if entries.is_empty() {
                                                 p { class: "queue-empty", "Empty folder." }
@@ -884,7 +915,17 @@ pub fn Queue() -> Element {
                                                                 class: "browse-row browse-dir",
                                                                 key: "{entry.path}",
                                                                 onclick: move |_| {
-                                                                    browse_path.set(Some(go.clone()));
+                                                                    let go = Some(go.clone());
+                                                                    let cur = browse_path.peek().clone().unwrap_or_default();
+                                                                    spawn(async move {
+                                                                        let mut ev = document::eval(
+                                                                            "var el=document.getElementById('queue-browse-list'); dioxus.send(el?el.scrollTop:0);",
+                                                                        );
+                                                                        if let Ok(v) = ev.recv::<f64>().await {
+                                                                            browse_scroll.write().insert(cur, v);
+                                                                        }
+                                                                        browse_path.set(go);
+                                                                    });
                                                                 },
                                                                 span { class: "browse-icon", "📁" }
                                                                 div { class: "browse-name", "{entry.name}" }
