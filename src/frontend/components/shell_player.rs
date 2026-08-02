@@ -77,8 +77,8 @@ pub fn ShellPlayer() -> Element {
             None => ("null".to_string(), "0".to_string()),
         };
         document::eval(&format!(
-            "var v=document.getElementById('{}'); if(v){{v._queueUid={}; if(v._vodEnsureDuration){{v._vodEnsureDuration({});}}else{{v._queueDuration={};}}}}",
-            SHELL_VIDEO_ID, uid_js, dur_js, dur_js
+            "var v=document.getElementById('{}'); if(v){{if(v._queueUid!=={} && v._queueUid!==null){{v._vodForce=false;v._stallCount=0;}} v._queueUid={}; if(v._vodEnsureDuration){{v._vodEnsureDuration({});}}else{{v._queueDuration={};}}}}",
+            SHELL_VIDEO_ID, uid_js, uid_js, dur_js, dur_js
         ));
     });
 
@@ -291,7 +291,7 @@ pub fn ShellPlayer() -> Element {
                             document::eval(&format!(
                                 "var v=document.getElementById('{id}');\
                                  if(v&&v._reload&&v._channelId)\
-                                 v._reload('{base}/api/stream/'+v._channelId+'?r='+Date.now());",
+                                 v._reload('{base}/api/stream/'+v._channelId+'?r='+Date.now()+(v._channelId==='queue'?('&start='+(v.currentTime||0)):''));",
                                 id = SHELL_VIDEO_ID,
                                 base = api::api_base_url(),
                             ));
@@ -386,6 +386,27 @@ fn shell_mount_js() -> String {
     }};
 
     // ── #73 VOD MSE session (queue only) ────────────────────────────
+    // #105: narrate to console AND the server journal — field reports
+    // then carry the client's story without a devtools session.
+    function diag(m) {{
+        try {{
+            console.warn('[whatson] ' + m);
+            fetch('{base_url}/api/queue/diag', {{
+                method: 'POST',
+                headers: {{'Content-Type': 'application/json'}},
+                body: JSON.stringify({{msg: m}})
+            }});
+        }} catch(e) {{}}
+    }}
+    function vodState() {{
+        var b = '';
+        try {{
+            for (var i = 0; i < v.buffered.length; i++) {{
+                b += (i ? ',' : '') + v.buffered.start(i).toFixed(1) + '-' + v.buffered.end(i).toFixed(1);
+            }}
+        }} catch(e) {{ b = '?'; }}
+        return 'ct=' + (v.currentTime || 0).toFixed(1) + ' rs=' + v.readyState + ' ns=' + v.networkState + ' paused=' + v.paused + ' buf=[' + b + '] dur=' + (v._queueDuration || 0) + ' force=' + !!v._vodForce;
+    }}
     var vod = null;
     // Declare/refresh the live session's duration the moment it's known —
     // the first session raced the queue poll and opened with duration 0,
@@ -413,7 +434,7 @@ fn shell_mount_js() -> String {
         try {{ if (vod.ms.readyState === 'open') vod.ms.endOfStream(); }} catch(e) {{}}
         vod = null;
     }}
-    function startVodMSE(startAt) {{
+    function startVodMSE(startAt, forceTranscode) {{
         stopVod();
         if (v._mseCleanup) {{ try {{ v._mseCleanup(); }} catch(e) {{}} v._mseCleanup = null; }}
         var mime = 'video/mp4; codecs="avc1.640028,mp4a.40.2"';
@@ -425,6 +446,7 @@ fn shell_mount_js() -> String {
         // #101: dedupe — a same-offset reopen within 2.5 s is the
         // start-kick vs tune-effect race, not a real request.
         if (vod && !vod.dead && vod.startAt === startAt && (Date.now() - vod.born) < 5000) return;
+        diag('session open start=' + startAt.toFixed(1) + (forceTranscode || v._vodForce ? ' TRANSCODED' : ' copy'));
         var s = {{ abort: new AbortController(), ms: new MediaSource(), dead: false, settling: false, startAt: startAt, born: Date.now() }};
         vod = s;
         v.src = URL.createObjectURL(s.ms);
@@ -444,6 +466,12 @@ fn shell_mount_js() -> String {
             if (v._queueDuration) {{ try {{ s.ms.duration = v._queueDuration; }} catch(e) {{}} }}
             try {{ sb.timestampOffset = startAt; }} catch(e) {{}}
             var chunks = [], appending = false, srcDone = false, positioned = false;
+            var qBytes = 0; // #105: gate reads by BYTES — copy-mode movies
+                            // arrive at remux speed (GB in seconds) and 64
+                            // huge chunks blew the SourceBuffer quota before
+                            // playback ever started, where eviction is
+                            // impossible (nothing is behind the playhead).
+            s.positionedRef = function() {{ return positioned; }};
             function finishIfDrained() {{
                 if (srcDone && !chunks.length && !sb.updating) {{
                     try {{ if (s.ms.readyState === 'open') s.ms.endOfStream(); }} catch(e) {{}}
@@ -453,11 +481,13 @@ fn shell_mount_js() -> String {
                 if (s.dead || appending || !chunks.length || sb.updating) return;
                 appending = true;
                 var c = chunks.shift();
+                qBytes -= c.byteLength || 0;
                 try {{ sb.appendBuffer(c); }}
                 catch(e) {{
                     appending = false;
                     if (e.name === 'QuotaExceededError') {{
                         chunks.unshift(c);
+                        qBytes += c.byteLength || 0;
                         // #101: evict aggressively (anything meaningfully
                         // behind the playhead) and ALWAYS schedule a retry —
                         // the old path could wedge permanently when no
@@ -471,8 +501,26 @@ fn shell_mount_js() -> String {
                     }} else {{ v.dispatchEvent(new Event('error')); }}
                 }}
             }}
+            sb.addEventListener('error', function() {{
+                // Decode/mux rejections surface as EVENTS, not appendBuffer
+                // exceptions — without this they were an invisible dead end.
+                // Mark the ITEM: every subsequent session for it transcodes
+                // (fresh encodes are the config MSE demonstrably plays).
+                diag('SourceBuffer error (decode/mux rejected) -> forcing transcode');
+                v._vodForce = true;
+                v.dispatchEvent(new Event('error'));
+            }});
             sb.addEventListener('updateend', function() {{
                 appending = false;
+                // #105: proactive eviction — trim well-played media BEFORE
+                // quota bites (Firefox's video budget is small; reactive
+                // quota-eviction churn contributed to falling behind).
+                try {{
+                    if (!sb.updating && v.buffered.length &&
+                        v.currentTime - v.buffered.start(0) > 25) {{
+                        sb.remove(v.buffered.start(0), v.currentTime - 10);
+                    }}
+                }} catch(e) {{}}
                 if (!positioned) {{
                     try {{
                         for (var i = 0; i < v.buffered.length; i++) {{
@@ -490,29 +538,79 @@ fn shell_mount_js() -> String {
                 finishIfDrained();
                 pumpAppend();
             }});
-            fetch('{base_url}/api/stream/queue?r=' + Date.now() + '&start=' + startAt, {{ signal: s.abort.signal }})
-                .then(function(r) {{
-                    if (s.dead) return;
-                    if (!r.ok || !r.body) {{ v.dispatchEvent(new Event('error')); return; }}
-                    var reader = r.body.getReader();
-                    function pump() {{
+            // #105 round 7: BURST refills — a paused read left the
+            // connection idle and something killed it silently (every
+            // field stall: buffer pinned at the playhead ~90s+pause after
+            // a session start). The connection now never idles: read
+            // full-speed to the runway cap, CLOSE the fetch deliberately,
+            // and reopen at the buffered edge when runway runs low. The
+            // playhead always sits ~90s behind a live refill boundary.
+            var burstBusy = false;
+            function openBurst(at) {{
+                if (s.dead || burstBusy) return;
+                burstBusy = true;
+                var ctrl = new AbortController();
+                s.abort = ctrl; // stopVod aborts the CURRENT burst
+                var closedByCap = false;
+                fetch('{base_url}/api/stream/queue?r=' + Date.now() + '&start=' + at + ((forceTranscode || v._vodForce) ? '&transcode=force' : ''), {{ signal: ctrl.signal }})
+                    .then(function(r) {{
                         if (s.dead) return;
-                        // backpressure: cap client-side buffering (no server
-                        // pacing on queue streams) so quota stays sane
-                        var ahead = 0;
-                        try {{ if (v.buffered.length) ahead = v.buffered.end(v.buffered.length - 1) - v.currentTime; }} catch(e) {{}}
-                        if (ahead > 90 || chunks.length > 64) {{ setTimeout(pump, 1000); return; }}
-                        reader.read().then(function(res) {{
-                            if (s.dead) return;
-                            if (res.done) {{ srcDone = true; finishIfDrained(); return; }}
-                            chunks.push(res.value);
-                            pumpAppend();
-                            pump();
-                        }}).catch(function() {{}});
-                    }}
-                    pump();
-                }})
-                .catch(function(e) {{ if (e.name !== 'AbortError' && !s.dead) v.dispatchEvent(new Event('error')); }});
+                        if (!r.ok || !r.body) {{ burstBusy = false; v.dispatchEvent(new Event('error')); return; }}
+                        // A burst appends from its own offset
+                        var setOff = function() {{
+                            try {{ if (!sb.updating) {{ sb.timestampOffset = at; return true; }} }} catch(e) {{}}
+                            return false;
+                        }};
+                        (function waitOff() {{ if (!setOff() && !s.dead) setTimeout(waitOff, 100); }})();
+                        var reader = r.body.getReader();
+                        function pump() {{
+                            if (s.dead) {{ try {{ ctrl.abort(); }} catch(e) {{}} return; }}
+                            var edge = 0;
+                            try {{ if (v.buffered.length) edge = v.buffered.end(v.buffered.length - 1); }} catch(e) {{}}
+                            var ahead = edge - (v.currentTime || 0);
+                            if (ahead > 90 || qBytes > 32 * 1024 * 1024) {{
+                                // Runway full: END this burst instead of
+                                // idling the socket; resume from the edge.
+                                closedByCap = true;
+                                s.resumeAt = edge > at ? edge : at;
+                                try {{ ctrl.abort(); }} catch(e) {{}}
+                                burstBusy = false;
+                                return;
+                            }}
+                            reader.read().then(function(res) {{
+                                if (s.dead) return;
+                                if (res.done) {{
+                                    burstBusy = false;
+                                    if (!closedByCap) {{ srcDone = true; finishIfDrained(); }}
+                                    return;
+                                }}
+                                chunks.push(res.value);
+                                qBytes += res.value.byteLength || 0;
+                                pumpAppend();
+                                pump();
+                            }}).catch(function() {{ burstBusy = false; }});
+                        }}
+                        pump();
+                    }})
+                    .catch(function(e) {{
+                        burstBusy = false;
+                        if (e.name !== 'AbortError' && !s.dead) v.dispatchEvent(new Event('error'));
+                    }});
+            }}
+            openBurst(startAt);
+            // Refill monitor: reopen at the edge when runway drops
+            var refill = setInterval(function() {{
+                if (s.dead || srcDone) {{ clearInterval(refill); return; }}
+                if (burstBusy) return;
+                var edge = 0;
+                try {{ if (v.buffered.length) edge = v.buffered.end(v.buffered.length - 1); }} catch(e) {{}}
+                var ahead = edge - (v.currentTime || 0);
+                if (ahead < 45 && s.resumeAt !== undefined) {{
+                    var at = s.resumeAt;
+                    s.resumeAt = undefined;
+                    openBurst(at);
+                }}
+            }}, 2000);
         }});
     }}
     // #101: the VOD self-heal. A mid-stream wedge (append deadlock,
@@ -523,7 +621,38 @@ fn shell_mount_js() -> String {
     // starved readyState for ~6 s reopens a fresh session at currentTime.
     var stallTicks = 0;
     setInterval(function() {{
-        if (!vod || vod.dead || v._channelId !== 'queue' || v.paused || v.seeking) {{ stallTicks = 0; return; }}
+        if (!vod || vod.dead || v._channelId !== 'queue' || v.seeking) {{ stallTicks = 0; return; }}
+        // #105: a session that never reached playback is PAUSED — the old
+        // paused-skip made a failed start an unrecoverable silent spinner
+        // (field: 'queuing a movie just spins'). Give startup a generous
+        // grace, then ONE fresh session; a second failure surfaces the
+        // error machinery instead of looping ffmpeg sessions forever.
+        // Positioned == started. A PAUSED element (user pause, autoplay
+        // block) is healthy — the field caught the old check retrying a
+        // rs=4 fully-buffered pause as 'never positioned'.
+        var started = vod.positionedRef && vod.positionedRef();
+        if (!started) {{
+            if (v.paused) {{ return; }}
+            if (Date.now() - vod.born > 25000) {{
+                if (!vod.retried) {{
+                    var t = Math.max(0, v.currentTime);
+                    // Copy-mode muxes are the observed never-positioned
+                    // class (a movie's original bitstream the SourceBuffer
+                    // silently rejects); the retry forces a transcode —
+                    // freshly encoded output is the config MSE demonstrably
+                    // plays. Costs CPU for those files only.
+                    diag('start never positioned ' + vodState() + ' -> retry transcoded');
+                    startVodMSE(t, true);
+                    if (vod) vod.retried = true; // the retry session carries the mark
+                }} else if (!vod.gaveUp) {{
+                    vod.gaveUp = true;
+                    diag('start failed twice -> surfacing error');
+                    v.dispatchEvent(new Event('error'));
+                }}
+            }}
+            return;
+        }}
+        if (v.paused) {{ stallTicks = 0; return; }}
         var edge = 0;
         try {{ if (v.buffered.length) edge = v.buffered.end(v.buffered.length - 1); }} catch(e) {{}}
         var starved = v.readyState < 3 && edge - v.currentTime < 0.75;
@@ -532,9 +661,17 @@ fn shell_mount_js() -> String {
             stallTicks += 1;
             if (stallTicks >= 3) {{
                 stallTicks = 0;
+                // #105: repeated silent stalls on one item escalate to
+                // transcode — sb-error events aren't the only failure mode
+                // (field: sessions stayed copy through every stall).
+                v._stallCount = (v._stallCount || 0) + 1;
+                if (v._stallCount >= 2 && !v._vodForce) {{
+                    diag('repeated stalls -> forcing transcode');
+                    v._vodForce = true;
+                }}
                 // Marker distinguishes watchdog recoveries from user seeks
                 // in field reports (the server log cannot tell them apart).
-                console.warn('[whatson] vod stall self-heal at', v.currentTime.toFixed(1) + 's');
+                diag('stall self-heal ' + vodState());
                 startVodMSE(Math.max(0, v.currentTime));
             }}
         }} else {{
@@ -628,6 +765,17 @@ fn shell_mount_js() -> String {
     v.addEventListener('ended', function() {{
         if (!v._channelId) return;
         if (v._channelId === 'queue') {{
+            // #105: a REAL end happens at the declared duration. 'ended'
+            // far from it means the session's stream terminated early
+            // (defective copy-mode remux EOF'd / MSE endOfStream on a
+            // truncated fetch) — that's a mid-stream failure, not an item
+            // transition: mark the item for transcode and resume in place.
+            if (v._queueDuration && v.currentTime < v._queueDuration - 5) {{
+                diag('spurious ended ' + vodState() + ' -> resume transcoded');
+                v._vodForce = true;
+                v._reload('{base_url}/api/stream/queue?r=' + Date.now() + '&start=' + Math.max(0, v.currentTime));
+                return;
+            }}
             // #73/#39: the player reports the head ended, THEN reloads —
             // the engine never advances on its own. The uid guard makes a
             // racing duplicate report a no-op server-side.
@@ -635,6 +783,8 @@ fn shell_mount_js() -> String {
             var go = function(j) {{
                 if (j && j.next) {{
                     v._queueUid = j.next.uid;
+                    v._vodForce = false; // per-item flags — new item, fresh copy attempt
+                    v._stallCount = 0;
                     v._vodEnsureDuration(j.next.duration_seconds);
                 }} else if (j && j.playing === false) {{
                     v._queueUid = null;

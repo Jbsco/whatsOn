@@ -212,6 +212,20 @@ pub async fn advance(
     }))
 }
 
+/// POST /api/queue/diag — #105: the VOD player's self-diagnostics land in
+/// the server journal, so field reproductions carry the client's story
+/// without anyone reading a browser console. Body is length-capped.
+#[derive(Deserialize)]
+pub struct DiagRequest {
+    pub msg: String,
+}
+
+pub async fn diag(Json(req): Json<DiagRequest>) -> axum::http::StatusCode {
+    let msg: String = req.msg.chars().take(400).collect();
+    tracing::info!("[vod-client] {}", msg);
+    axum::http::StatusCode::NO_CONTENT
+}
+
 /// POST /api/queue/pause — freeze playback, retaining the head's position.
 pub async fn pause(State(state): State<AppState>) -> Json<serde_json::Value> {
     state.queue.write().await.pause(Utc::now());

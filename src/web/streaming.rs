@@ -534,7 +534,7 @@ pub async fn stream_channel(
     let force_transcode = params.transcode.as_deref() == Some("force");
     let streams = probe_streams(file_path).await;
 
-    let (mut needs_video_transcode, needs_audio_transcode) = if force_transcode {
+    let (needs_video_transcode, needs_audio_transcode) = if force_transcode {
         (true, true)
     } else {
         analyze_transcode_needs(&streams)
@@ -572,6 +572,21 @@ pub async fn stream_channel(
     } else {
         needs_audio_transcode
     };
+
+    // #105: queue sessions ALWAYS transcode. The VOD path feeds MSE, and
+    // copy-mode remuxes of raw rips carry whatever mux quirks they came
+    // with — Firefox's demuxer rejects several such shapes SILENTLY
+    // (stalls, no error event; four field rounds of mid-movie freezes).
+    // Freshly encoded fMP4 is the one shape weeks of playback has proven
+    // on every client. Broadcast channels keep copy — their direct
+    // <video> playback tolerates rips fine.
+    let (needs_video_transcode, needs_audio_transcode) =
+        if channel_id == crate::shared_state::QUEUE_CHANNEL_ID {
+            (true, true)
+        } else {
+            (needs_video_transcode, needs_audio_transcode)
+        };
+    let mut needs_video_transcode = needs_video_transcode;
 
     // Resolve subtitle track
     let mut subtitle_info = subtitle_language
@@ -852,14 +867,29 @@ pub async fn stream_channel(
                 parts.push("hwupload".into());
                 parts
             };
-            args.extend_from_slice(&[
-                "-vf".into(),
-                vf_parts.join(","),
-                "-c:v".into(),
-                "h264_vaapi".into(),
-                "-qp".into(),
-                "24".into(),
-            ]);
+            args.extend_from_slice(&["-vf".into(), vf_parts.join(",")]);
+            if is_queue {
+                // #105: queue sessions must OUTRUN realtime sustainably —
+                // CQP spiked past what VAAPI encodes at >1x on complex
+                // 1080p stretches, draining the client buffer (field:
+                // brief mid-movie freezes, self-healed). VBR with a cap
+                // keeps encode speed and the client's quota maths bounded.
+                args.extend_from_slice(&[
+                    "-c:v".into(),
+                    "h264_vaapi".into(),
+                    "-b:v".into(),
+                    "6M".into(),
+                    "-maxrate".into(),
+                    "8M".into(),
+                ]);
+            } else {
+                args.extend_from_slice(&[
+                    "-c:v".into(),
+                    "h264_vaapi".into(),
+                    "-qp".into(),
+                    "24".into(),
+                ]);
+            }
         } else {
             // CPU fallback: libx264 software encoding
             // Limit threads to avoid a single transcode consuming all cores
@@ -875,6 +905,16 @@ pub async fn stream_channel(
                 "-threads".into(),
                 "4".into(),
             ]);
+            if is_queue {
+                // #105: capped-CRF for queue CPU fallback (same rationale
+                // as the VAAPI cap above)
+                args.extend_from_slice(&[
+                    "-maxrate".into(),
+                    "8M".into(),
+                    "-bufsize".into(),
+                    "16M".into(),
+                ]);
+            }
 
             // Build -vf chain: [setpts+] -> [subs] -> [setpts-] -> [scale]
             let mut vf_parts: Vec<String> = Vec::new();
