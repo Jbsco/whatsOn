@@ -481,6 +481,7 @@ fn shell_mount_js() -> String {
             if (v._queueDuration) {{ try {{ s.ms.duration = v._queueDuration; }} catch(e) {{}} }}
             try {{ sb.timestampOffset = startAt; }} catch(e) {{}}
             var chunks = [], appending = false, srcDone = false, positioned = false;
+            var burstSeq = 0, lastBid = 0;
             var qBytes = 0; // #105: gate reads by BYTES — copy-mode movies
                             // arrive at remux speed (GB in seconds) and 64
                             // huge chunks blew the SourceBuffer quota before
@@ -497,12 +498,22 @@ fn shell_mount_js() -> String {
                 appending = true;
                 var c = chunks.shift();
                 qBytes -= c.b.byteLength || 0;
-                // The burst's offset rides the append queue: set it here,
-                // where sb.updating is false BY CONSTRUCTION, immediately
-                // before this burst's first chunk appends. Polling for an
-                // idle window instead starved for whole bursts (updateend
-                // re-appends back-to-back) and aborted every refill.
-                try {{ if (c.off !== undefined && sb.timestampOffset !== c.off) sb.timestampOffset = c.off; }} catch(e) {{}}
+                // A burst TRANSITION first RESETS THE SEGMENT PARSER: the
+                // previous burst was cap-cut mid-fragment (deliberate
+                // ctrl.abort()), leaving the parser mid-segment — the next
+                // burst's bytes then parse as a garbage continuation that
+                // mangles/discards a fragment (the ~5 s boundary hole behind
+                // the #109/#114 trio; server output probes clean, pts 0),
+                // and setting timestampOffset mid-segment throws into a
+                // swallowed catch. sb.abort() is the MSE reset for exactly
+                // this; buffered data stays. Both calls ride the append
+                // queue, where sb.updating is false by construction.
+                if (c.bid !== undefined && c.bid !== lastBid) {{
+                    lastBid = c.bid;
+                    try {{ sb.abort(); }} catch(e) {{}}
+                    try {{ if (c.off !== undefined) sb.timestampOffset = c.off; }} catch(e) {{}}
+                    diag('burst splice off=' + (c.off !== undefined ? c.off.toFixed(1) : '?'));
+                }}
                 try {{ sb.appendBuffer(c.b); }}
                 catch(e) {{
                     appending = false;
@@ -570,6 +581,7 @@ fn shell_mount_js() -> String {
             function openBurst(at) {{
                 if (s.dead || burstBusy) return;
                 burstBusy = true;
+                var bid = ++burstSeq;
                 var ctrl = new AbortController();
                 s.abort = ctrl; // stopVod aborts the CURRENT burst
                 var closedByCap = false;
@@ -608,7 +620,7 @@ fn shell_mount_js() -> String {
                                     if (!closedByCap) {{ srcDone = true; finishIfDrained(); }}
                                     return;
                                 }}
-                                chunks.push({{ b: res.value, off: at }});
+                                chunks.push({{ b: res.value, off: at, bid: bid }});
                                 qBytes += res.value.byteLength || 0;
                                 pumpAppend();
                                 pump();
