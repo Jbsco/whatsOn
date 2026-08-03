@@ -617,7 +617,7 @@ fn shell_mount_js() -> String {
                                 if (s.dead) return;
                                 if (res.done) {{
                                     burstBusy = false;
-                                    if (!closedByCap) {{ srcDone = true; finishIfDrained(); }}
+                                    if (!closedByCap) {{ srcDone = true; s.srcEnded = true; finishIfDrained(); }}
                                     return;
                                 }}
                                 chunks.push({{ b: res.value, off: at, bid: bid }});
@@ -845,16 +845,28 @@ fn shell_mount_js() -> String {
     v.addEventListener('ended', function() {{
         if (!v._channelId) return;
         if (v._channelId === 'queue') {{
-            // #105: a REAL end happens at the declared duration. 'ended'
-            // far from it means the session's stream terminated early
-            // (defective copy-mode remux EOF'd / MSE endOfStream on a
-            // truncated fetch) — that's a mid-stream failure, not an item
-            // transition: mark the item for transcode and resume in place.
-            if (v._queueDuration && v.currentTime < v._queueDuration - 5) {{
+            // #105: a REAL end happens at the declared duration; 'ended'
+            // far from it means the session's stream terminated early —
+            // a mid-stream failure, not an item transition: mark the item
+            // for transcode and resume in place. #117 refinement: index
+            // durations come from container metadata and can overshoot the
+            // decodable stream (field: 1446 declared, media out at 1420 —
+            // the guard hung the transition ~24 s). A NATURAL server EOF
+            // sets srcEnded (cap-cut/aborted bursts never do); ended with
+            // a naturally-finished source inside a generous margin is the
+            // real end of media — advance. Without srcEnded the guard
+            // still protects truncations (incl. ffmpeg dying mid-file,
+            // which must not skip the rest of the episode).
+            var realEnd = vod && vod.srcEnded &&
+                (!v._queueDuration || v.currentTime >= v._queueDuration - 60);
+            if (v._queueDuration && v.currentTime < v._queueDuration - 5 && !realEnd) {{
                 diag('spurious ended ' + vodState() + ' -> resume transcoded');
                 v._vodForce = true;
                 v._reload('{base_url}/api/stream/queue?r=' + Date.now() + '&start=' + Math.max(0, v.currentTime));
                 return;
+            }}
+            if (realEnd && v._queueDuration && v.currentTime < v._queueDuration - 5) {{
+                diag('media ended short of declared duration (natural EOF) -> advance');
             }}
             // #73/#39: the player reports the head ended, THEN reloads —
             // the engine never advances on its own. The uid guard makes a
