@@ -278,9 +278,22 @@ pub fn ShellPlayer() -> Element {
                         }
                         has_error.set(true);
                         error_streak.set(error_streak() + 1);
-                        // Retry indefinitely at 5 s — outages self-heal.
+                        // Retry indefinitely at 5 s — outages self-heal. A
+                        // BUILDING queue is not an outage (#110): playing=false
+                        // holds the standby card and re-checks at the same
+                        // cadence WITHOUT opening sessions — the old
+                        // unconditional reload stormed refused session opens
+                        // (error UI every 5 s) until Start. Any real reload
+                        // (Start kick, channel switch) invalidates waiters
+                        // via the _qWait generation.
                         spawn(async move {
-                            platform::sleep_secs(5).await;
+                            // #109: queue retries pace at 2 s — the gate below
+                            // makes them cheap (a JSON poll unless playing),
+                            // and mid-play decode recoveries shouldn't wait
+                            // out an outage cadence. Channels keep 5 s.
+                            let is_queue =
+                                shell.read().channel.as_deref() == Some("queue");
+                            platform::sleep_secs(if is_queue { 2 } else { 5 }).await;
                             if shell.read().channel.is_none() {
                                 has_error.set(false);
                                 return;
@@ -289,9 +302,7 @@ pub fn ShellPlayer() -> Element {
                             // clearing it here made it flash every cycle.
                             retry_count.set(retry_count().wrapping_add(1));
                             document::eval(&format!(
-                                "var v=document.getElementById('{id}');\
-                                 if(v&&v._reload&&v._channelId)\
-                                 v._reload('{base}/api/stream/'+v._channelId+'?r='+Date.now()+(v._channelId==='queue'?('&start='+(v.currentTime||0)):''));",
+                                "(function(){{var v=document.getElementById('{id}');if(!v||!v._reload||!v._channelId)return;if(v._channelId==='queue'&&Date.now()-(v._recoveredAt||0)<6000)return;var go=function(){{v._reload('{base}/api/stream/'+v._channelId+'?r='+Date.now()+(v._channelId==='queue'?('&start='+(v.currentTime||0)):''));}};if(v._channelId!=='queue'){{go();return;}}v._qWait=(v._qWait||0)+1;var my=v._qWait;(function check(){{if(v._qWait!==my||v._channelId!=='queue')return;fetch('{base}/api/queue').then(function(r){{return r.json();}}).then(function(j){{if(v._qWait!==my)return;if(j&&j.playing===false){{setTimeout(check,5000);return;}}go();}}).catch(function(){{if(v._qWait===my)go();}});}})();}})();",
                                 id = SHELL_VIDEO_ID,
                                 base = api::api_base_url(),
                             ));
@@ -365,6 +376,7 @@ fn shell_mount_js() -> String {
 
     v._reload = function(newUrl) {{
         v._stalled = 0;
+        v._qWait = (v._qWait || 0) + 1; // a real reload invalidates building-wait loops (#110)
         // #73: queue playback ALWAYS goes through VOD MSE — the real
         // duration is declared to the element, so the NATIVE seek bar is
         // the seek bar (full length, native fade, works in fullscreen).
@@ -434,7 +446,7 @@ fn shell_mount_js() -> String {
         try {{ if (vod.ms.readyState === 'open') vod.ms.endOfStream(); }} catch(e) {{}}
         vod = null;
     }}
-    function startVodMSE(startAt, forceTranscode) {{
+    function startVodMSE(startAt, forceTranscode, why) {{
         stopVod();
         if (v._mseCleanup) {{ try {{ v._mseCleanup(); }} catch(e) {{}} v._mseCleanup = null; }}
         var mime = 'video/mp4; codecs="avc1.640028,mp4a.40.2"';
@@ -446,7 +458,10 @@ fn shell_mount_js() -> String {
         // #101: dedupe — a same-offset reopen within 2.5 s is the
         // start-kick vs tune-effect race, not a real request.
         if (vod && !vod.dead && vod.startAt === startAt && (Date.now() - vod.born) < 5000) return;
-        diag('session open start=' + startAt.toFixed(1) + (forceTranscode || v._vodForce ? ' TRANSCODED' : ' copy'));
+        // #111: attribute every open — seeks printed nothing and their
+        // sessions mimicked churn in field windows. With the tag, an
+        // un-narrated server session is a burst refill by elimination.
+        diag('session open start=' + startAt.toFixed(1) + ' [' + (why || 'reload') + ']' + (forceTranscode || v._vodForce ? ' TRANSCODED' : ' copy'));
         var s = {{ abort: new AbortController(), ms: new MediaSource(), dead: false, settling: false, startAt: startAt, born: Date.now() }};
         vod = s;
         v.src = URL.createObjectURL(s.ms);
@@ -466,6 +481,7 @@ fn shell_mount_js() -> String {
             if (v._queueDuration) {{ try {{ s.ms.duration = v._queueDuration; }} catch(e) {{}} }}
             try {{ sb.timestampOffset = startAt; }} catch(e) {{}}
             var chunks = [], appending = false, srcDone = false, positioned = false;
+            var burstSeq = 0, lastBid = 0;
             var qBytes = 0; // #105: gate reads by BYTES — copy-mode movies
                             // arrive at remux speed (GB in seconds) and 64
                             // huge chunks blew the SourceBuffer quota before
@@ -481,13 +497,29 @@ fn shell_mount_js() -> String {
                 if (s.dead || appending || !chunks.length || sb.updating) return;
                 appending = true;
                 var c = chunks.shift();
-                qBytes -= c.byteLength || 0;
-                try {{ sb.appendBuffer(c); }}
+                qBytes -= c.b.byteLength || 0;
+                // A burst TRANSITION first RESETS THE SEGMENT PARSER: the
+                // previous burst was cap-cut mid-fragment (deliberate
+                // ctrl.abort()), leaving the parser mid-segment — the next
+                // burst's bytes then parse as a garbage continuation that
+                // mangles/discards a fragment (the ~5 s boundary hole behind
+                // the #109/#114 trio; server output probes clean, pts 0),
+                // and setting timestampOffset mid-segment throws into a
+                // swallowed catch. sb.abort() is the MSE reset for exactly
+                // this; buffered data stays. Both calls ride the append
+                // queue, where sb.updating is false by construction.
+                if (c.bid !== undefined && c.bid !== lastBid) {{
+                    lastBid = c.bid;
+                    try {{ sb.abort(); }} catch(e) {{}}
+                    try {{ if (c.off !== undefined) sb.timestampOffset = c.off; }} catch(e) {{}}
+                    diag('burst splice off=' + (c.off !== undefined ? c.off.toFixed(1) : '?'));
+                }}
+                try {{ sb.appendBuffer(c.b); }}
                 catch(e) {{
                     appending = false;
                     if (e.name === 'QuotaExceededError') {{
                         chunks.unshift(c);
-                        qBytes += c.byteLength || 0;
+                        qBytes += c.b.byteLength || 0;
                         // #101: evict aggressively (anything meaningfully
                         // behind the playhead) and ALWAYS schedule a retry —
                         // the old path could wedge permanently when no
@@ -549,19 +581,23 @@ fn shell_mount_js() -> String {
             function openBurst(at) {{
                 if (s.dead || burstBusy) return;
                 burstBusy = true;
+                var bid = ++burstSeq;
                 var ctrl = new AbortController();
                 s.abort = ctrl; // stopVod aborts the CURRENT burst
                 var closedByCap = false;
                 fetch('{base_url}/api/stream/queue?r=' + Date.now() + '&start=' + at + ((forceTranscode || v._vodForce) ? '&transcode=force' : ''), {{ signal: ctrl.signal }})
                     .then(function(r) {{
                         if (s.dead) return;
-                        if (!r.ok || !r.body) {{ burstBusy = false; v.dispatchEvent(new Event('error')); return; }}
-                        // A burst appends from its own offset
-                        var setOff = function() {{
-                            try {{ if (!sb.updating) {{ sb.timestampOffset = at; return true; }} }} catch(e) {{}}
-                            return false;
-                        }};
-                        (function waitOff() {{ if (!setOff() && !s.dead) setTimeout(waitOff, 100); }})();
+                        // A refused stream (non-OK: building queue, no head)
+                        // kills the session outright so the start watchdog
+                        // never engages it — the error event owns recovery.
+                        if (!r.ok || !r.body) {{ burstBusy = false; s.dead = true; v.dispatchEvent(new Event('error')); return; }}
+                        // A burst appends from its own offset. The offset
+                        // travels WITH the chunks (see pumpAppend): the old
+                        // set-it-here retry loop raced in-flight appends and
+                        // misplaced the refill's first fragment (permanent
+                        // boundary hole → the #109/#114 field trio), and a
+                        // wait-for-idle gate starved and killed refills.
                         var reader = r.body.getReader();
                         function pump() {{
                             if (s.dead) {{ try {{ ctrl.abort(); }} catch(e) {{}} return; }}
@@ -584,7 +620,7 @@ fn shell_mount_js() -> String {
                                     if (!closedByCap) {{ srcDone = true; finishIfDrained(); }}
                                     return;
                                 }}
-                                chunks.push(res.value);
+                                chunks.push({{ b: res.value, off: at, bid: bid }});
                                 qBytes += res.value.byteLength || 0;
                                 pumpAppend();
                                 pump();
@@ -619,9 +655,9 @@ fn shell_mount_js() -> String {
     // testing saw as a permanent spinner mid-episode. While playing and
     // not cleanly finished, a playhead pinned at the buffered edge with
     // starved readyState for ~6 s reopens a fresh session at currentTime.
-    var stallTicks = 0;
+    var stallTicks = 0, noProgTicks = 0, lastCt = -1;
     setInterval(function() {{
-        if (!vod || vod.dead || v._channelId !== 'queue' || v.seeking) {{ stallTicks = 0; return; }}
+        if (!vod || vod.dead || v._channelId !== 'queue' || v.seeking) {{ stallTicks = 0; noProgTicks = 0; return; }}
         // #105: a session that never reached playback is PAUSED — the old
         // paused-skip made a failed start an unrecoverable silent spinner
         // (field: 'queuing a movie just spins'). Give startup a generous
@@ -642,7 +678,7 @@ fn shell_mount_js() -> String {
                     // freshly encoded output is the config MSE demonstrably
                     // plays. Costs CPU for those files only.
                     diag('start never positioned ' + vodState() + ' -> retry transcoded');
-                    startVodMSE(t, true);
+                    startVodMSE(t, true, 'start-retry');
                     if (vod) vod.retried = true; // the retry session carries the mark
                 }} else if (!vod.gaveUp) {{
                     vod.gaveUp = true;
@@ -652,7 +688,7 @@ fn shell_mount_js() -> String {
             }}
             return;
         }}
-        if (v.paused) {{ stallTicks = 0; return; }}
+        if (v.paused) {{ stallTicks = 0; noProgTicks = 0; return; }}
         var edge = 0;
         try {{ if (v.buffered.length) edge = v.buffered.end(v.buffered.length - 1); }} catch(e) {{}}
         var starved = v.readyState < 3 && edge - v.currentTime < 0.75;
@@ -672,11 +708,36 @@ fn shell_mount_js() -> String {
                 // Marker distinguishes watchdog recoveries from user seeks
                 // in field reports (the server log cannot tell them apart).
                 diag('stall self-heal ' + vodState());
-                startVodMSE(Math.max(0, v.currentTime));
+                noProgTicks = 0;
+                startVodMSE(Math.max(0, v.currentTime), false, 'stall');
+                return;
             }}
         }} else {{
             stallTicks = 0;
         }}
+        // #114: dead-decoder wedge — currentTime frozen MID-BUFFER with
+        // readyState high fires no event and never looks starved (field:
+        // total silent hang at a burst-boundary crossing, engine playing).
+        // Playback that claims to run but makes no progress across ~8 s is
+        // a wedge regardless of buffer state; a fresh attach resets the
+        // decoder, sharing the stall path's transcode escalation.
+        if (!atDeclaredEnd && Math.abs(v.currentTime - lastCt) < 0.05 && lastCt >= 0) {{
+            noProgTicks += 1;
+            if (noProgTicks >= 4) {{
+                noProgTicks = 0;
+                v._stallCount = (v._stallCount || 0) + 1;
+                if (v._stallCount >= 2 && !v._vodForce) {{
+                    diag('repeated stalls -> forcing transcode');
+                    v._vodForce = true;
+                }}
+                diag('no-progress wedge ' + vodState());
+                startVodMSE(Math.max(0, v.currentTime), false, 'wedge-recover');
+                return;
+            }}
+        }} else {{
+            noProgTicks = 0;
+        }}
+        lastCt = v.currentTime;
     }}, 2000);
 
     // Native-bar seeks: within buffered plays on; outside opens a fresh
@@ -690,7 +751,7 @@ fn shell_mount_js() -> String {
                 if (t >= v.buffered.start(i) - 0.5 && t <= v.buffered.end(i) + 0.5) return;
             }}
         }} catch(e) {{}}
-        startVodMSE(Math.max(0, t));
+        startVodMSE(Math.max(0, t), false, 'seek');
     }});
 
     // ── Slot positioner ─────────────────────────────────────────────
@@ -761,6 +822,25 @@ fn shell_mount_js() -> String {
     v._vodOffset = 0;
     v._queueUid = null;
     v._queueDuration = 0;
+
+    // #109: burst-splice decode errors. Crossing into a refill's appended
+    // region intermittently throws MEDIA_ERR_DECODE (Firefox: 'file is
+    // corrupt') even though the bytes appended clean — a fresh MediaSource
+    // attach resets the decoder and recovers. Reopen at the playhead
+    // IMMEDIATELY for that class (the 2 s retry cadence covers the rest);
+    // _recoveredAt swallows the pending rsx retry so recoveries don't
+    // double-open. Synthetic error dispatches carry v.error=null (code 0)
+    // and refused sessions are already dead — both fall through to the
+    // normal retry.
+    v.addEventListener('error', function() {{
+        if (v._channelId !== 'queue' || !vod || vod.dead) return;
+        var code = v.error ? v.error.code : 0;
+        diag('element error code=' + code + ' ' + vodState());
+        if (code === 3) {{
+            v._recoveredAt = Date.now();
+            startVodMSE(Math.max(0, v.currentTime), false, 'decode-recover');
+        }}
+    }});
 
     v.addEventListener('ended', function() {{
         if (!v._channelId) return;
