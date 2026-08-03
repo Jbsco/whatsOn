@@ -574,13 +574,17 @@ fn shell_mount_js() -> String {
                         // kills the session outright so the start watchdog
                         // never engages it — the error event owns recovery.
                         if (!r.ok || !r.body) {{ burstBusy = false; s.dead = true; v.dispatchEvent(new Event('error')); return; }}
-                        // A burst appends from its own offset
-                        var setOff = function() {{
-                            try {{ if (!sb.updating) {{ sb.timestampOffset = at; return true; }} }} catch(e) {{}}
-                            return false;
-                        }};
-                        (function waitOff() {{ if (!setOff() && !s.dead) setTimeout(waitOff, 100); }})();
-                        var reader = r.body.getReader();
+                        // A burst appends from its own offset — and the
+                        // offset MUST land before any append. The first
+                        // fragment of a refill raced the previous burst's
+                        // in-flight update and went in under the OLD offset:
+                        // one GOP (~5 s) landed misplaced, leaving a
+                        // permanent hole at the boundary that the playhead
+                        // then hit (gap-jump, decode error, or silent freeze
+                        // — the #109/#114 field trio; buffered readouts
+                        // showed the exact one-fragment hole). Reading now
+                        // starts only after the offset is confirmed.
+                        var reader = null;
                         function pump() {{
                             if (s.dead) {{ try {{ ctrl.abort(); }} catch(e) {{}} return; }}
                             var edge = 0;
@@ -608,7 +612,19 @@ fn shell_mount_js() -> String {
                                 pump();
                             }}).catch(function() {{ burstBusy = false; }});
                         }}
-                        pump();
+                        (function armOff(tries) {{
+                            if (s.dead) {{ try {{ ctrl.abort(); }} catch(e) {{}} return; }}
+                            var ok = false;
+                            try {{ if (!sb.updating) {{ sb.timestampOffset = at; ok = true; }} }} catch(e) {{}}
+                            if (ok) {{ reader = r.body.getReader(); pump(); return; }}
+                            if (tries >= 60) {{
+                                diag('burst offset never set -> abort burst');
+                                try {{ ctrl.abort(); }} catch(e) {{}}
+                                burstBusy = false;
+                                return;
+                            }}
+                            setTimeout(function() {{ armOff(tries + 1); }}, 50);
+                        }})(0);
                     }})
                     .catch(function(e) {{
                         burstBusy = false;
