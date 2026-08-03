@@ -637,9 +637,9 @@ fn shell_mount_js() -> String {
     // testing saw as a permanent spinner mid-episode. While playing and
     // not cleanly finished, a playhead pinned at the buffered edge with
     // starved readyState for ~6 s reopens a fresh session at currentTime.
-    var stallTicks = 0;
+    var stallTicks = 0, noProgTicks = 0, lastCt = -1;
     setInterval(function() {{
-        if (!vod || vod.dead || v._channelId !== 'queue' || v.seeking) {{ stallTicks = 0; return; }}
+        if (!vod || vod.dead || v._channelId !== 'queue' || v.seeking) {{ stallTicks = 0; noProgTicks = 0; return; }}
         // #105: a session that never reached playback is PAUSED — the old
         // paused-skip made a failed start an unrecoverable silent spinner
         // (field: 'queuing a movie just spins'). Give startup a generous
@@ -670,7 +670,7 @@ fn shell_mount_js() -> String {
             }}
             return;
         }}
-        if (v.paused) {{ stallTicks = 0; return; }}
+        if (v.paused) {{ stallTicks = 0; noProgTicks = 0; return; }}
         var edge = 0;
         try {{ if (v.buffered.length) edge = v.buffered.end(v.buffered.length - 1); }} catch(e) {{}}
         var starved = v.readyState < 3 && edge - v.currentTime < 0.75;
@@ -690,11 +690,36 @@ fn shell_mount_js() -> String {
                 // Marker distinguishes watchdog recoveries from user seeks
                 // in field reports (the server log cannot tell them apart).
                 diag('stall self-heal ' + vodState());
+                noProgTicks = 0;
                 startVodMSE(Math.max(0, v.currentTime), false, 'stall');
+                return;
             }}
         }} else {{
             stallTicks = 0;
         }}
+        // #114: dead-decoder wedge — currentTime frozen MID-BUFFER with
+        // readyState high fires no event and never looks starved (field:
+        // total silent hang at a burst-boundary crossing, engine playing).
+        // Playback that claims to run but makes no progress across ~8 s is
+        // a wedge regardless of buffer state; a fresh attach resets the
+        // decoder, sharing the stall path's transcode escalation.
+        if (!atDeclaredEnd && Math.abs(v.currentTime - lastCt) < 0.05 && lastCt >= 0) {{
+            noProgTicks += 1;
+            if (noProgTicks >= 4) {{
+                noProgTicks = 0;
+                v._stallCount = (v._stallCount || 0) + 1;
+                if (v._stallCount >= 2 && !v._vodForce) {{
+                    diag('repeated stalls -> forcing transcode');
+                    v._vodForce = true;
+                }}
+                diag('no-progress wedge ' + vodState());
+                startVodMSE(Math.max(0, v.currentTime), false, 'wedge-recover');
+                return;
+            }}
+        }} else {{
+            noProgTicks = 0;
+        }}
+        lastCt = v.currentTime;
     }}, 2000);
 
     // Native-bar seeks: within buffered plays on; outside opens a fresh
