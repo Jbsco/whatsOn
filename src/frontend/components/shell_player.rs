@@ -287,7 +287,13 @@ pub fn ShellPlayer() -> Element {
                         // (Start kick, channel switch) invalidates waiters
                         // via the _qWait generation.
                         spawn(async move {
-                            platform::sleep_secs(5).await;
+                            // #109: queue retries pace at 2 s — the gate below
+                            // makes them cheap (a JSON poll unless playing),
+                            // and mid-play decode recoveries shouldn't wait
+                            // out an outage cadence. Channels keep 5 s.
+                            let is_queue =
+                                shell.read().channel.as_deref() == Some("queue");
+                            platform::sleep_secs(if is_queue { 2 } else { 5 }).await;
                             if shell.read().channel.is_none() {
                                 has_error.set(false);
                                 return;
@@ -296,7 +302,7 @@ pub fn ShellPlayer() -> Element {
                             // clearing it here made it flash every cycle.
                             retry_count.set(retry_count().wrapping_add(1));
                             document::eval(&format!(
-                                "(function(){{var v=document.getElementById('{id}');if(!v||!v._reload||!v._channelId)return;var go=function(){{v._reload('{base}/api/stream/'+v._channelId+'?r='+Date.now()+(v._channelId==='queue'?('&start='+(v.currentTime||0)):''));}};if(v._channelId!=='queue'){{go();return;}}v._qWait=(v._qWait||0)+1;var my=v._qWait;(function check(){{if(v._qWait!==my||v._channelId!=='queue')return;fetch('{base}/api/queue').then(function(r){{return r.json();}}).then(function(j){{if(v._qWait!==my)return;if(j&&j.playing===false){{setTimeout(check,5000);return;}}go();}}).catch(function(){{if(v._qWait===my)go();}});}})();}})();",
+                                "(function(){{var v=document.getElementById('{id}');if(!v||!v._reload||!v._channelId)return;if(v._channelId==='queue'&&Date.now()-(v._recoveredAt||0)<6000)return;var go=function(){{v._reload('{base}/api/stream/'+v._channelId+'?r='+Date.now()+(v._channelId==='queue'?('&start='+(v.currentTime||0)):''));}};if(v._channelId!=='queue'){{go();return;}}v._qWait=(v._qWait||0)+1;var my=v._qWait;(function check(){{if(v._qWait!==my||v._channelId!=='queue')return;fetch('{base}/api/queue').then(function(r){{return r.json();}}).then(function(j){{if(v._qWait!==my)return;if(j&&j.playing===false){{setTimeout(check,5000);return;}}go();}}).catch(function(){{if(v._qWait===my)go();}});}})();}})();",
                                 id = SHELL_VIDEO_ID,
                                 base = api::api_base_url(),
                             ));
@@ -773,6 +779,25 @@ fn shell_mount_js() -> String {
     v._vodOffset = 0;
     v._queueUid = null;
     v._queueDuration = 0;
+
+    // #109: burst-splice decode errors. Crossing into a refill's appended
+    // region intermittently throws MEDIA_ERR_DECODE (Firefox: 'file is
+    // corrupt') even though the bytes appended clean — a fresh MediaSource
+    // attach resets the decoder and recovers. Reopen at the playhead
+    // IMMEDIATELY for that class (the 2 s retry cadence covers the rest);
+    // _recoveredAt swallows the pending rsx retry so recoveries don't
+    // double-open. Synthetic error dispatches carry v.error=null (code 0)
+    // and refused sessions are already dead — both fall through to the
+    // normal retry.
+    v.addEventListener('error', function() {{
+        if (v._channelId !== 'queue' || !vod || vod.dead) return;
+        var code = v.error ? v.error.code : 0;
+        diag('element error code=' + code + ' ' + vodState());
+        if (code === 3) {{
+            v._recoveredAt = Date.now();
+            startVodMSE(Math.max(0, v.currentTime), false, 'decode-recover');
+        }}
+    }});
 
     v.addEventListener('ended', function() {{
         if (!v._channelId) return;
