@@ -496,13 +496,19 @@ fn shell_mount_js() -> String {
                 if (s.dead || appending || !chunks.length || sb.updating) return;
                 appending = true;
                 var c = chunks.shift();
-                qBytes -= c.byteLength || 0;
-                try {{ sb.appendBuffer(c); }}
+                qBytes -= c.b.byteLength || 0;
+                // The burst's offset rides the append queue: set it here,
+                // where sb.updating is false BY CONSTRUCTION, immediately
+                // before this burst's first chunk appends. Polling for an
+                // idle window instead starved for whole bursts (updateend
+                // re-appends back-to-back) and aborted every refill.
+                try {{ if (c.off !== undefined && sb.timestampOffset !== c.off) sb.timestampOffset = c.off; }} catch(e) {{}}
+                try {{ sb.appendBuffer(c.b); }}
                 catch(e) {{
                     appending = false;
                     if (e.name === 'QuotaExceededError') {{
                         chunks.unshift(c);
-                        qBytes += c.byteLength || 0;
+                        qBytes += c.b.byteLength || 0;
                         // #101: evict aggressively (anything meaningfully
                         // behind the playhead) and ALWAYS schedule a retry —
                         // the old path could wedge permanently when no
@@ -574,17 +580,13 @@ fn shell_mount_js() -> String {
                         // kills the session outright so the start watchdog
                         // never engages it — the error event owns recovery.
                         if (!r.ok || !r.body) {{ burstBusy = false; s.dead = true; v.dispatchEvent(new Event('error')); return; }}
-                        // A burst appends from its own offset — and the
-                        // offset MUST land before any append. The first
-                        // fragment of a refill raced the previous burst's
-                        // in-flight update and went in under the OLD offset:
-                        // one GOP (~5 s) landed misplaced, leaving a
-                        // permanent hole at the boundary that the playhead
-                        // then hit (gap-jump, decode error, or silent freeze
-                        // — the #109/#114 field trio; buffered readouts
-                        // showed the exact one-fragment hole). Reading now
-                        // starts only after the offset is confirmed.
-                        var reader = null;
+                        // A burst appends from its own offset. The offset
+                        // travels WITH the chunks (see pumpAppend): the old
+                        // set-it-here retry loop raced in-flight appends and
+                        // misplaced the refill's first fragment (permanent
+                        // boundary hole → the #109/#114 field trio), and a
+                        // wait-for-idle gate starved and killed refills.
+                        var reader = r.body.getReader();
                         function pump() {{
                             if (s.dead) {{ try {{ ctrl.abort(); }} catch(e) {{}} return; }}
                             var edge = 0;
@@ -606,25 +608,13 @@ fn shell_mount_js() -> String {
                                     if (!closedByCap) {{ srcDone = true; finishIfDrained(); }}
                                     return;
                                 }}
-                                chunks.push(res.value);
+                                chunks.push({{ b: res.value, off: at }});
                                 qBytes += res.value.byteLength || 0;
                                 pumpAppend();
                                 pump();
                             }}).catch(function() {{ burstBusy = false; }});
                         }}
-                        (function armOff(tries) {{
-                            if (s.dead) {{ try {{ ctrl.abort(); }} catch(e) {{}} return; }}
-                            var ok = false;
-                            try {{ if (!sb.updating) {{ sb.timestampOffset = at; ok = true; }} }} catch(e) {{}}
-                            if (ok) {{ reader = r.body.getReader(); pump(); return; }}
-                            if (tries >= 60) {{
-                                diag('burst offset never set -> abort burst');
-                                try {{ ctrl.abort(); }} catch(e) {{}}
-                                burstBusy = false;
-                                return;
-                            }}
-                            setTimeout(function() {{ armOff(tries + 1); }}, 50);
-                        }})(0);
+                        pump();
                     }})
                     .catch(function(e) {{
                         burstBusy = false;
