@@ -278,7 +278,14 @@ pub fn ShellPlayer() -> Element {
                         }
                         has_error.set(true);
                         error_streak.set(error_streak() + 1);
-                        // Retry indefinitely at 5 s — outages self-heal.
+                        // Retry indefinitely at 5 s — outages self-heal. A
+                        // BUILDING queue is not an outage (#110): playing=false
+                        // holds the standby card and re-checks at the same
+                        // cadence WITHOUT opening sessions — the old
+                        // unconditional reload stormed refused session opens
+                        // (error UI every 5 s) until Start. Any real reload
+                        // (Start kick, channel switch) invalidates waiters
+                        // via the _qWait generation.
                         spawn(async move {
                             platform::sleep_secs(5).await;
                             if shell.read().channel.is_none() {
@@ -289,9 +296,7 @@ pub fn ShellPlayer() -> Element {
                             // clearing it here made it flash every cycle.
                             retry_count.set(retry_count().wrapping_add(1));
                             document::eval(&format!(
-                                "var v=document.getElementById('{id}');\
-                                 if(v&&v._reload&&v._channelId)\
-                                 v._reload('{base}/api/stream/'+v._channelId+'?r='+Date.now()+(v._channelId==='queue'?('&start='+(v.currentTime||0)):''));",
+                                "(function(){{var v=document.getElementById('{id}');if(!v||!v._reload||!v._channelId)return;var go=function(){{v._reload('{base}/api/stream/'+v._channelId+'?r='+Date.now()+(v._channelId==='queue'?('&start='+(v.currentTime||0)):''));}};if(v._channelId!=='queue'){{go();return;}}v._qWait=(v._qWait||0)+1;var my=v._qWait;(function check(){{if(v._qWait!==my||v._channelId!=='queue')return;fetch('{base}/api/queue').then(function(r){{return r.json();}}).then(function(j){{if(v._qWait!==my)return;if(j&&j.playing===false){{setTimeout(check,5000);return;}}go();}}).catch(function(){{if(v._qWait===my)go();}});}})();}})();",
                                 id = SHELL_VIDEO_ID,
                                 base = api::api_base_url(),
                             ));
@@ -365,6 +370,7 @@ fn shell_mount_js() -> String {
 
     v._reload = function(newUrl) {{
         v._stalled = 0;
+        v._qWait = (v._qWait || 0) + 1; // a real reload invalidates building-wait loops (#110)
         // #73: queue playback ALWAYS goes through VOD MSE — the real
         // duration is declared to the element, so the NATIVE seek bar is
         // the seek bar (full length, native fade, works in fullscreen).
@@ -555,7 +561,10 @@ fn shell_mount_js() -> String {
                 fetch('{base_url}/api/stream/queue?r=' + Date.now() + '&start=' + at + ((forceTranscode || v._vodForce) ? '&transcode=force' : ''), {{ signal: ctrl.signal }})
                     .then(function(r) {{
                         if (s.dead) return;
-                        if (!r.ok || !r.body) {{ burstBusy = false; v.dispatchEvent(new Event('error')); return; }}
+                        // A refused stream (non-OK: building queue, no head)
+                        // kills the session outright so the start watchdog
+                        // never engages it — the error event owns recovery.
+                        if (!r.ok || !r.body) {{ burstBusy = false; s.dead = true; v.dispatchEvent(new Event('error')); return; }}
                         // A burst appends from its own offset
                         var setOff = function() {{
                             try {{ if (!sb.updating) {{ sb.timestampOffset = at; return true; }} }} catch(e) {{}}
