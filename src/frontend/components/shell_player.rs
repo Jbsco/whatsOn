@@ -440,7 +440,7 @@ fn shell_mount_js() -> String {
         try {{ if (vod.ms.readyState === 'open') vod.ms.endOfStream(); }} catch(e) {{}}
         vod = null;
     }}
-    function startVodMSE(startAt, forceTranscode) {{
+    function startVodMSE(startAt, forceTranscode, why) {{
         stopVod();
         if (v._mseCleanup) {{ try {{ v._mseCleanup(); }} catch(e) {{}} v._mseCleanup = null; }}
         var mime = 'video/mp4; codecs="avc1.640028,mp4a.40.2"';
@@ -452,7 +452,10 @@ fn shell_mount_js() -> String {
         // #101: dedupe — a same-offset reopen within 2.5 s is the
         // start-kick vs tune-effect race, not a real request.
         if (vod && !vod.dead && vod.startAt === startAt && (Date.now() - vod.born) < 5000) return;
-        diag('session open start=' + startAt.toFixed(1) + (forceTranscode || v._vodForce ? ' TRANSCODED' : ' copy'));
+        // #111: attribute every open — seeks printed nothing and their
+        // sessions mimicked churn in field windows. With the tag, an
+        // un-narrated server session is a burst refill by elimination.
+        diag('session open start=' + startAt.toFixed(1) + ' [' + (why || 'reload') + ']' + (forceTranscode || v._vodForce ? ' TRANSCODED' : ' copy'));
         var s = {{ abort: new AbortController(), ms: new MediaSource(), dead: false, settling: false, startAt: startAt, born: Date.now() }};
         vod = s;
         v.src = URL.createObjectURL(s.ms);
@@ -651,7 +654,7 @@ fn shell_mount_js() -> String {
                     // freshly encoded output is the config MSE demonstrably
                     // plays. Costs CPU for those files only.
                     diag('start never positioned ' + vodState() + ' -> retry transcoded');
-                    startVodMSE(t, true);
+                    startVodMSE(t, true, 'start-retry');
                     if (vod) vod.retried = true; // the retry session carries the mark
                 }} else if (!vod.gaveUp) {{
                     vod.gaveUp = true;
@@ -681,7 +684,7 @@ fn shell_mount_js() -> String {
                 // Marker distinguishes watchdog recoveries from user seeks
                 // in field reports (the server log cannot tell them apart).
                 diag('stall self-heal ' + vodState());
-                startVodMSE(Math.max(0, v.currentTime));
+                startVodMSE(Math.max(0, v.currentTime), false, 'stall');
             }}
         }} else {{
             stallTicks = 0;
@@ -699,7 +702,7 @@ fn shell_mount_js() -> String {
                 if (t >= v.buffered.start(i) - 0.5 && t <= v.buffered.end(i) + 0.5) return;
             }}
         }} catch(e) {{}}
-        startVodMSE(Math.max(0, t));
+        startVodMSE(Math.max(0, t), false, 'seek');
     }});
 
     // ── Slot positioner ─────────────────────────────────────────────
