@@ -773,8 +773,12 @@ pub async fn stream_channel(
     // offset, so the retry landed at the current wall position and the
     // element choked on the discontinuity (grey frame → standby → retry,
     // re-muting audio each cycle). A 10 s initial burst keeps startup
-    // instant; 1.5x steady-state keeps the client comfortably ahead while
-    // the connection stays open for the whole block.
+    // instant; a slight 1.1x steady-state keeps a modest cushion WITHOUT
+    // growing the client buffer into Firefox's close threshold. #126: 1.5x
+    // grew the buffer ~0.5 s per playback-second and hit that limit every
+    // few minutes → close → resume-at-wall → grey flash (the residual
+    // channel greys after the crash class was fixed). 1.1x grows ~0.1 s/s,
+    // ~5x rarer, and the transcode's ~4x headroom still holds the cushion.
     // #73: queue streams are VOD — no realtime pacing. The pacing exists to
     // keep BROADCAST streams honest (stop the buffer-close-resume cycle);
     // a VOD client is supposed to buffer ahead, fire `ended` naturally, and
@@ -782,7 +786,7 @@ pub async fn stream_channel(
     if !is_queue {
         args.extend_from_slice(&[
             "-readrate".into(),
-            "1.5".into(),
+            "1.1".into(),
             "-readrate_initial_burst".into(),
             "10".into(),
         ]);
