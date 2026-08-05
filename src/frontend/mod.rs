@@ -297,9 +297,25 @@ pub fn Guide() -> Element {
         }
     });
 
+    // #123: slower 5 s tick that refetches the current program. The 1 s tick
+    // above advances the progress bar but does NOT refetch playback data, so
+    // when a show ends the bar pinned at 100% (elapsed grows past duration,
+    // position = elapsed.min(duration)) and the title went stale until the
+    // channel was switched. Reading this signal inside the resource closure
+    // subscribes it (a raw tick()/5 would not — Dioxus tracks the signal, not
+    // the value), matching the shell header's own 5 s playback poll.
+    let mut playback_tick = use_signal(|| 0u32);
+    use_future(move || async move {
+        loop {
+            platform::sleep_secs(5).await;
+            playback_tick.set(playback_tick() + 1);
+        }
+    });
+
     // Get selected channel playback state
     let playback_resource = use_resource(move || {
         let channel_id = selected_channel.read().clone();
+        let _rollover = playback_tick(); // #123: refetch as programs roll over
         async move {
             if let Some(id) = channel_id {
                 match get_current_playback(id.clone()).await {
