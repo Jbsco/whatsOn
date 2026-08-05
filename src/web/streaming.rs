@@ -689,9 +689,17 @@ pub async fn stream_channel(
     // libass handles its own seeking to match the video PTS — no -copyts
     // or -start_at_zero needed.
 
+    // #122: subtitle burn-in over VAAPI (mesa/radeonsi VCN + the overlay
+    // filter, often with a 10-bit decode) sporadically SIGSEGVs ffmpeg — the
+    // grey/spinner class on subtitled channels. Route sub-burn to CPU libx264
+    // (stable with the overlay) and keep the scarce VAAPI slots for
+    // non-subtitle transcodes. The CPU branch below applies the same subtitle
+    // filter, so subtitles are preserved.
+    let has_subs = subtitle_info.is_some();
+
     // Try to acquire a VAAPI slot; fall back to CPU if all slots are in use.
     // The permits are held until the ffmpeg process exits (moved into the reaper task).
-    let vaapi_permit = if vaapi_available {
+    let vaapi_permit = if vaapi_available && !has_subs {
         VAAPI_SLOTS.try_acquire().ok()
     } else {
         None
@@ -753,8 +761,6 @@ pub async fn stream_channel(
     if use_vaapi {
         args.extend_from_slice(&["-vaapi_device".into(), "/dev/dri/renderD128".into()]);
     }
-
-    let has_subs = subtitle_info.is_some();
 
     // Always use fast input seeking (-ss before -i) for instant startup.
     // When subs are active, we fix the timestamp mismatch using setpts in
