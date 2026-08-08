@@ -9,29 +9,63 @@ use std::path::PathBuf;
 use tokio_util::sync::CancellationToken;
 use whatson::frontend::{launch_app_with_config, AppConfig};
 
+const USAGE: &str = "\
+whatson-desktop — whatsOn native client
+
+USAGE:
+    whatson-desktop [OPTIONS]
+
+OPTIONS:
+    --server-url <URL>   Run as a client of this central whatsOn server
+                         (no bundled server). Without it, a bundled server
+                         runs locally (standalone; for development).
+    --config, -c <PATH>  Config file for the bundled server
+    --web-port <PORT>    Bundled server port (default 3000)
+    -h, --help           Print this help and exit
+";
+
 fn main() {
-    // Parse CLI arguments
-    let args: Vec<String> = std::env::args().collect();
+    // Explicit argument parsing: --help prints usage and exits, and unknown
+    // flags are rejected — launching a GUI (with a bundled server) on a typo
+    // was how a mistyped --server-url turned into an empty standalone window.
+    let mut config_path: Option<PathBuf> = None;
+    let mut web_port: u16 = 3000;
+    let mut server_url: Option<String> = None;
 
-    let config_path = args
-        .windows(2)
-        .find(|w| w[0] == "--config" || w[0] == "-c")
-        .map(|w| PathBuf::from(&w[1]));
-
-    let web_port = args
-        .windows(2)
-        .find(|w| w[0] == "--web-port")
-        .and_then(|w| w[1].parse::<u16>().ok())
-        .unwrap_or(3000);
-
-    // Client-of-central: with a server URL the UI talks to that central server
-    // over HTTP (the same API the browser client uses) and NO server is bundled.
-    // Without it, the desktop runs the bundled server (standalone) — handy for
-    // local development.
-    let server_url = args
-        .windows(2)
-        .find(|w| w[0] == "--server-url")
-        .map(|w| w[1].clone());
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "-h" | "--help" => {
+                print!("{USAGE}");
+                return;
+            }
+            "--config" | "-c" => match args.next() {
+                Some(v) => config_path = Some(PathBuf::from(v)),
+                None => {
+                    eprintln!("error: {arg} requires a value\n{USAGE}");
+                    std::process::exit(2);
+                }
+            },
+            "--web-port" => match args.next().and_then(|v| v.parse::<u16>().ok()) {
+                Some(v) => web_port = v,
+                None => {
+                    eprintln!("error: --web-port requires a port number\n{USAGE}");
+                    std::process::exit(2);
+                }
+            },
+            "--server-url" => match args.next() {
+                Some(v) => server_url = Some(v),
+                None => {
+                    eprintln!("error: --server-url requires a URL\n{USAGE}");
+                    std::process::exit(2);
+                }
+            },
+            other => {
+                eprintln!("error: unknown argument {other:?}\n{USAGE}");
+                std::process::exit(2);
+            }
+        }
+    }
 
     let frontend_config = AppConfig {
         config_path: config_path.clone(),
