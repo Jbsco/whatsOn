@@ -76,6 +76,31 @@ else
     echo "--> native client artifact skipped"
 fi
 
+# 1c. Windows client artifact, cross-compiled via cargo-xwin (clang + the
+# MSVC-ABI target; the WebView2 stack links only against the real SDK).
+# Skipped with SKIP_NATIVE_CLIENT=1 or when cargo-xwin is absent.
+if [ "${SKIP_NATIVE_CLIENT:-0}" != "1" ] && command -v cargo-xwin >/dev/null 2>&1; then
+    echo "--> cargo xwin build --release (windows client)"
+    cargo xwin build --release --bin whatson-desktop --features desktop \
+        --target x86_64-pc-windows-msvc
+    WC_NAME="whatson-desktop-$VERSION-windows-x86_64.zip"
+    WC_STAGE="$(mktemp -d)"
+    cp target/x86_64-pc-windows-msvc/release/whatson-desktop.exe "$WC_STAGE/"
+    cat > "$WC_STAGE/README.txt" <<TXT
+whatsOn native client ($VERSION, windows x86_64)
+
+Requires: WebView2 runtime (present on current Windows 10/11 via Edge).
+Run:      whatson-desktop.exe --server-url http://<your-whatson-server>:3000
+Update:   re-run the install line from the server's home page.
+TXT
+    mkdir -p "$WASM_DIST/../clients-stage"
+    (cd "$WC_STAGE" && python3 -m zipfile -c "$OLDPWD/$WASM_DIST/../clients-stage/$WC_NAME" whatson-desktop.exe README.txt)
+    rm -rf "$WC_STAGE"
+    echo "    staged $WC_NAME"
+else
+    echo "--> windows client artifact skipped"
+fi
+
 # 2. Stage the release payload (binary + web/)
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
