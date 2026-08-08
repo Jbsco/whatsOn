@@ -253,6 +253,20 @@ pub fn attach(window: &dioxus::desktop::tao::window::Window) {
 
     let state: MpvState = Rc::new(RefCell::new(None));
 
+    // Teardown ORDER MATTERS: the render context must be freed (with the GL
+    // context current) before the mpv core is destroyed; letting the closure
+    // Rcs drop the (Mpv, RenderContext) tuple in field order on window
+    // destruction aborted inside libmpv, which is what made closing the
+    // window die after a ~2s hang instead of exiting cleanly.
+    let s = state.clone();
+    area.connect_unrealize(move |area| {
+        area.make_current();
+        if let Some((mpv, rc)) = s.borrow_mut().take() {
+            drop(rc);
+            drop(mpv);
+        }
+    });
+
     let s = state.clone();
     area.connect_realize(move |area| {
         area.make_current();
