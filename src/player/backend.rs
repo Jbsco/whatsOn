@@ -49,4 +49,19 @@ pub trait PlayerBackend: Send + Sync {
 
     /// Get available tracks for the current media
     fn get_tracks(&self) -> impl std::future::Future<Output = crate::Result<MediaTracks>> + Send;
+
+    /// Pause or resume playback
+    fn set_paused(
+        &mut self,
+        paused: bool,
+    ) -> impl std::future::Future<Output = crate::Result<()>> + Send;
+
+    /// Seek to an absolute position in seconds
+    fn seek(
+        &mut self,
+        position_secs: f64,
+    ) -> impl std::future::Future<Output = crate::Result<()>> + Send;
+
+    /// Whether playback has reached end-of-file (drives queue advance)
+    fn is_eof(&self) -> impl std::future::Future<Output = crate::Result<bool>> + Send;
 }
