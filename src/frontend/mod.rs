@@ -277,17 +277,19 @@ pub fn Home() -> Element {
                                     run_self_update(update_status);
                                 },
                                 "Install / Update Native Client"
-                            }
-                            span { class: "client-version", "{crate::BUILD_VERSION}" }
-                            if let Some(offered) = clients_resource
-                                .read()
-                                .as_ref()
-                                .and_then(|r| r.as_ref().ok())
-                                .and_then(|c| c.first())
-                                .map(|c| c.version.clone())
-                                .filter(|v| v != crate::BUILD_VERSION)
-                            {
-                                span { class: "update-available", "{offered} update available" }
+                                // Update availability, pink, on the button
+                                // itself (the footer already shows the
+                                // running version).
+                                if let Some(offered) = clients_resource
+                                    .read()
+                                    .as_ref()
+                                    .and_then(|r| r.as_ref().ok())
+                                    .and_then(|c| c.first())
+                                    .map(|c| c.version.clone())
+                                    .filter(|v| v != crate::BUILD_VERSION)
+                                {
+                                    span { class: "update-available", " · {offered} update available" }
+                                }
                             }
                         }
                     }

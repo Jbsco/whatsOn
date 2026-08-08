@@ -1148,8 +1148,7 @@ main.config {
     margin: 0.4rem 0 0;
 }
 .copied-note { color: var(--accent, #4caf50); font-size: 0.8rem; }
-.client-version { color: var(--text-muted, #999); font-size: 0.85rem; margin-left: 0.5rem; align-self: center; }
-.update-available { color: #ff6bcb; font-size: 0.85rem; margin-left: 0.5rem; align-self: center; }
+.update-available { color: #ff6bcb; }
 .install-hint code {
     background: var(--surface, #1a1a1a);
     border: 1px solid var(--border, #333);
