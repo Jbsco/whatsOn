@@ -278,6 +278,17 @@ pub fn Home() -> Element {
                                 },
                                 "Install / Update Native Client"
                             }
+                            span { class: "client-version", "{crate::BUILD_VERSION}" }
+                            if let Some(offered) = clients_resource
+                                .read()
+                                .as_ref()
+                                .and_then(|r| r.as_ref().ok())
+                                .and_then(|c| c.first())
+                                .map(|c| c.version.clone())
+                                .filter(|v| v != crate::BUILD_VERSION)
+                            {
+                                span { class: "update-available", "{offered} update available" }
+                            }
                         }
                     }
                     if !update_status.read().is_empty() {
