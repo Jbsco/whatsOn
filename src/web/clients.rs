@@ -162,9 +162,24 @@ if ! "$HOME/.local/bin/whatson-desktop" --help >/dev/null 2>&1; then
     echo "WARNING: the installed binary does not run on this system:"
     "$HOME/.local/bin/whatson-desktop" --help 2>&1 | head -3 | sed 's/^/    /'
     command -v ldd >/dev/null 2>&1 && ldd "$HOME/.local/bin/whatson-desktop" 2>/dev/null | grep "not found" | sed 's/^/    /'
-    echo "    (commonly: mpv/libmpv not installed, or an older glibc than the build host)"
+    if "$HOME/.local/bin/whatson-desktop" --help 2>&1 | grep -q "GLIBC"; then
+        echo "    This system's glibc is older than the build host's. The server's"
+        echo "    operator can publish artifacts built on an older baseline, or this"
+        echo "    machine can build from source."
+    fi
 fi
-command -v mpv >/dev/null 2>&1 || echo "NOTE: mpv not found — install it (pacman -S mpv | apt install mpv)"
+# Dependency handling: name the exact install command for this system.
+if ! ldconfig -p 2>/dev/null | grep -q libmpv; then
+    if command -v pacman >/dev/null 2>&1; then PM="sudo pacman -S mpv"
+    elif command -v apt-get >/dev/null 2>&1; then PM="sudo apt install libmpv2 mpv"
+    elif command -v dnf >/dev/null 2>&1; then PM="sudo dnf install mpv-libs mpv"
+    elif command -v zypper >/dev/null 2>&1; then PM="sudo zypper install libmpv2 mpv"
+    else PM="install mpv/libmpv with your package manager"
+    fi
+    echo "MISSING DEPENDENCY: libmpv is required."
+    echo "    run:  $PM"
+    echo "    then re-run this installer line."
+fi
 case ":$PATH:" in *":$HOME/.local/bin:"*) : ;; *) echo "NOTE: $HOME/.local/bin is not in PATH" ;; esac
 echo "==> installed whatson-desktop $VERSION -> $HOME/.local/bin/whatson-desktop"
 echo "    run: whatson-desktop --server-url $SERVER   (or launch 'whatsOn' from your app menu)"
