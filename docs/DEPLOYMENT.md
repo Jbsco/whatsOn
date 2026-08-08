@@ -160,10 +160,15 @@ The server distributes the native desktop client the way it serves the web
 client. Artifacts staged under `clients/` in the release directory
 (`whatson-desktop-<version>-<os>-<arch>.tar.gz|.zip`) are listed at
 `/api/clients` and offered as download buttons on the web GUI's home page;
-`deploy.sh` builds and stages the Linux artifact automatically when system
-libmpv is present, and cross-builds the Windows artifact when `cargo-xwin`
-is installed (clang + the MSVC-ABI target; `SKIP_NATIVE_CLIENT=1` skips
-both). Artifacts built elsewhere can also be dropped into the same
+`packaging/build-clients.sh` is the single source for building both client
+artifacts (Linux needs system libmpv; Windows cross-builds via `cargo-xwin`;
+each auto-skips without its toolchain). `deploy.sh` calls it
+(`SKIP_NATIVE_CLIENT=1` skips), CI runs it as a required PR check, and every
+merge to main publishes a rolling GitHub release (`build-<version>`) carrying
+both client artifacts plus the server payload. Versions come from
+`git describe --match 'v*'` against annotated `vX.Y.Z` anchor tags
+(`v2.0.0-<n>-g<sha>`); release tags use the `build-` prefix so they never
+perturb the describe chain. Artifacts built elsewhere can also be dropped into the same
 directory — they are served only if their version matches the server. Re-downloading after a server upgrade is the
 client update pathway — the server only ever offers client builds whose
 version matches its own (mismatched files are ignored and swept at startup),

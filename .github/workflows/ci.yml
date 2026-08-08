@@ -45,3 +45,55 @@ jobs:
 
       - name: Run the gate
         run: bash ci/check.sh
+
+  # #149: prove both client artifacts build for this tree. As a required
+  # check (with the strict up-to-date rule) a green PR guarantees the
+  # release action on main cannot fail on a build it hasn't already passed.
+  clients:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # git describe needs tag reach
+
+      - name: Install pinned toolchain
+        run: |
+          rustup show
+          rustup target add x86_64-pc-windows-msvc
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: clients
+
+      - name: System deps (libmpv, clang)
+        run: sudo apt-get update -q && sudo apt-get install -y -q libmpv-dev clang
+
+      - name: Cache cargo-xwin
+        id: cache-xwin
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-xwin
+          key: cargo-xwin-0.23-${{ runner.os }}
+      - name: Install cargo-binstall
+        if: steps.cache-xwin.outputs.cache-hit != 'true'
+        uses: cargo-bins/cargo-binstall@main
+      - name: Install cargo-xwin
+        if: steps.cache-xwin.outputs.cache-hit != 'true'
+        run: cargo binstall --no-confirm cargo-xwin@0.23.0
+
+      - name: Cache xwin SDK
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/cargo-xwin
+          key: xwin-sdk-${{ runner.os }}
+
+      - name: Build client artifacts
+        run: |
+          VERSION="$(git describe --tags --match 'v*' --always --dirty)"
+          bash packaging/build-clients.sh "$VERSION" dist-clients
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: client-artifacts
+          path: dist-clients/*
+          retention-days: 14
