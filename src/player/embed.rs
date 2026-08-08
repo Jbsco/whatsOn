@@ -205,7 +205,7 @@ pub fn attach(window: &dioxus::desktop::tao::window::Window) {
         {
             let n = fs_tick.get().wrapping_add(1);
             fs_tick.set(n);
-            if n % 15 == 0 {
+            if n.is_multiple_of(15) {
                 if let Some((mpv, _)) = s.borrow_mut().as_mut() {
                     let want = mpv.get_property::<bool>("fullscreen").unwrap_or(false);
                     if want != FS_ACTIVE.swap(want, Ordering::AcqRel) {
