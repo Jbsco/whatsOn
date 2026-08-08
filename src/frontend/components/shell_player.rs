@@ -308,6 +308,10 @@ pub fn ShellPlayer() -> Element {
         }
     });
 
+    #[cfg(feature = "native-player")]
+    let np_audio = native_player.clone();
+    #[cfg(feature = "native-player")]
+    let np_subs = native_player.clone();
     let error_state = *has_error.read() && *error_streak.read() >= 2;
     let channel_label = channel.clone().unwrap_or_default();
 
@@ -356,6 +360,11 @@ pub fn ShellPlayer() -> Element {
                             onchange: move |evt| {
                                 let v = evt.value();
                                 audio_override.set(v.parse::<usize>().ok());
+                                #[cfg(feature = "native-player")]
+                                if let Some(p) = np_audio.clone() {
+                                    p.set_audio(audio_override().map(|i| i as i64));
+                                    return;
+                                }
                                 reload_with_overrides(&audio_override, &sub_override);
                             },
                             option { value: "", "Audio: default" }
@@ -375,6 +384,21 @@ pub fn ShellPlayer() -> Element {
                             onchange: move |evt| {
                                 let v = evt.value();
                                 sub_override.set(if v.is_empty() { None } else { Some(v) });
+                                #[cfg(feature = "native-player")]
+                                if let Some(p) = np_subs.clone() {
+                                    let sel = match sub_override.read().as_deref() {
+                                        None => None,
+                                        Some("none") => Some(None),
+                                        Some(s) => Some(s.parse::<i64>().ok()),
+                                    };
+                                    // An unparsable index falls back to default.
+                                    p.set_subs(match sel {
+                                        Some(Some(i)) => Some(Some(i)),
+                                        Some(None) => Some(None),
+                                        None => None,
+                                    });
+                                    return;
+                                }
                                 reload_with_overrides(&audio_override, &sub_override);
                             },
                             option { value: "", "Subs: default" }
@@ -419,6 +443,10 @@ pub fn ShellPlayer() -> Element {
                         "Select a channel to start watching"
                     }
                 }
+                // #140: on the embedded-native build the video plane is the
+                // native surface — the webview <video> (whose built-in
+                // controls peeked through during resizes) is not rendered.
+                if !cfg!(all(feature = "native-embed", target_os = "linux")) {
                 video {
                     id: "{SHELL_VIDEO_ID}",
                     class: if error_state { "video-element video-hidden" } else { "video-element" },
@@ -471,6 +499,7 @@ pub fn ShellPlayer() -> Element {
                         error_streak.set(0);
                         retry_count.set(0);
                     },
+                }
                 }
             }
         }

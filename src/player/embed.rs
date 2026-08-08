@@ -35,6 +35,14 @@ enum Cmd {
     Scroll {
         up: bool,
     },
+    /// Select the audio track by ffmpeg stream index (None = default).
+    Audio {
+        ff: Option<i64>,
+    },
+    /// Subtitle selection: None = default, Some(None) = off, Some(idx) = track.
+    Subs {
+        sel: Option<Option<i64>>,
+    },
 }
 
 static COMMANDS: Mutex<VecDeque<Cmd>> = Mutex::new(VecDeque::new());
@@ -70,6 +78,16 @@ pub fn play(url: String, offset_secs: f64, live: bool) {
         offset_secs,
         live,
     });
+}
+
+/// Select the audio track by ffmpeg stream index (None restores default).
+pub fn set_audio(ff: Option<i64>) {
+    COMMANDS.lock().unwrap().push_back(Cmd::Audio { ff });
+}
+
+/// Subtitle selection: None = default, Some(None) = off, Some(Some(i)) = track i.
+pub fn set_subs(sel: Option<Option<i64>>) {
+    COMMANDS.lock().unwrap().push_back(Cmd::Subs { sel });
 }
 
 /// Consume the end-of-file edge, if one occurred since the last call.
@@ -418,5 +436,40 @@ fn apply(mpv: &mut libmpv2::Mpv, cmd: Cmd) {
         Cmd::Scroll { up } => {
             let _ = mpv.command("keypress", &[if up { "WHEEL_UP" } else { "WHEEL_DOWN" }]);
         }
+        Cmd::Audio { ff } => match ff {
+            Some(i) => {
+                if let Some(id) = mpv_track_id(mpv, "audio", i) {
+                    let _ = mpv.set_property("aid", id);
+                }
+            }
+            None => {
+                let _ = mpv.set_property("aid", "auto");
+            }
+        },
+        Cmd::Subs { sel } => match sel {
+            None => {
+                let _ = mpv.set_property("sid", "auto");
+            }
+            Some(None) => {
+                let _ = mpv.set_property("sid", "no");
+            }
+            Some(Some(i)) => {
+                if let Some(id) = mpv_track_id(mpv, "sub", i) {
+                    let _ = mpv.set_property("sid", id);
+                }
+            }
+        },
     }
+}
+
+/// Map an ffmpeg stream index (what the server's track API reports) to mpv's
+/// own track id, via track-list's ff-index field.
+fn mpv_track_id(mpv: &libmpv2::Mpv, kind: &str, ff_index: i64) -> Option<i64> {
+    let json = mpv.get_property::<String>("track-list").ok()?;
+    let list: serde_json::Value = serde_json::from_str(&json).ok()?;
+    list.as_array()?.iter().find_map(|t| {
+        (t["type"].as_str() == Some(kind) && t["ff-index"].as_i64() == Some(ff_index))
+            .then(|| t["id"].as_i64())
+            .flatten()
+    })
 }

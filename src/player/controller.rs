@@ -72,6 +72,23 @@ impl PlayerController {
         }
     }
 
+    /// Select the audio track by ffmpeg stream index (embedded player only).
+    pub fn set_audio(&self, ff: Option<i64>) {
+        #[cfg(all(feature = "native-embed", target_os = "linux"))]
+        crate::player::embed::set_audio(ff);
+        #[cfg(not(all(feature = "native-embed", target_os = "linux")))]
+        let _ = ff;
+    }
+
+    /// Subtitle selection (embedded player only): None = default,
+    /// Some(None) = off, Some(Some(i)) = ffmpeg stream index i.
+    pub fn set_subs(&self, sel: Option<Option<i64>>) {
+        #[cfg(all(feature = "native-embed", target_os = "linux"))]
+        crate::player::embed::set_subs(sel);
+        #[cfg(not(all(feature = "native-embed", target_os = "linux")))]
+        let _ = sel;
+    }
+
     /// Stop playback.
     pub fn stop(&self) {
         #[cfg(all(feature = "native-embed", target_os = "linux"))]
