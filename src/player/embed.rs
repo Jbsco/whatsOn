@@ -153,6 +153,17 @@ pub fn attach(window: &dioxus::desktop::tao::window::Window) {
         return;
     }
     let gtk_win = window.gtk_window().clone();
+    // Window/taskbar icon from the embedded PNG (the launcher icon comes from
+    // the .desktop entry the installer writes).
+    {
+        static ICON: &[u8] = include_bytes!("../../assets/icon/whatson-128.png");
+        let loader = gtk::gdk_pixbuf::PixbufLoader::new();
+        if loader.write(ICON).is_ok() && loader.close().is_ok() {
+            if let Some(pixbuf) = loader.pixbuf() {
+                gtk_win.set_icon(Some(&pixbuf));
+            }
+        }
+    }
     let Some(vbox) = window.default_vbox() else {
         tracing::warn!("embed: window has no gtk box; cannot attach");
         return;
