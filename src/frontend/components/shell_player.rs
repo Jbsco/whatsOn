@@ -46,6 +46,9 @@ pub fn ShellPlayer() -> Element {
     // #132: native player handle (desktop with native-player); absent on web.
     #[cfg(feature = "native-player")]
     let native_player = use_context::<Option<crate::player::controller::PlayerController>>();
+    // #132: media id currently playing natively, to detect block boundaries.
+    #[cfg(feature = "native-player")]
+    let mut np_media_id = use_signal(String::new);
 
     // #73: while tuned to the queue, poll the head's uid/duration and
     // mirror them onto the video element — the mount script's VOD MSE
@@ -133,26 +136,52 @@ pub fn ShellPlayer() -> Element {
     // thread (#137). Web: reload the persistent <video> element as before.
     #[cfg(feature = "native-player")]
     {
-        let native_player = native_player.clone();
+        // Tune on channel change: point mpv at the channel's Direct Play URL at
+        // the live (clamped) offset. None → stop.
+        let np_tune = native_player.clone();
         use_effect(move || {
             let ch = shell.read().channel.clone();
             match ch {
                 Some(ch) => {
-                    if let Some(p) = native_player.clone() {
+                    if let Some(p) = np_tune.clone() {
                         let base = api::api_base_url();
-                        let chc = ch.clone();
                         spawn(async move {
-                            let offset = api::get_current_playback(chc.clone())
-                                .await
-                                .map(|s| s.position_seconds)
-                                .unwrap_or(0.0);
-                            p.play(format!("{base}/api/raw/{chc}"), offset);
+                            tune_native(&p, &base, &ch, np_media_id).await;
                         });
                     }
                 }
                 None => {
-                    if let Some(p) = native_player.clone() {
+                    if let Some(p) = np_tune.clone() {
                         p.stop();
+                    }
+                    np_media_id.set(String::new());
+                }
+            }
+        });
+        // Block-boundary advance: while tuned to a channel, re-tune when the
+        // current program changes (each block is a separate file — reopen the
+        // new one). Queue has its own semantics and is skipped here.
+        let np_boundary = native_player.clone();
+        use_future(move || {
+            let np_boundary = np_boundary.clone();
+            async move {
+                loop {
+                    platform::sleep_secs(5).await;
+                    let ch = shell.read().channel.clone();
+                    if let (Some(ch), Some(p)) = (ch, np_boundary.clone()) {
+                        if ch != "queue" {
+                            if let Ok(s) = api::get_current_playback(ch.clone()).await {
+                                let id = s
+                                    .current_media
+                                    .as_ref()
+                                    .map(|m| m.id.clone())
+                                    .unwrap_or_default();
+                                if !id.is_empty() && id != *np_media_id.read() {
+                                    let base = api::api_base_url();
+                                    tune_native(&p, &base, &ch, np_media_id).await;
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -350,6 +379,31 @@ pub fn ShellPlayer() -> Element {
             }
         }
     }
+}
+
+/// #132: tune the native player to a channel — resolve the current media
+/// (clamping the offset just under the media end so mpv never seeks past EOF)
+/// and play its Direct Play URL, recording the media id for boundary detection.
+#[cfg(feature = "native-player")]
+async fn tune_native(
+    p: &crate::player::controller::PlayerController,
+    base: &str,
+    ch: &str,
+    mut media_id: Signal<String>,
+) {
+    let (offset, id) = match api::get_current_playback(ch.to_string()).await {
+        Ok(s) => {
+            let off = if s.duration_seconds > 0.1 {
+                s.position_seconds.clamp(0.0, s.duration_seconds - 0.1)
+            } else {
+                s.position_seconds.max(0.0)
+            };
+            (off, s.current_media.map(|m| m.id).unwrap_or_default())
+        }
+        Err(_) => (0.0, String::new()),
+    };
+    media_id.set(id);
+    p.play(format!("{base}/api/raw/{ch}"), offset);
 }
 
 /// The channel-agnostic player runtime: direct-src with MSE fallback,
