@@ -429,9 +429,11 @@ fn init_mpv() -> Result<(libmpv2::Mpv, libmpv2::render::RenderContext), Box<dyn 
     // programmatic path embeds use; the runtime `keybind` command did not
     // take effect here. The OSC's controls take precedence in their regions;
     // double-click fullscreen is a separate binding.
+    // `force` — the builtin bindings already bind MBTN_LEFT (to ignore), and
+    // a `default`-flagged section defers to any existing binding.
     let _ = mpv.command(
         "define-section",
-        &["whatson", "MBTN_LEFT cycle pause", "default"],
+        &["whatson", "MBTN_LEFT cycle pause", "force"],
     );
     let _ = mpv.command("enable-section", &["whatson"]);
     Ok((mpv, rc))
