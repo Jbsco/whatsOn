@@ -85,7 +85,9 @@ fn main() {
         println!("whatsOn Desktop v2.0 — client of {}", url);
         let _guard = rt.enter();
         launch_app_with_config(frontend_config);
-        rt.shutdown_timeout(std::time::Duration::from_secs(2));
+        // Pure client: nothing on the runtime needs a graceful drain, so
+        // shut down immediately instead of holding the close for seconds.
+        rt.shutdown_background();
         return;
     }
 
