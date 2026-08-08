@@ -51,6 +51,9 @@ static OVERLAY_NOW: Mutex<(i32, i32)> = Mutex::new((0, 0));
 /// Whether mpv requested fullscreen (OSC button / double-click). The host owns
 /// the window under the render API, so we observe the property and act.
 static FS_ACTIVE: AtomicBool = AtomicBool::new(false);
+/// Rising-edge end-of-file flag; the UI consumes it to drive queue advance
+/// (and channel re-resolve when a file runs short of its block).
+static EOF_SEEN: AtomicBool = AtomicBool::new(false);
 
 /// Update the video slot rectangle (from the UI's #player-slot observer).
 pub fn set_slot(rect: Option<(i32, i32, i32, i32)>) {
@@ -67,6 +70,11 @@ pub fn play(url: String, offset_secs: f64, live: bool) {
         offset_secs,
         live,
     });
+}
+
+/// Consume the end-of-file edge, if one occurred since the last call.
+pub fn take_eof() -> bool {
+    EOF_SEEN.swap(false, Ordering::AcqRel)
 }
 
 /// Queue a stop.
@@ -207,6 +215,7 @@ pub fn attach(window: &dioxus::desktop::tao::window::Window) {
     let s = state.clone();
     let last_applied: Rc<std::cell::Cell<SlotRect>> = Rc::new(std::cell::Cell::new(None));
     let fs_tick = Rc::new(std::cell::Cell::new(0u32));
+    let last_eof = Rc::new(std::cell::Cell::new(false));
     area.add_tick_callback(move |area, _clock| {
         // Fullscreen: mpv flips its `fullscreen` property (OSC / double-click);
         // the host applies it to the real window. Checked a few times a second.
@@ -223,6 +232,12 @@ pub fn attach(window: &dioxus::desktop::tao::window::Window) {
                             gtk_win.unfullscreen();
                         }
                     }
+                    // EOF rising edge → flag for the UI (advance / re-resolve).
+                    let eof = mpv.get_property::<bool>("eof-reached").unwrap_or(false);
+                    if eof && !last_eof.get() {
+                        EOF_SEEN.store(true, Ordering::Release);
+                    }
+                    last_eof.set(eof);
                 }
             }
         }
@@ -344,6 +359,9 @@ fn init_mpv() -> Result<(libmpv2::Mpv, libmpv2::render::RenderContext), Box<dyn 
         // On-screen controller: mpv renders it into the frame; it appears on
         // pointer activity, which attach() forwards from the widget.
         init.set_property("osc", true)?;
+        // Hold the last frame at EOF (instead of unloading) so eof-reached is
+        // observable and the video does not blank before the next item opens.
+        init.set_property("keep-open", true)?;
         init.set_property("input-default-bindings", true)?;
         Ok(())
     })?;

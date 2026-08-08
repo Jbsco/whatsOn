@@ -190,6 +190,34 @@ pub fn ShellPlayer() -> Element {
             }
         });
     }
+    // #132: end-of-file drives the queue's only forward motion (and a channel
+    // re-resolve when a file runs short of its block).
+    #[cfg(all(feature = "desktop", feature = "native-embed", target_os = "linux"))]
+    {
+        let np_eof = native_player.clone();
+        use_future(move || {
+            let np = np_eof.clone();
+            async move {
+                loop {
+                    platform::sleep_millis(500).await;
+                    if crate::player::embed::take_eof() {
+                        let ch = shell.read().channel.clone();
+                        if let (Some(ch), Some(p)) = (ch, np.clone()) {
+                            let base = api::api_base_url();
+                            if ch == "queue" {
+                                if let Ok(q) = api::get_queue().await {
+                                    if let Some(c) = q.current {
+                                        let _ = api::advance_queue(c.uid).await;
+                                    }
+                                }
+                            }
+                            tune_native(&p, &base, &ch, np_media_id, true).await;
+                        }
+                    }
+                }
+            }
+        });
+    }
     #[cfg(feature = "native-player")]
     {
         // Tune on channel change: point mpv at the channel's Direct Play URL at
@@ -202,7 +230,7 @@ pub fn ShellPlayer() -> Element {
                     if let Some(p) = np_tune.clone() {
                         let base = api::api_base_url();
                         spawn(async move {
-                            tune_native(&p, &base, &ch, np_media_id).await;
+                            tune_native(&p, &base, &ch, np_media_id, false).await;
                         });
                     }
                 }
@@ -225,17 +253,29 @@ pub fn ShellPlayer() -> Element {
                     platform::sleep_secs(5).await;
                     let ch = shell.read().channel.clone();
                     if let (Some(ch), Some(p)) = (ch, np_boundary.clone()) {
-                        if ch != "queue" {
-                            if let Ok(s) = api::get_current_playback(ch.clone()).await {
-                                let id = s
-                                    .current_media
+                        if ch == "queue" {
+                            // Head watch: skip/remove/reorder/advance from any
+                            // client reflects here — and an emptied queue stops.
+                            if let Ok(q) = api::get_queue().await {
+                                let id = q
+                                    .current
                                     .as_ref()
-                                    .map(|m| m.id.clone())
+                                    .map(|c| c.uid.to_string())
                                     .unwrap_or_default();
-                                if !id.is_empty() && id != *np_media_id.read() {
+                                if id != *np_media_id.read() {
                                     let base = api::api_base_url();
-                                    tune_native(&p, &base, &ch, np_media_id).await;
+                                    tune_native(&p, &base, &ch, np_media_id, false).await;
                                 }
+                            }
+                        } else if let Ok(s) = api::get_current_playback(ch.clone()).await {
+                            let id = s
+                                .current_media
+                                .as_ref()
+                                .map(|m| m.id.clone())
+                                .unwrap_or_default();
+                            if !id.is_empty() && id != *np_media_id.read() {
+                                let base = api::api_base_url();
+                                tune_native(&p, &base, &ch, np_media_id, false).await;
                             }
                         }
                     }
@@ -446,27 +486,50 @@ async fn tune_native(
     base: &str,
     ch: &str,
     mut media_id: Signal<String>,
+    force: bool,
 ) {
     // Dedupe: the tune effect can re-fire without a real change (e.g. the
     // startup double-render); same channel + same media = already playing.
+    // `force` bypasses it (EOF re-tune of the same media, e.g. a file that
+    // runs short of its block).
     static LAST_TUNE: std::sync::Mutex<Option<(String, String)>> = std::sync::Mutex::new(None);
-    let (offset, id) = match api::get_current_playback(ch.to_string()).await {
-        Ok(s) => {
-            let off = if s.duration_seconds > 0.1 {
-                s.position_seconds.clamp(0.0, s.duration_seconds - 0.1)
-            } else {
-                s.position_seconds.max(0.0)
-            };
-            (off, s.current_media.map(|m| m.id).unwrap_or_default())
+    let (offset, id) = if ch == "queue" {
+        // The queue anchors at the server's rough offset on open; afterwards
+        // the client owns the playhead (native seek).
+        match api::get_queue().await {
+            Ok(q) => q
+                .current
+                .map(|c| (c.offset_seconds.max(0) as f64, c.uid.to_string()))
+                .unwrap_or((0.0, String::new())),
+            Err(_) => (0.0, String::new()),
         }
-        Err(_) => (0.0, String::new()),
+    } else {
+        match api::get_current_playback(ch.to_string()).await {
+            Ok(s) => {
+                let off = if s.duration_seconds > 0.1 {
+                    s.position_seconds.clamp(0.0, s.duration_seconds - 0.1)
+                } else {
+                    s.position_seconds.max(0.0)
+                };
+                (off, s.current_media.map(|m| m.id).unwrap_or_default())
+            }
+            Err(_) => (0.0, String::new()),
+        }
     };
-    {
+    if ch == "queue" && id.is_empty() {
+        // Empty/building queue: nothing to play.
+        p.stop();
+        media_id.set(String::new());
+        return;
+    }
+    if !force {
         let mut last = LAST_TUNE.lock().unwrap();
         if last.as_ref() == Some(&(ch.to_string(), id.clone())) && !id.is_empty() {
             return;
         }
         *last = Some((ch.to_string(), id.clone()));
+    } else {
+        *LAST_TUNE.lock().unwrap() = Some((ch.to_string(), id.clone()));
     }
     media_id.set(id);
     p.play(format!("{base}/api/raw/{ch}"), offset, ch != "queue");
