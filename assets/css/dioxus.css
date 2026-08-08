@@ -1149,6 +1149,35 @@ main.config {
 }
 .copied-note { color: var(--accent, #4caf50); font-size: 0.8rem; }
 .update-available { color: #ff6bcb; display: block; font-size: 0.8rem; margin-top: 0.15rem; }
+
+/* #163: home status section: text-height diagnostic rows with binary
+   grey/green lights. The spacer keeps lightless rows column-aligned. */
+.status-rows {
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+    margin-bottom: 1rem;
+    font-size: 0.85rem;
+    color: var(--text-secondary);
+}
+.status-row {
+    display: flex;
+    align-items: center;
+    gap: 0.55rem;
+}
+.status-light {
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    background: #666;
+    flex: none;
+}
+.status-light.ok { background: #4caf50; }
+.status-light.spacer { background: transparent; }
+.status-update { color: #ff6bcb; }
+
+/* #166: brand asterisk when a newer build is available */
+.brand-update { color: #ff6bcb; margin-left: 0.1rem; }
 .install-hint code {
     background: var(--surface, #1a1a1a);
     border: 1px solid var(--border, #333);

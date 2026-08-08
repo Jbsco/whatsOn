@@ -24,7 +24,30 @@ OPTIONS:
     -h, --help           Print this help and exit
 ";
 
+/// #153: on Windows an in-place self-update renames the running exe to a
+/// unique `whatson-desktop.exe.<id>.old` (a locked image cannot be deleted).
+/// The restarted client sweeps those leftovers here, so nothing lingers past
+/// the relaunch; the installer also sweeps as a fallback.
+#[cfg(windows)]
+fn sweep_update_leftovers() {
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let Some(dir) = exe.parent() else { return };
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in rd.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.starts_with("whatson-desktop.exe.") && name.ends_with(".old") {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
 fn main() {
+    #[cfg(windows)]
+    sweep_update_leftovers();
     // Explicit argument parsing: --help prints usage and exits, and unknown
     // flags are rejected — launching a GUI (with a bundled server) on a typo
     // was how a mistyped --server-url turned into an empty standalone window.

@@ -245,6 +245,16 @@ New-Item -ItemType Directory -Force -Path $Dest | Out-Null
 $Zip = Join-Path $env:TEMP $File
 Write-Host "==> downloading $File from $Server"
 Invoke-WebRequest -Uri "$Server/clients/$File" -OutFile $Zip
+# A running exe cannot be deleted or overwritten (self-update runs this while
+# the client is live), but it can be renamed: sweep swap files from earlier
+# updates, move a live binary aside, then extract.
+Get-ChildItem -Path $Dest -Filter "*.old" -ErrorAction SilentlyContinue |
+    Remove-Item -Force -ErrorAction SilentlyContinue
+$Exe = Join-Path $Dest "whatson-desktop.exe"
+if (Test-Path $Exe) {
+    try { Remove-Item $Exe -Force -ErrorAction Stop }
+    catch { Move-Item $Exe ($Exe + "." + [guid]::NewGuid().ToString("N") + ".old") -Force }
+}
 Expand-Archive -Path $Zip -DestinationPath $Dest -Force
 Remove-Item $Zip
 $Menu = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs"

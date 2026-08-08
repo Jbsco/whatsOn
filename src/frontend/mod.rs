@@ -67,6 +67,14 @@ pub struct ShellPlayerState {
     pub channel: Option<String>,
 }
 
+/// #166: a newer build than this one is available. Native: the server offers
+/// a client artifact whose version differs from the running build. Web: the
+/// server's version differs from the bundle's baked identity (a stale tab
+/// after a deploy, #119). Shown as the brand asterisk on every screen and in
+/// the home status section.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct UpdateAvailable(pub bool);
+
 /// Main App component with routing
 #[component]
 pub fn App() -> Element {
@@ -93,6 +101,32 @@ pub fn App() -> Element {
             if v.as_str() == Some("1") {
                 kid_boot.set(KidMode(true));
             }
+        }
+    });
+    // #166: update availability, polled slowly and visible from any screen
+    // (brand asterisk). Native compares the server's offered client artifact
+    // to the running build; web compares the server's version to the
+    // bundle's baked identity (stale tab after a deploy, #119).
+    let mut update_boot = use_context_provider(|| Signal::new(UpdateAvailable(false)));
+    use_future(move || async move {
+        loop {
+            let behind = if cfg!(target_arch = "wasm32") {
+                api::get_health()
+                    .await
+                    .ok()
+                    .map(|h| h.version != crate::BUILD_VERSION)
+                    .unwrap_or(false)
+            } else {
+                api::get_clients()
+                    .await
+                    .ok()
+                    .and_then(|c| c.first().map(|a| a.version != crate::BUILD_VERSION))
+                    .unwrap_or(false)
+            };
+            if update_boot.peek().0 != behind {
+                update_boot.set(UpdateAvailable(behind));
+            }
+            platform::sleep_secs(60).await;
         }
     });
 
@@ -187,12 +221,80 @@ pub fn get_global_config() -> AppConfig {
 pub fn Home() -> Element {
     // Fetch channels from the backend API
     let channels_resource = use_resource(api::get_channels);
-    // #134: native-client artifacts the server offers for download
-    let clients_resource = use_resource(api::get_clients);
+    // #166: shared update-availability (brand asterisk source); read before
+    // the artifact resource so that resource can refetch when it flips.
+    let update_avail = use_context::<Signal<UpdateAvailable>>();
+    // #134: native-client artifacts the server offers for download;
+    // refetched when update availability flips so the update button and its
+    // version note appear live while sitting on Home.
+    let clients_resource = use_resource(move || {
+        let _ = update_avail();
+        api::get_clients()
+    });
     // #153: native self-update status line
     let update_status = use_signal(String::new);
     // #68: top-level context read (hook discipline — see ShellPlayer)
     let kid = use_context::<Signal<KidMode>>();
+    // #163: server health + round-trip latency, polled while Home is shown.
+    let mut health = use_signal(|| Option::<Result<(api::HealthInfo, i64), String>>::None);
+    use_future(move || async move {
+        loop {
+            let t0 = Utc::now();
+            let res = api::get_health().await;
+            let ms = (Utc::now() - t0).num_milliseconds();
+            health.set(Some(res.map(|h| (h, ms)).map_err(|e| e.to_string())));
+            platform::sleep_secs(5).await;
+        }
+    });
+    // #163: status rows precomputed as plain strings. Lights are binary:
+    // green = reachable / index fresh (48h), grey otherwise.
+    let (srv_light, srv_text, streams_row, lib_row) = match health.read().as_ref() {
+        Some(Ok((h, ms))) => {
+            let lib_n = h
+                .library_items
+                .map(|n| n.to_string())
+                .unwrap_or_else(|| "?".to_string());
+            let lib = match h
+                .library_indexed_at
+                .as_deref()
+                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+            {
+                Some(t) => {
+                    let fresh = Utc::now()
+                        .signed_duration_since(t.with_timezone(&Utc))
+                        .num_hours()
+                        < 48;
+                    (
+                        if fresh {
+                            "status-light ok"
+                        } else {
+                            "status-light"
+                        },
+                        format!(
+                            "Library {} items · indexed {}",
+                            lib_n,
+                            t.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M")
+                        ),
+                    )
+                }
+                None => (
+                    "status-light",
+                    format!("Library {} items · index time unknown", lib_n),
+                ),
+            };
+            (
+                "status-light ok",
+                format!("Server {} · {} ms", h.version, ms),
+                Some(format!(
+                    "{} active stream(s) · {} channels",
+                    h.active_streams, h.channels
+                )),
+                Some(lib),
+            )
+        }
+        Some(Err(_)) => ("status-light", "Server unreachable".to_string(), None, None),
+        None => ("status-light", "Checking server…".to_string(), None, None),
+    };
 
     rsx! {
         Layout {
@@ -232,35 +334,60 @@ pub fn Home() -> Element {
 
                 section {
                     class: "quick-actions",
-                    h3 { "Quick Actions" }
+                    h3 { "Status" }
+                    // #163: diagnostics replace the redundant navigation
+                    // buttons (the header tabs and the channel grid above
+                    // already reach every page).
+                    div {
+                        class: "status-rows",
+                        div {
+                            class: "status-row",
+                            span { class: "{srv_light}" }
+                            span { "{srv_text}" }
+                        }
+                        if let Some(t) = streams_row {
+                            div {
+                                class: "status-row",
+                                span { class: "status-light spacer" }
+                                span { "{t}" }
+                            }
+                        }
+                        if let Some((l, t)) = lib_row {
+                            div {
+                                class: "status-row",
+                                span { class: "{l}" }
+                                span { "{t}" }
+                            }
+                        }
+                        // #166/#119: a stale browser tab learns it is behind
+                        // (the native client has the update button below).
+                        if cfg!(target_arch = "wasm32") && update_avail().0 {
+                            div {
+                                class: "status-row",
+                                span { class: "status-light spacer" }
+                                span {
+                                    class: "status-update",
+                                    "A newer build is live on the server: hard-refresh this page to update"
+                                }
+                            }
+                        }
+                    }
                     div {
                         class: "action-buttons",
-                        Link {
-                            to: Route::Guide {},
-                            class: "btn btn-primary",
-                            "View Channel Guide"
-                        }
-                        Link {
-                            to: Route::Player { channel: String::new() },
-                            class: "btn btn-secondary",
-                            "Open Player"
-                        }
-                        // #134: native-client downloads — shown only when the
-                        // server has artifacts staged. Re-downloading after a
-                        // server upgrade is the update pathway. The NATIVE
-                        // client shows a single button that runs the pair's
-                        // install script directly instead (#153) — it is not
-                        // a browser sandbox.
-                        // The install one-liners are the distribution: they
-                        // fetch the artifact themselves, so no per-artifact
-                        // download buttons. The native client has its own
-                        // update button.
-                        if !cfg!(target_arch = "wasm32") && clients_resource
-                            .read()
-                            .as_ref()
-                            .and_then(|r| r.as_ref().ok())
-                            .map(|c| !c.is_empty())
-                            .unwrap_or(false)
+                        // #134/#153: the native client's one-click update,
+                        // shown only while the server offers a build that
+                        // differs from this one (#166 detection); with no
+                        // update on offer the button has nothing to do. A
+                        // browser cannot execute scripts, so the web keeps
+                        // the click-to-copy one-liners as its pathway.
+                        if !cfg!(target_arch = "wasm32")
+                            && update_avail().0
+                            && clients_resource
+                                .read()
+                                .as_ref()
+                                .and_then(|r| r.as_ref().ok())
+                                .map(|c| !c.is_empty())
+                                .unwrap_or(false)
                         {
                             button {
                                 class: "btn btn-secondary",
@@ -291,11 +418,12 @@ pub fn Home() -> Element {
                     }
                     // One-line installers, pair-bound to this server (re-run =
                     // update). On the web they are click-to-copy (a browser
-                    // cannot execute them); the native client shows its own
-                    // platform's line as the preview of exactly what the
-                    // Install/Update button runs.
+                    // cannot execute them) and always shown; the native client
+                    // shows its own platform's line only alongside the update
+                    // button, as the preview of exactly what it runs.
                     if let Some(Ok(clients)) = clients_resource.read().as_ref() {
-                        if (cfg!(target_arch = "wasm32") || cfg!(target_os = "linux"))
+                        if (cfg!(target_arch = "wasm32")
+                            || (cfg!(target_os = "linux") && update_avail().0))
                             && clients.iter().any(|c| c.os == "linux")
                         {
                             InstallHint {
@@ -303,7 +431,8 @@ pub fn Home() -> Element {
                                 line: format!("curl -fsSL {}/install.sh | sh", api::api_base_url()),
                             }
                         }
-                        if (cfg!(target_arch = "wasm32") || cfg!(windows))
+                        if (cfg!(target_arch = "wasm32")
+                            || (cfg!(windows) && update_avail().0))
                             && clients.iter().any(|c| c.os == "windows")
                         {
                             InstallHint {
@@ -566,7 +695,10 @@ pub fn Guide() -> Element {
 
 /// #153: run this pair's install script — the native client is not a browser
 /// sandbox, so the button executes the same update pathway the web client can
-/// only copy. The binary on disk is replaced; the running app needs a restart.
+/// only copy. On success the app restarts itself: the installer replaced the
+/// binary on disk (fresh inode, so the running image is undisturbed), a
+/// sanity run of the new binary confirms it executes, and after a short
+/// countdown the app relaunches with its original arguments and exits.
 #[cfg(not(target_arch = "wasm32"))]
 fn run_self_update(mut status: Signal<String>) {
     status.set("updating…".to_string());
@@ -588,7 +720,53 @@ fn run_self_update(mut status: Signal<String>) {
             .await;
         match out {
             Ok(o) if o.status.success() => {
-                status.set("updated — restart the app to run the new build".to_string());
+                let argv: Vec<String> = std::env::args().collect();
+                // Confirm the just-installed binary actually executes
+                // (--help exits 0) before promising a restart into it.
+                let sane = match argv.first() {
+                    Some(bin) => tokio::process::Command::new(bin)
+                        .arg("--help")
+                        .output()
+                        .await
+                        .map(|h| h.status.success())
+                        .unwrap_or(false),
+                    None => false,
+                };
+                if !sane {
+                    status.set(
+                        "updated, but the new build failed its sanity run: restart by hand"
+                            .to_string(),
+                    );
+                    return;
+                }
+                status.set("Update successful".to_string());
+                platform::sleep_secs(1).await;
+                for n in [3u32, 2, 1] {
+                    status.set(format!("Restarting in {n}..."));
+                    platform::sleep_secs(1).await;
+                }
+                // Spawn the new build with the original arguments, then exit
+                // this process. The path in argv[0] now resolves to the new
+                // inode; the child survives the parent's exit. On Linux the
+                // relaunch must not overlap this instance: WebKitGTK probes
+                // its compositing path once at startup, and probing while the
+                // dying process still holds its GPU/webview contexts leaves
+                // broken rendering (grey window, repaints only under the
+                // pointer); an intermediate shell waits out the overlap.
+                #[cfg(unix)]
+                {
+                    let mut cmd = std::process::Command::new("sh");
+                    cmd.arg("-c").arg("sleep 1; exec \"$0\" \"$@\"");
+                    cmd.arg(&argv[0]).args(&argv[1..]);
+                    let _ = cmd.spawn();
+                }
+                #[cfg(not(unix))]
+                {
+                    let _ = std::process::Command::new(&argv[0])
+                        .args(&argv[1..])
+                        .spawn();
+                }
+                std::process::exit(0);
             }
             Ok(o) => {
                 let err = String::from_utf8_lossy(&o.stderr);
@@ -959,18 +1137,9 @@ pub fn Queue() -> Element {
                 div {
                     class: "queue-header",
                     h2 { "Playlist Queue" }
-                    button {
-                        class: "btn btn-small",
-                        onclick: move |_| {
-                            shell.write().channel = Some("queue".to_string());
-                        },
-                        "▶ Preview here"
-                    }
-                    Link {
-                        to: Route::Player { channel: "queue".to_string() },
-                        class: "btn btn-small",
-                        "Watch fullscreen ▶"
-                    }
+                    // #164: no preview/fullscreen buttons; the page auto-tunes
+                    // the persistent player into its slot, and fullscreen is an
+                    // in-player control on both clients.
                 }
                 p {
                     class: "queue-note",
