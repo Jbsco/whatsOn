@@ -654,6 +654,25 @@ pub struct SystemStatus {
     pub current_time: DateTime<Utc>,
 }
 
+/// #73/#39: report that the head item ended (natural end or skip) so the shared
+/// queue advances. The uid makes a racing duplicate report idempotent. The
+/// native client calls this on the player's end-of-file event (the web client
+/// does it inline in the shell player's JS).
+pub async fn advance_queue(uid: u64) -> Result<(), ApiError> {
+    let client = reqwest::Client::new();
+    let url = format!("{}/api/queue/advance", api_base_url());
+    let response = client
+        .post(&url)
+        .json(&serde_json::json!({ "uid": uid }))
+        .send()
+        .await
+        .map_err(|e| ApiError::Request(e.to_string()))?;
+    if !response.status().is_success() {
+        return Err(ApiError::Request(format!("status: {}", response.status())));
+    }
+    Ok(())
+}
+
 /// Start or pause queue playback (#59). `playing = true` anchors the clock at
 /// press time; `false` freezes it, retaining the head's position.
 pub async fn queue_set_playing(playing: bool) -> Result<(), ApiError> {
