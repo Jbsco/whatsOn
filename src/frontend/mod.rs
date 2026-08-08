@@ -281,7 +281,7 @@ pub fn Home() -> Element {
                                     .map(|c| c.version.clone())
                                     .filter(|v| v != crate::BUILD_VERSION)
                                 {
-                                    span { class: "update-available", " · {offered} update available" }
+                                    span { class: "update-available", "{offered} update available" }
                                 }
                             }
                         }
