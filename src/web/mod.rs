@@ -31,6 +31,9 @@ pub type AppState = SharedAppState;
 
 /// Start the web server
 pub async fn start_server(state: AppState, port: u16) -> crate::Result<()> {
+    // Sweep client artifacts that don't match this build — the server only
+    // ever offers the client version it matches.
+    clients::cleanup_outdated();
     let app = create_router(state);
 
     let addr = SocketAddr::from(([0, 0, 0, 0], port));

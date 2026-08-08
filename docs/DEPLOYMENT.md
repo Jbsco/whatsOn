@@ -164,8 +164,10 @@ client. Artifacts staged under `clients/` in the release directory
 libmpv is present (`SKIP_NATIVE_CLIENT=1` skips). Artifacts for other
 platforms (e.g. a Windows zip built on Windows) are dropped into the same
 directory and appear alongside. Re-downloading after a server upgrade is the
-client update pathway — the server advertises the client build that matches
-itself. `WHATSON_CLIENTS_DIR` overrides the directory. The Linux client
+client update pathway — the server only ever offers client builds whose
+version matches its own (mismatched files are ignored and swept at startup),
+so a drop-in artifact must be built from the same commit as the deployed
+server and named with that version. `WHATSON_CLIENTS_DIR` overrides the directory. The Linux client
 requires mpv/libmpv at runtime and runs with
 `./whatson-desktop --server-url http://<server>:3000`.
 

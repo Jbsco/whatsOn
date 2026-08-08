@@ -73,6 +73,9 @@ pub async fn list_clients() -> Json<Vec<ClientArtifact>> {
         for entry in rd.flatten() {
             let name = entry.file_name().to_string_lossy().to_string();
             if let Some((version, os, arch)) = parse_artifact(&name) {
+                if !matches_server(&version) {
+                    continue;
+                }
                 if let Ok(meta) = entry.metadata() {
                     out.push(ClientArtifact {
                         filename: name,
@@ -92,7 +95,12 @@ pub async fn list_clients() -> Json<Vec<ClientArtifact>> {
 /// GET /clients/{filename} — download an artifact. Only names that parse as
 /// artifacts are served (no traversal; the name is a plain component).
 pub async fn download_client(Path(filename): Path<String>) -> Result<Response, StatusCode> {
-    if filename.contains('/') || filename.contains("..") || parse_artifact(&filename).is_none() {
+    let parsed = parse_artifact(&filename);
+    let version_ok = parsed
+        .as_ref()
+        .map(|(v, _, _)| matches_server(v))
+        .unwrap_or(false);
+    if filename.contains('/') || filename.contains("..") || !version_ok {
         return Err(StatusCode::NOT_FOUND);
     }
     let path = clients_dir().join(&filename);
@@ -164,19 +172,48 @@ $Lnk.Save()
 Write-Host "==> installed to $Dest (Start Menu: whatsOn; server $Server)"
 "#;
 
-/// Pick the artifact for an OS (prefers x86_64).
+/// The invariant: the server only ever offers client builds that match its
+/// own build version. Anything else in the directory is invisible (and swept
+/// at startup by `cleanup_outdated`).
+fn matches_server(version: &str) -> bool {
+    version == crate::BUILD_VERSION
+}
+
+/// Pick the artifact for an OS (prefers x86_64); matching versions only.
 fn artifact_for(os: &str) -> Option<(String, String)> {
     let rd = std::fs::read_dir(clients_dir()).ok()?;
     let mut best: Option<(String, String)> = None;
     for entry in rd.flatten() {
         let name = entry.file_name().to_string_lossy().to_string();
         if let Some((version, aos, arch)) = parse_artifact(&name) {
-            if aos == os && (best.is_none() || arch == "x86_64") {
+            if matches_server(&version) && aos == os && (best.is_none() || arch == "x86_64") {
                 best = Some((name.clone(), version));
             }
         }
     }
     best
+}
+
+/// Remove artifacts that do not match this server build — outdated drop-ins
+/// must never linger as stale offers. Called once at server startup.
+pub fn cleanup_outdated() {
+    let Ok(rd) = std::fs::read_dir(clients_dir()) else {
+        return;
+    };
+    for entry in rd.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if let Some((version, _, _)) = parse_artifact(&name) {
+            if !matches_server(&version) {
+                match std::fs::remove_file(entry.path()) {
+                    Ok(()) => tracing::info!(
+                        "clients: removed outdated artifact {name} (server is {})",
+                        crate::BUILD_VERSION
+                    ),
+                    Err(e) => tracing::warn!("clients: could not remove {name}: {e}"),
+                }
+            }
+        }
+    }
 }
 
 /// Base URL for this request pair, from the Host header the client used.
