@@ -50,12 +50,43 @@ dx build --release --platform web --bin whatson-web
 WASM_DIST="target/dx/whatson-web/release/web/public"
 [ -f "$WASM_DIST/index.html" ] || { echo "ERROR: WASM dist not found at $WASM_DIST"; exit 1; }
 
+# 1b. Native desktop client artifact (served by the web GUI, #134).
+# Skipped with SKIP_NATIVE_CLIENT=1 or when system libmpv is absent.
+if [ "${SKIP_NATIVE_CLIENT:-0}" != "1" ] && pkg-config --exists mpv 2>/dev/null; then
+    echo "--> cargo build --release (native client)"
+    cargo build --release --bin whatson-desktop --features desktop,native-embed
+    NC_NAME="whatson-desktop-$VERSION-linux-x86_64.tar.gz"
+    NC_STAGE="$(mktemp -d)"
+    install -m 0755 target/release/whatson-desktop "$NC_STAGE/whatson-desktop"
+    cat > "$NC_STAGE/README.txt" <<TXT
+whatsOn native desktop client ($VERSION, linux x86_64)
+
+Requires: mpv/libmpv (pacman -S mpv | apt install mpv libmpv2).
+Run:      ./whatson-desktop --server-url http://<your-whatson-server>:3000
+Update:   re-download from the server's home page after a server upgrade.
+TXT
+    # Fresh stage: this dir persists across deploys (it lives outside the
+    # cleaned wasm dist), and stale artifacts otherwise ride along forever.
+    rm -rf "$WASM_DIST/../clients-stage"
+    mkdir -p "$WASM_DIST/../clients-stage"
+    tar czf "$WASM_DIST/../clients-stage/$NC_NAME" -C "$NC_STAGE" whatson-desktop README.txt
+    rm -rf "$NC_STAGE"
+    echo "    staged $NC_NAME"
+else
+    echo "--> native client artifact skipped"
+fi
+
 # 2. Stage the release payload (binary + web/)
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
 install -m 0755 target/release/whatson "$STAGE/whatson"
 mkdir -p "$STAGE/web"
 cp -r "$WASM_DIST/." "$STAGE/web/"
+# Client artifacts ride the release; the server serves them at /clients/.
+if [ -d "$WASM_DIST/../clients-stage" ]; then
+    mkdir -p "$STAGE/clients"
+    cp "$WASM_DIST/../clients-stage/"* "$STAGE/clients/" 2>/dev/null || true
+fi
 
 # 3. Push to a fresh versioned release dir (owned by the deploy user, no root)
 ssh "$HOST" "mkdir -p '$REL'"

@@ -154,6 +154,23 @@ sudo systemctl enable --now whatson-index.timer
   viewer-guarded self-restart to load it. Config and the database live outside
   the release tree, so deploys and rollbacks never touch them.
 
+## Native client distribution
+
+The server distributes the native desktop client the way it serves the web
+client. Artifacts staged under `clients/` in the release directory
+(`whatson-desktop-<version>-<os>-<arch>.tar.gz|.zip`) are listed at
+`/api/clients` and offered as download buttons on the web GUI's home page;
+`deploy.sh` builds and stages the Linux artifact automatically when system
+libmpv is present (`SKIP_NATIVE_CLIENT=1` skips). Artifacts for other
+platforms (e.g. a Windows zip built on Windows) are dropped into the same
+directory and appear alongside. Re-downloading after a server upgrade is the
+client update pathway — the server only ever offers client builds whose
+version matches its own (mismatched files are ignored and swept at startup),
+so a drop-in artifact must be built from the same commit as the deployed
+server and named with that version. `WHATSON_CLIENTS_DIR` overrides the directory. The Linux client
+requires mpv/libmpv at runtime and runs with
+`./whatson-desktop --server-url http://<server>:3000`.
+
 ## Host-specific operator notes
 
 This document is intentionally generic. Specifics for a given deployment — the

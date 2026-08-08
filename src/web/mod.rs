@@ -8,6 +8,7 @@
 pub mod admin;
 pub mod api;
 pub mod browse;
+pub mod clients;
 pub mod config_api;
 pub mod handlers;
 pub mod queue;
@@ -30,6 +31,9 @@ pub type AppState = SharedAppState;
 
 /// Start the web server
 pub async fn start_server(state: AppState, port: u16) -> crate::Result<()> {
+    // Sweep client artifacts that don't match this build — the server only
+    // ever offers the client version it matches.
+    clients::cleanup_outdated();
     let app = create_router(state);
 
     let addr = SocketAddr::from(([0, 0, 0, 0], port));
@@ -126,6 +130,10 @@ fn create_router(state: AppState) -> Router {
         // #105: client-side player diagnostics -> journal (watch surface;
         // it must work for any viewer whose player needs to narrate)
         .route("/api/queue/diag", axum::routing::post(queue::diag))
+        .route("/api/clients", get(clients::list_clients))
+        .route("/install.sh", get(clients::install_sh))
+        .route("/install.ps1", get(clients::install_ps1))
+        .route("/clients/:filename", get(clients::download_client))
         .route("/api/stream/:channel_id", get(streaming::stream_channel))
         // Direct Play: raw original file bytes (range-supported) for the native
         // client's player — no transcode. Watch surface, ungated like /api/stream.

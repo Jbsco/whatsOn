@@ -673,6 +673,34 @@ pub async fn advance_queue(uid: u64) -> Result<(), ApiError> {
     Ok(())
 }
 
+/// A downloadable native-client artifact the server offers.
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct ClientDownload {
+    pub filename: String,
+    pub os: String,
+    pub arch: String,
+    pub version: String,
+    pub size_bytes: u64,
+}
+
+/// List the native-client artifacts the server can serve (empty = none staged).
+pub async fn get_clients() -> Result<Vec<ClientDownload>, ApiError> {
+    let client = reqwest::Client::new();
+    let url = format!("{}/api/clients", api_base_url());
+    let response = client
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| ApiError::Request(e.to_string()))?;
+    if !response.status().is_success() {
+        return Err(ApiError::Request(format!("status: {}", response.status())));
+    }
+    response
+        .json::<Vec<ClientDownload>>()
+        .await
+        .map_err(|e| ApiError::Parse(e.to_string()))
+}
+
 /// Start or pause queue playback (#59). `playing = true` anchors the clock at
 /// press time; `false` freezes it, retaining the head's position.
 pub async fn queue_set_playing(playing: bool) -> Result<(), ApiError> {
