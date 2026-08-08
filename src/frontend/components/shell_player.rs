@@ -351,8 +351,14 @@ pub fn ShellPlayer() -> Element {
                 // Track dropdowns — shown whenever the current media has a
                 // choice to make (>1 audio, or any subtitles). Selecting
                 // reloads the SAME element with ?audio=/?sub= overrides.
+                // The embedded-native player has no dropdowns at all — the
+                // OSC's audio/subtitle cycle buttons cover selection there,
+                // and duplicates are unwanted.
                 if let Some(tracks) = tracks_resource.read().as_ref() {
-                    if channel.is_some() && tracks.audio.len() > 1 {
+                    if !cfg!(all(feature = "native-embed", target_os = "linux"))
+                        && channel.is_some()
+                        && tracks.audio.len() > 1
+                    {
                         select {
                             class: "shell-track-select",
                             title: "Audio track",
@@ -376,7 +382,10 @@ pub fn ShellPlayer() -> Element {
                             }
                         }
                     }
-                    if channel.is_some() && !tracks.subtitles.is_empty() {
+                    if !cfg!(all(feature = "native-embed", target_os = "linux"))
+                        && channel.is_some()
+                        && !tracks.subtitles.is_empty()
+                    {
                         select {
                             class: "shell-track-select",
                             title: "Subtitles",

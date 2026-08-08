@@ -1093,9 +1093,10 @@ main.config {
    Playlist Queue page
    ───────────────────────────────────────────────────────────── */
 .queue-page {
-    /* Wide enough that the player column reaches guide-panel scale. */
-    max-width: 1500px;
-    margin: 0 auto;
+    /* Fluid like the guide: the player column scales with the window
+       (a fixed-width page kept the slot constant while the native video
+       scaled with the window — the video escaped the panel on resize). */
+    max-width: none;
     padding: 1rem 1.5rem 3rem;
 }
 .queue-header {

@@ -425,9 +425,15 @@ fn init_mpv() -> Result<(libmpv2::Mpv, libmpv2::render::RenderContext), Box<dyn 
     )?;
     rc.set_update_callback(|| NEEDS_REDRAW.store(true, Ordering::Release));
     // Click-to-pause, the convention the web <video> has (mpv leaves left
-    // click unbound by default). The OSC's own controls take precedence in
-    // their regions; double-click fullscreen is a separate binding.
-    let _ = mpv.command("keybind", &["MBTN_LEFT", "cycle pause"]);
+    // click unbound by default). Registered as an input section — the
+    // programmatic path embeds use; the runtime `keybind` command did not
+    // take effect here. The OSC's controls take precedence in their regions;
+    // double-click fullscreen is a separate binding.
+    let _ = mpv.command(
+        "define-section",
+        &["whatson", "MBTN_LEFT cycle pause", "default"],
+    );
+    let _ = mpv.command("enable-section", &["whatson"]);
     Ok((mpv, rc))
 }
 
