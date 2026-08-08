@@ -56,11 +56,13 @@ impl PlayerController {
     /// Play a source (URL or path) at an offset in seconds. With the embedded
     /// player (Linux, native-embed) this routes to the in-window libmpv
     /// surface; otherwise to the mpv subprocess backend.
-    pub fn play(&self, source: String, offset_secs: f64) {
+    pub fn play(&self, source: String, offset_secs: f64, live: bool) {
         #[cfg(all(feature = "native-embed", target_os = "linux"))]
         {
-            crate::player::embed::play(source, offset_secs);
+            crate::player::embed::play(source, offset_secs, live);
         }
+        #[cfg(not(all(feature = "native-embed", target_os = "linux")))]
+        let _ = live;
         #[cfg(not(all(feature = "native-embed", target_os = "linux")))]
         {
             let _ = self.tx.send(PlayerCommand::Play {

@@ -19,11 +19,22 @@ use gtk::prelude::*;
 
 /// Commands applied to the embedded player on the GTK main thread.
 enum Cmd {
-    Play { url: String, offset_secs: f64 },
+    Play {
+        url: String,
+        offset_secs: f64,
+        live: bool,
+    },
     Stop,
-    Mouse { x: i32, y: i32 },
-    Button { down: bool },
-    Scroll { up: bool },
+    Mouse {
+        x: i32,
+        y: i32,
+    },
+    Button {
+        down: bool,
+    },
+    Scroll {
+        up: bool,
+    },
 }
 
 static COMMANDS: Mutex<VecDeque<Cmd>> = Mutex::new(VecDeque::new());
@@ -31,19 +42,28 @@ static NEEDS_REDRAW: AtomicBool = AtomicBool::new(false);
 static ATTACHED: AtomicBool = AtomicBool::new(false);
 /// Slot rectangle (x, y, w, h in CSS/logical px, relative to the webview
 /// viewport) reported by the UI; None = no slot on the current page.
-static SLOT: Mutex<Option<(i32, i32, i32, i32)>> = Mutex::new(None);
+static SLOT: Mutex<Option<((i32, i32, i32, i32), (i32, i32))>> = Mutex::new(None);
+/// Current overlay allocation, updated natively on size-allocate — lets the
+/// tick scale the last reported slot rect DURING an interactive resize (the
+/// webview reports the new rect late; native scaling keeps the video glued,
+/// and the next report settle-corrects it).
+static OVERLAY_NOW: Mutex<(i32, i32)> = Mutex::new((0, 0));
 
 /// Update the video slot rectangle (from the UI's #player-slot observer).
 pub fn set_slot(rect: Option<(i32, i32, i32, i32)>) {
-    *SLOT.lock().unwrap() = rect;
+    let at = *OVERLAY_NOW.lock().unwrap();
+    *SLOT.lock().unwrap() = rect.map(|r| (r, at));
 }
 
-/// Queue a play; applied on the GTK thread.
-pub fn play(url: String, offset_secs: f64) {
-    COMMANDS
-        .lock()
-        .unwrap()
-        .push_back(Cmd::Play { url, offset_secs });
+/// Queue a play; applied on the GTK thread. `live` marks broadcast content
+/// (a channel): the on-screen controller is hidden for it — pause/seek/
+/// prev/next would break wall-clock semantics — and shown for VOD (queue).
+pub fn play(url: String, offset_secs: f64, live: bool) {
+    COMMANDS.lock().unwrap().push_back(Cmd::Play {
+        url,
+        offset_secs,
+        live,
+    });
 }
 
 /// Queue a stop.
@@ -192,6 +212,23 @@ pub fn attach(window: &dioxus::desktop::tao::window::Window) {
         // made resizes churn and could saturate the main thread.)
         {
             let slot = *SLOT.lock().unwrap();
+            // Scale the reported rect by how much the overlay has resized
+            // since the report — native, per-frame, no webview round-trip.
+            let now = *OVERLAY_NOW.lock().unwrap();
+            let slot = slot.map(|((x, y, w, h), (bw, bh))| {
+                if bw > 0 && bh > 0 && now.0 > 0 && now.1 > 0 && (bw, bh) != now {
+                    let sx = now.0 as f64 / bw as f64;
+                    let sy = now.1 as f64 / bh as f64;
+                    (
+                        (x as f64 * sx) as i32,
+                        (y as f64 * sy) as i32,
+                        (w as f64 * sx) as i32,
+                        (h as f64 * sy) as i32,
+                    )
+                } else {
+                    (x, y, w, h)
+                }
+            });
             if last_applied.get() != slot {
                 last_applied.set(slot);
                 match slot {
@@ -229,6 +266,9 @@ pub fn attach(window: &dioxus::desktop::tao::window::Window) {
             vbox.remove(&wv);
             overlay.add(&wv);
             overlay.add_overlay(&area);
+            overlay.connect_size_allocate(|_, alloc| {
+                *OVERLAY_NOW.lock().unwrap() = (alloc.width(), alloc.height());
+            });
             vbox.pack_start(&overlay, true, true, 0);
             overlay.show();
         }
@@ -280,12 +320,26 @@ fn init_mpv() -> Result<(libmpv2::Mpv, libmpv2::render::RenderContext), Box<dyn 
 
 fn apply(mpv: &mut libmpv2::Mpv, cmd: Cmd) {
     match cmd {
-        Cmd::Play { url, offset_secs } => {
+        Cmd::Play {
+            url,
+            offset_secs,
+            live,
+        } => {
             // `start` applies to the next load — avoids loadfile's
             // version-sensitive positional-options argument.
             let _ = mpv.set_property("start", format!("{:.3}", offset_secs));
+            // Broadcast content hides the OSC (transport controls would break
+            // wall-clock semantics); VOD gets the full controller.
+            let _ = mpv.command(
+                "script-message",
+                &[
+                    "osc-visibility",
+                    if live { "never" } else { "auto" },
+                    "no-osd",
+                ],
+            );
             match mpv.command("loadfile", &[&url, "replace"]) {
-                Ok(()) => tracing::info!("embed: playing {url} @ {offset_secs:.1}s"),
+                Ok(()) => tracing::info!("embed: playing {url} @ {offset_secs:.1}s (live={live})"),
                 Err(e) => tracing::warn!("embed: loadfile failed: {e}"),
             }
         }

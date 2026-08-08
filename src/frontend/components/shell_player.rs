@@ -469,7 +469,7 @@ async fn tune_native(
         *last = Some((ch.to_string(), id.clone()));
     }
     media_id.set(id);
-    p.play(format!("{base}/api/raw/{ch}"), offset);
+    p.play(format!("{base}/api/raw/{ch}"), offset, ch != "queue");
 }
 
 /// The channel-agnostic player runtime: direct-src with MSE fallback,
