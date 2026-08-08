@@ -21,6 +21,9 @@ use gtk::prelude::*;
 enum Cmd {
     Play { url: String, offset_secs: f64 },
     Stop,
+    Mouse { x: i32, y: i32 },
+    Button { down: bool },
+    Scroll { up: bool },
 }
 
 static COMMANDS: Mutex<VecDeque<Cmd>> = Mutex::new(VecDeque::new());
@@ -103,6 +106,41 @@ pub fn attach(window: &dioxus::desktop::tao::window::Window) {
     area.set_halign(gtk::Align::Start);
     area.set_valign(gtk::Align::Start);
     area.set_size_request(1, 1);
+    // Pointer input → mpv (the OSC appears on pointer activity).
+    area.add_events(
+        gtk::gdk::EventMask::POINTER_MOTION_MASK
+            | gtk::gdk::EventMask::BUTTON_PRESS_MASK
+            | gtk::gdk::EventMask::BUTTON_RELEASE_MASK
+            | gtk::gdk::EventMask::SCROLL_MASK,
+    );
+    area.connect_motion_notify_event(|area, ev| {
+        let (x, y) = ev.position();
+        let sc = area.scale_factor() as f64;
+        COMMANDS.lock().unwrap().push_back(Cmd::Mouse {
+            x: (x * sc) as i32,
+            y: (y * sc) as i32,
+        });
+        gtk::glib::Propagation::Proceed
+    });
+    area.connect_button_press_event(|_, _| {
+        COMMANDS
+            .lock()
+            .unwrap()
+            .push_back(Cmd::Button { down: true });
+        gtk::glib::Propagation::Proceed
+    });
+    area.connect_button_release_event(|_, _| {
+        COMMANDS
+            .lock()
+            .unwrap()
+            .push_back(Cmd::Button { down: false });
+        gtk::glib::Propagation::Proceed
+    });
+    area.connect_scroll_event(|_, ev| {
+        let up = matches!(ev.direction(), gtk::gdk::ScrollDirection::Up);
+        COMMANDS.lock().unwrap().push_back(Cmd::Scroll { up });
+        gtk::glib::Propagation::Proceed
+    });
 
     let state: MpvState = Rc::new(RefCell::new(None));
 
@@ -220,6 +258,10 @@ fn init_mpv() -> Result<(libmpv2::Mpv, libmpv2::render::RenderContext), Box<dyn 
     let mut mpv = libmpv2::Mpv::with_initializer(|init| {
         // The render API requires the libmpv video output.
         init.set_property("vo", "libmpv")?;
+        // On-screen controller: mpv renders it into the frame; it appears on
+        // pointer activity, which attach() forwards from the widget.
+        init.set_property("osc", true)?;
+        init.set_property("input-default-bindings", true)?;
         Ok(())
     })?;
     let mut rc = RenderContext::new(
@@ -249,6 +291,15 @@ fn apply(mpv: &mut libmpv2::Mpv, cmd: Cmd) {
         }
         Cmd::Stop => {
             let _ = mpv.command("stop", &[]);
+        }
+        Cmd::Mouse { x, y } => {
+            let _ = mpv.command("mouse", &[&x.to_string(), &y.to_string()]);
+        }
+        Cmd::Button { down } => {
+            let _ = mpv.command(if down { "keydown" } else { "keyup" }, &["MBTN_LEFT"]);
+        }
+        Cmd::Scroll { up } => {
+            let _ = mpv.command("keypress", &[if up { "WHEEL_UP" } else { "WHEEL_DOWN" }]);
         }
     }
 }

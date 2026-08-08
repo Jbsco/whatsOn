@@ -141,16 +141,36 @@ pub fn ShellPlayer() -> Element {
         use_effect(move || {
             crate::player::embed::attach(&desktop);
         });
-        // Report #player-slot's rectangle to the embedded player (300ms poll —
-        // backstop cadence; applied only on change on the GTK side).
+        // Slot reporting is PUSH-based: one persistent script observes
+        // #player-slot (ResizeObserver + resize/scroll/mutation + a 500ms
+        // backstop) and sends on CHANGE — polling round-trips lagged whole
+        // seconds during interactive resize.
         use_future(move || async move {
             loop {
                 let mut ev = document::eval(
-                    "var s=document.getElementById('player-slot');\
-                     if(s){var r=s.getBoundingClientRect();\
-                     dioxus.send([r.x,r.y,r.width,r.height]);}else{dioxus.send(null);}",
+                    r#"(function(){
+    var last='';
+    function report(){
+        var s=document.getElementById('player-slot');
+        var v=null;
+        if(s){var r=s.getBoundingClientRect(); v=[r.x,r.y,r.width,r.height];}
+        var k=JSON.stringify(v);
+        if(k!==last){last=k;dioxus.send(v);}
+    }
+    var sched=false;
+    function onchange(){ if(sched)return; sched=true;
+        requestAnimationFrame(function(){sched=false;report();}); }
+    new ResizeObserver(onchange).observe(document.documentElement);
+    window.addEventListener('resize', onchange);
+    window.addEventListener('scroll', onchange, {passive:true, capture:true});
+    if(window.MutationObserver){
+        new MutationObserver(onchange).observe(document.body,{childList:true,subtree:true});
+    }
+    setInterval(report, 500);
+    report();
+})()"#,
                 );
-                if let Ok(v) = ev.recv::<serde_json::Value>().await {
+                while let Ok(v) = ev.recv::<serde_json::Value>().await {
                     let rect = v.as_array().and_then(|a| {
                         if a.len() == 4 {
                             Some((
@@ -165,7 +185,8 @@ pub fn ShellPlayer() -> Element {
                     });
                     crate::player::embed::set_slot(rect);
                 }
-                platform::sleep_millis(150).await;
+                // eval channel died (e.g. page reload) — reinstall
+                platform::sleep_millis(500).await;
             }
         });
     }
