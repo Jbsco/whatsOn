@@ -276,21 +276,22 @@ pub fn Home() -> Element {
                         p { class: "install-hint", "{update_status}" }
                     }
                     // One-line installers, pair-bound to this server (re-run =
-                    // update). Browsers cannot execute a script on click (the
-                    // sandbox exists to prevent exactly that), so the buttons
-                    // do the next-best thing: copy the line to the clipboard.
-                    // The native client's button runs the script itself, so
-                    // the copy lines are web-only.
-                    if let Some(Ok(clients)) =
-                        clients_resource.read().as_ref().filter(|_| cfg!(target_arch = "wasm32"))
-                    {
-                        if clients.iter().any(|c| c.os == "linux") {
+                    // update). On the web they are click-to-copy (a browser
+                    // cannot execute them); the native client shows its own
+                    // platform's line as the preview of exactly what the
+                    // Install/Update button runs.
+                    if let Some(Ok(clients)) = clients_resource.read().as_ref() {
+                        if (cfg!(target_arch = "wasm32") || cfg!(target_os = "linux"))
+                            && clients.iter().any(|c| c.os == "linux")
+                        {
                             InstallHint {
                                 label: "Linux install/update".to_string(),
                                 line: format!("curl -fsSL {}/install.sh | sh", api::api_base_url()),
                             }
                         }
-                        if clients.iter().any(|c| c.os == "windows") {
+                        if (cfg!(target_arch = "wasm32") || cfg!(windows))
+                            && clients.iter().any(|c| c.os == "windows")
+                        {
                             InstallHint {
                                 label: "Windows install/update".to_string(),
                                 line: format!("irm {}/install.ps1 | iex", api::api_base_url()),
