@@ -17,7 +17,10 @@ VERSION="${1:?version}"
 OUT="${2:?output dir}"
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_DIR"
+# Absolutize: the zip step runs inside a cd-subshell, where a relative
+# output path would resolve wrongly.
 mkdir -p "$OUT"
+OUT="$(cd "$OUT" && pwd)"
 
 # Linux client (embedded native player; links system libmpv)
 if pkg-config --exists mpv 2>/dev/null; then
