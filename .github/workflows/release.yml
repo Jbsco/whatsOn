@@ -72,10 +72,29 @@ jobs:
         if: steps.cache-dx.outputs.cache-hit != 'true'
         run: cargo binstall --no-confirm dioxus-cli@0.7.3
 
+      - name: Tag this merge (next patch)
+        run: |
+          # Per-merge patch versions: find the highest existing vX.Y.Z on the
+          # current major.minor line and tag this commit as the next patch —
+          # BEFORE building, so git describe is exactly the clean tag and the
+          # binaries, artifact names, release tag, and /health all agree.
+          # Milestone bumps stay manual: pushing vX.(Y+1).0 resets the line.
+          git fetch --tags -q
+          BASE="$(git tag -l 'v*.*.*' --sort=-v:refname | head -1)"
+          BASE="${BASE:-v2.0.0}"
+          MAJMIN="${BASE%.*}"
+          PATCH="${BASE##*.}"
+          NEXT="$MAJMIN.$((PATCH + 1))"
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git tag -a "$NEXT" -m "release $NEXT" "${{ github.sha }}"
+          git push origin "$NEXT"
+          echo "VERSION=$NEXT" >> "$GITHUB_ENV"
+
       - name: Build payloads
         run: |
-          VERSION="$(git describe --tags --match 'v*' --abbrev=8 --always)"
-          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          # describe now resolves to the clean tag just created
+          test "$(git describe --tags --match 'v*' --abbrev=8)" = "$VERSION"
           # client artifacts (PR-proven)
           bash packaging/build-clients.sh "$VERSION" dist
           # server payload: binary + web dist, what deploy.sh ships
@@ -93,7 +112,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="build-$VERSION"
+          TAG="$VERSION"
           # auto-generated notes (the PR/commit autofill), then the install
           # one-liners appended in template form — the server's home page
           # carries the pair-bound line.
