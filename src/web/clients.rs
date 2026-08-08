@@ -176,9 +176,13 @@ if ! ldconfig -p 2>/dev/null | grep -q libmpv; then
     elif command -v zypper >/dev/null 2>&1; then PM="sudo zypper install libmpv2 mpv"
     else PM="install mpv/libmpv with your package manager"
     fi
-    echo "MISSING DEPENDENCY: libmpv is required."
-    echo "    run:  $PM"
-    echo "    then re-run this installer line."
+    echo "MISSING DEPENDENCY: libmpv is required. Installing:"
+    echo "    $PM"
+    # Run the install and re-check; loop until present (Ctrl-C to abort).
+    until ldconfig -p 2>/dev/null | grep -q libmpv; do
+        $PM || true
+        ldconfig -p 2>/dev/null | grep -q libmpv || echo "libmpv still missing; retrying ($PM)…"
+    done
 fi
 case ":$PATH:" in *":$HOME/.local/bin:"*) : ;; *) echo "NOTE: $HOME/.local/bin is not in PATH" ;; esac
 echo "==> installed whatson-desktop $VERSION -> $HOME/.local/bin/whatson-desktop"
