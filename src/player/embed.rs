@@ -48,6 +48,9 @@ static SLOT: Mutex<SlotReport> = Mutex::new(None);
 /// webview reports the new rect late; native scaling keeps the video glued,
 /// and the next report settle-corrects it).
 static OVERLAY_NOW: Mutex<(i32, i32)> = Mutex::new((0, 0));
+/// Whether mpv requested fullscreen (OSC button / double-click). The host owns
+/// the window under the render API, so we observe the property and act.
+static FS_ACTIVE: AtomicBool = AtomicBool::new(false);
 
 /// Update the video slot rectangle (from the UI's #player-slot observer).
 pub fn set_slot(rect: Option<(i32, i32, i32, i32)>) {
@@ -119,6 +122,7 @@ pub fn attach(window: &dioxus::desktop::tao::window::Window) {
     if ATTACHED.swap(true, Ordering::SeqCst) {
         return;
     }
+    let gtk_win = window.gtk_window().clone();
     let Some(vbox) = window.default_vbox() else {
         tracing::warn!("embed: window has no gtk box; cannot attach");
         return;
@@ -194,7 +198,26 @@ pub fn attach(window: &dioxus::desktop::tao::window::Window) {
     // Per-frame: drain queued commands, repaint when mpv has a new frame.
     let s = state.clone();
     let last_applied: Rc<std::cell::Cell<SlotRect>> = Rc::new(std::cell::Cell::new(None));
+    let fs_tick = Rc::new(std::cell::Cell::new(0u32));
     area.add_tick_callback(move |area, _clock| {
+        // Fullscreen: mpv flips its `fullscreen` property (OSC / double-click);
+        // the host applies it to the real window. Checked a few times a second.
+        {
+            let n = fs_tick.get().wrapping_add(1);
+            fs_tick.set(n);
+            if n % 15 == 0 {
+                if let Some((mpv, _)) = s.borrow_mut().as_mut() {
+                    let want = mpv.get_property::<bool>("fullscreen").unwrap_or(false);
+                    if want != FS_ACTIVE.swap(want, Ordering::AcqRel) {
+                        if want {
+                            gtk_win.fullscreen();
+                        } else {
+                            gtk_win.unfullscreen();
+                        }
+                    }
+                }
+            }
+        }
         {
             let mut q = COMMANDS.lock().unwrap();
             if !q.is_empty() {
@@ -213,7 +236,17 @@ pub fn attach(window: &dioxus::desktop::tao::window::Window) {
         // every frame when GTK allocated differently — a layout storm that
         // made resizes churn and could saturate the main thread.)
         {
-            let slot = *SLOT.lock().unwrap();
+            let slot = if FS_ACTIVE.load(Ordering::Acquire) {
+                // Fullscreen: the video covers the whole overlay.
+                let (w, h) = *OVERLAY_NOW.lock().unwrap();
+                if w > 0 && h > 0 {
+                    Some(((0, 0, w, h), (w, h)))
+                } else {
+                    None
+                }
+            } else {
+                *SLOT.lock().unwrap()
+            };
             // Scale the reported rect by how much the overlay has resized
             // since the report — native, per-frame, no webview round-trip.
             let now = *OVERLAY_NOW.lock().unwrap();
