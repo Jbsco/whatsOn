@@ -43,6 +43,9 @@ pub fn ShellPlayer() -> Element {
     // use_context inside a per-item filter closure runs N times per render
     // and corrupts hook state; this exact miss shipped once).
     let kid = use_context::<Signal<crate::frontend::KidMode>>();
+    // #132: native player handle (desktop with native-player); absent on web.
+    #[cfg(feature = "native-player")]
+    let native_player = use_context::<Option<crate::player::controller::PlayerController>>();
 
     // #73: while tuned to the queue, poll the head's uid/duration and
     // mirror them onto the video element — the mount script's VOD MSE
@@ -124,8 +127,38 @@ pub fn ShellPlayer() -> Element {
         sub_override.set(None);
     });
 
-    // Drive the video element when the channel changes: same element, new
-    // stream via _reload (set up by the mount script below).
+    // Drive playback when the channel changes.
+    // Native (mpv): tune by pointing mpv at the Direct Play URL and do NOT load
+    // the webview <video> — decoding video in WebKitGTK is what wedges the main
+    // thread (#137). Web: reload the persistent <video> element as before.
+    #[cfg(feature = "native-player")]
+    {
+        let native_player = native_player.clone();
+        use_effect(move || {
+            let ch = shell.read().channel.clone();
+            match ch {
+                Some(ch) => {
+                    if let Some(p) = native_player.clone() {
+                        let base = api::api_base_url();
+                        let chc = ch.clone();
+                        spawn(async move {
+                            let offset = api::get_current_playback(chc.clone())
+                                .await
+                                .map(|s| s.position_seconds)
+                                .unwrap_or(0.0);
+                            p.play(format!("{base}/api/raw/{chc}"), offset);
+                        });
+                    }
+                }
+                None => {
+                    if let Some(p) = native_player.clone() {
+                        p.stop();
+                    }
+                }
+            }
+        });
+    }
+    #[cfg(not(feature = "native-player"))]
     use_effect(move || {
         let ch = shell.read().channel.clone();
         match ch {
