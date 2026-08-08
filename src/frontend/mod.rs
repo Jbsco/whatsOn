@@ -221,8 +221,16 @@ pub fn get_global_config() -> AppConfig {
 pub fn Home() -> Element {
     // Fetch channels from the backend API
     let channels_resource = use_resource(api::get_channels);
-    // #134: native-client artifacts the server offers for download
-    let clients_resource = use_resource(api::get_clients);
+    // #166: shared update-availability (brand asterisk source); read before
+    // the artifact resource so that resource can refetch when it flips.
+    let update_avail = use_context::<Signal<UpdateAvailable>>();
+    // #134: native-client artifacts the server offers for download;
+    // refetched when update availability flips so the update button and its
+    // version note appear live while sitting on Home.
+    let clients_resource = use_resource(move || {
+        let _ = update_avail();
+        api::get_clients()
+    });
     // #153: native self-update status line
     let update_status = use_signal(String::new);
     // #68: top-level context read (hook discipline — see ShellPlayer)
@@ -238,9 +246,6 @@ pub fn Home() -> Element {
             platform::sleep_secs(5).await;
         }
     });
-    // #166: shared update-availability (also drives the brand asterisk)
-    let update_avail = use_context::<Signal<UpdateAvailable>>();
-
     // #163: status rows precomputed as plain strings. Lights are binary:
     // green = reachable / index fresh (48h), grey otherwise.
     let (srv_light, srv_text, streams_row, lib_row) = match health.read().as_ref() {
@@ -369,22 +374,20 @@ pub fn Home() -> Element {
                     }
                     div {
                         class: "action-buttons",
-                        // #134: native-client downloads — shown only when the
-                        // server has artifacts staged. Re-downloading after a
-                        // server upgrade is the update pathway. The NATIVE
-                        // client shows a single button that runs the pair's
-                        // install script directly instead (#153) — it is not
-                        // a browser sandbox.
-                        // The install one-liners are the distribution: they
-                        // fetch the artifact themselves, so no per-artifact
-                        // download buttons. The native client has its own
-                        // update button.
-                        if !cfg!(target_arch = "wasm32") && clients_resource
-                            .read()
-                            .as_ref()
-                            .and_then(|r| r.as_ref().ok())
-                            .map(|c| !c.is_empty())
-                            .unwrap_or(false)
+                        // #134/#153: the native client's one-click update,
+                        // shown only while the server offers a build that
+                        // differs from this one (#166 detection); with no
+                        // update on offer the button has nothing to do. A
+                        // browser cannot execute scripts, so the web keeps
+                        // the click-to-copy one-liners as its pathway.
+                        if !cfg!(target_arch = "wasm32")
+                            && update_avail().0
+                            && clients_resource
+                                .read()
+                                .as_ref()
+                                .and_then(|r| r.as_ref().ok())
+                                .map(|c| !c.is_empty())
+                                .unwrap_or(false)
                         {
                             button {
                                 class: "btn btn-secondary",
@@ -415,11 +418,12 @@ pub fn Home() -> Element {
                     }
                     // One-line installers, pair-bound to this server (re-run =
                     // update). On the web they are click-to-copy (a browser
-                    // cannot execute them); the native client shows its own
-                    // platform's line as the preview of exactly what the
-                    // Install/Update button runs.
+                    // cannot execute them) and always shown; the native client
+                    // shows its own platform's line only alongside the update
+                    // button, as the preview of exactly what it runs.
                     if let Some(Ok(clients)) = clients_resource.read().as_ref() {
-                        if (cfg!(target_arch = "wasm32") || cfg!(target_os = "linux"))
+                        if (cfg!(target_arch = "wasm32")
+                            || (cfg!(target_os = "linux") && update_avail().0))
                             && clients.iter().any(|c| c.os == "linux")
                         {
                             InstallHint {
@@ -427,7 +431,8 @@ pub fn Home() -> Element {
                                 line: format!("curl -fsSL {}/install.sh | sh", api::api_base_url()),
                             }
                         }
-                        if (cfg!(target_arch = "wasm32") || cfg!(windows))
+                        if (cfg!(target_arch = "wasm32")
+                            || (cfg!(windows) && update_avail().0))
                             && clients.iter().any(|c| c.os == "windows")
                         {
                             InstallHint {
