@@ -143,6 +143,16 @@ pub fn launch_app_with_config(config: AppConfig) {
     // Store config in a global that's accessible to the app
     *GLOBAL_CONFIG.lock().unwrap() = Some(config);
 
+    // Name the window (the default reads "Dioxus App"). Full title-bar
+    // replacement (header window controls + drag region) is #142.
+    #[cfg(feature = "desktop")]
+    {
+        use dioxus::desktop::{Config, WindowBuilder};
+        dioxus::LaunchBuilder::desktop()
+            .with_cfg(Config::new().with_window(WindowBuilder::new().with_title("whatsOn")))
+            .launch(App);
+    }
+    #[cfg(not(feature = "desktop"))]
     dioxus::launch(App);
 }
 
