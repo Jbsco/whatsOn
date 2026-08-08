@@ -410,6 +410,8 @@ fn init_mpv() -> Result<(libmpv2::Mpv, libmpv2::render::RenderContext), Box<dyn 
         // Hold the last frame at EOF (instead of unloading) so eof-reached is
         // observable and the video does not blank before the next item opens.
         init.set_property("keep-open", true)?;
+        // Click-to-pause via the canonical config mechanism.
+        init.set_property("input-conf", "memory://MBTN_LEFT cycle pause\n")?;
         init.set_property("input-default-bindings", true)?;
         Ok(())
     })?;
@@ -424,18 +426,8 @@ fn init_mpv() -> Result<(libmpv2::Mpv, libmpv2::render::RenderContext), Box<dyn 
         ],
     )?;
     rc.set_update_callback(|| NEEDS_REDRAW.store(true, Ordering::Release));
-    // Click-to-pause, the convention the web <video> has (mpv leaves left
-    // click unbound by default). Registered as an input section — the
-    // programmatic path embeds use; the runtime `keybind` command did not
-    // take effect here. The OSC's controls take precedence in their regions;
-    // double-click fullscreen is a separate binding.
-    // `force` — the builtin bindings already bind MBTN_LEFT (to ignore), and
-    // a `default`-flagged section defers to any existing binding.
-    let _ = mpv.command(
-        "define-section",
-        &["whatson", "MBTN_LEFT cycle pause", "force"],
-    );
-    let _ = mpv.command("enable-section", &["whatson"]);
+    // Click-to-pause is bound via input-conf at init (the canonical
+    // mechanism; runtime keybind/define-section did not take effect here).
     Ok((mpv, rc))
 }
 
