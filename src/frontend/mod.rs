@@ -24,6 +24,10 @@ use types::{ChannelInfo, PlaybackState, ScheduleBlockInfo, TimelineScale};
 pub struct AppConfig {
     pub config_path: Option<PathBuf>,
     pub web_port: u16,
+    /// When set, the UI is a client of this central server (client-of-central)
+    /// and no server is bundled; when None, the desktop bin runs the bundled
+    /// server on `web_port` (standalone).
+    pub server_url: Option<String>,
 }
 
 /// #68: per-device kid mode — soft enforcement (hides mature channels from
@@ -118,8 +122,12 @@ pub enum Route {
 
 /// Launch the Dioxus application with configuration
 pub fn launch_app_with_config(config: AppConfig) {
-    // Set the API base URL from config before launching
-    let api_url = format!("http://localhost:{}", config.web_port);
+    // Point the API client at the configured central server, or the bundled
+    // localhost server when running standalone.
+    let api_url = config
+        .server_url
+        .clone()
+        .unwrap_or_else(|| format!("http://localhost:{}", config.web_port));
     api::set_api_base_url(api_url);
 
     // Store config in a global that's accessible to the app

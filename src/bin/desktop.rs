@@ -14,44 +14,58 @@ async fn main() {
     // Parse CLI arguments
     let args: Vec<String> = std::env::args().collect();
 
-    // Extract config path
     let config_path = args
         .windows(2)
         .find(|w| w[0] == "--config" || w[0] == "-c")
         .map(|w| PathBuf::from(&w[1]));
 
-    // Extract web port
     let web_port = args
         .windows(2)
         .find(|w| w[0] == "--web-port")
         .and_then(|w| w[1].parse::<u16>().ok())
         .unwrap_or(3000);
 
-    println!("whatsOn Desktop + Web Server v2.0");
-    if let Some(ref path) = config_path {
-        println!("Config: {:?}", path);
-    }
-    println!("Web port: {}", web_port);
-    println!("Web interface: http://localhost:{}", web_port);
+    // Client-of-central: with a server URL the UI talks to that central server
+    // over HTTP (the same API the browser client uses) and NO server is bundled.
+    // Without it, the desktop runs the bundled server (standalone) — handy for
+    // local development.
+    let server_url = args
+        .windows(2)
+        .find(|w| w[0] == "--server-url")
+        .map(|w| w[1].clone());
 
-    // Create frontend config
     let frontend_config = AppConfig {
         config_path: config_path.clone(),
         web_port,
+        server_url: server_url.clone(),
     };
+
+    if let Some(url) = &server_url {
+        println!("whatsOn Desktop v2.0 — client of {}", url);
+        launch_app_with_config(frontend_config);
+        return;
+    }
+
+    println!(
+        "whatsOn Desktop v2.0 — standalone (bundled server on port {})",
+        web_port
+    );
+    if let Some(ref path) = config_path {
+        println!("Config: {:?}", path);
+    }
 
     // Cancellation token for graceful executor shutdown
     let cancel = CancellationToken::new();
     let cancel_clone = cancel.clone();
 
-    // Start web server in background task
+    // Start the bundled web server in a background task
     let web_handle = tokio::spawn(async move {
         if let Err(e) = start_web_server(config_path, web_port, cancel_clone).await {
             eprintln!("Web server error: {}", e);
         }
     });
 
-    // Launch the Dioxus desktop app
+    // Launch the Dioxus desktop app (main thread)
     launch_app_with_config(frontend_config);
 
     // Shutdown: cancel executor, then abort web server

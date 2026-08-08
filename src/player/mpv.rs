@@ -175,6 +175,22 @@ impl PlayerBackend for MpvBackend {
 
         Ok(tracks)
     }
+
+    async fn set_paused(&mut self, paused: bool) -> crate::Result<()> {
+        let cmd = serde_json::json!({"command": ["set_property", "pause", paused]});
+        self.send_command_fire(&cmd).await
+    }
+
+    async fn seek(&mut self, position_secs: f64) -> crate::Result<()> {
+        let cmd = serde_json::json!({"command": ["seek", position_secs, "absolute"]});
+        self.send_command_fire(&cmd).await
+    }
+
+    async fn is_eof(&self) -> crate::Result<bool> {
+        let cmd = serde_json::json!({"command": ["get_property", "eof-reached"]});
+        let response = self.send_command(&cmd).await?;
+        Ok(response["data"].as_bool().unwrap_or(false))
+    }
 }
 
 impl Drop for MpvBackend {

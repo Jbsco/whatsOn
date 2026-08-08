@@ -1143,6 +1143,98 @@ pub async fn stream_channel(
         .unwrap())
 }
 
+// ── Direct Play (raw file) ────────────────────────────────────────────────
+
+/// Wraps a byte stream so an active-stream guard is held for the stream's whole
+/// lifetime — dropped only when the response body finishes or is dropped. This
+/// lets the deploy viewer-guard count Direct Play clients while bytes are in
+/// flight, the same way a transcode session does.
+struct GuardedStream<S> {
+    inner: S,
+    _guard: crate::shared_state::StreamGuard,
+}
+
+impl<S: futures::Stream + Unpin> futures::Stream for GuardedStream<S> {
+    type Item = S::Item;
+    fn poll_next(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Self::Item>> {
+        std::pin::Pin::new(&mut self.inner).poll_next(cx)
+    }
+}
+
+/// GET /api/raw/:channel_id — Direct Play. Serves the ORIGINAL file bytes of the
+/// current block (or the queue head) with HTTP range support and no transcode:
+/// the native client's player opens this URL and decodes it locally, seeking by
+/// byte range. Channels and the queue resolve through the same current-block
+/// logic as `/api/stream`, so the client never needs a filesystem path.
+pub async fn serve_raw(
+    State(state): State<AppState>,
+    Path(channel_id): Path<String>,
+    headers: axum::http::HeaderMap,
+) -> Result<Response, StatusCode> {
+    use tokio::io::{AsyncReadExt, AsyncSeekExt};
+
+    let now = Utc::now();
+    let block = resolve_current_block(&state, &channel_id, now)
+        .await
+        .ok_or(StatusCode::NOT_FOUND)?;
+    let path = block.primary_media.path.clone();
+
+    let mut file = tokio::fs::File::open(&path)
+        .await
+        .map_err(|_| StatusCode::NOT_FOUND)?;
+    let size = file
+        .metadata()
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .len();
+    let content_type = mime_from_path(&path);
+
+    // Held for the whole response body (via GuardedStream) so the deploy
+    // viewer-guard sees Direct Play clients while bytes are moving.
+    let guard = crate::shared_state::StreamGuard::new(state.active_streams.clone());
+
+    let requested = headers
+        .get(axum::http::header::RANGE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|r| parse_range(r, size));
+
+    if let Some((start, end)) = requested {
+        file.seek(std::io::SeekFrom::Start(start))
+            .await
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        let len = end - start + 1;
+        let stream = GuardedStream {
+            inner: ReaderStream::new(file.take(len)),
+            _guard: guard,
+        };
+        Ok(Response::builder()
+            .status(StatusCode::PARTIAL_CONTENT)
+            .header(header::CONTENT_TYPE, content_type)
+            .header(header::ACCEPT_RANGES, "bytes")
+            .header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{size}"))
+            .header(header::CONTENT_LENGTH, len.to_string())
+            .header(header::CACHE_CONTROL, "no-store")
+            .body(Body::from_stream(stream))
+            .unwrap())
+    } else {
+        let stream = GuardedStream {
+            inner: ReaderStream::new(file),
+            _guard: guard,
+        };
+        Ok(Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, content_type)
+            .header(header::ACCEPT_RANGES, "bytes")
+            .header(header::CONTENT_LENGTH, size.to_string())
+            .header(header::CACHE_CONTROL, "no-store")
+            .body(Body::from_stream(stream))
+            .unwrap())
+    }
+}
+
 /// Test signal: generates a short SMPTE color bars video to a temp file
 /// and serves it with proper Content-Length. Used to diagnose whether
 /// mobile browsers can play video from this server at all.
