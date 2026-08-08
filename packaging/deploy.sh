@@ -32,6 +32,9 @@ DX="$(command -v dx || true)"
 [ -n "$DX" ] || DX="$HOME/.cargo/bin/dx"
 [ -x "$DX" ] || { echo "ERROR: dx CLI not found (cargo install dioxus-cli)"; exit 1; }
 
+# Tags are the version source and arrive from the release action — fetch
+# them first or a deploy right after a merge describes as <prev>-N-g<sha>.
+git fetch --tags -q origin 2>/dev/null || true
 VERSION="$(git describe --tags --match 'v*' --abbrev=8 --always --dirty 2>/dev/null || git rev-parse --short HEAD)"
 REL="$BASE/releases/$VERSION"
 
