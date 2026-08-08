@@ -330,16 +330,11 @@ fn apply(mpv: &mut libmpv2::Mpv, cmd: Cmd) {
             // `start` applies to the next load — avoids loadfile's
             // version-sensitive positional-options argument.
             let _ = mpv.set_property("start", format!("{:.3}", offset_secs));
-            // Broadcast content hides the OSC (transport controls would break
-            // wall-clock semantics); VOD gets the full controller.
-            let _ = mpv.command(
-                "script-message",
-                &[
-                    "osc-visibility",
-                    if live { "never" } else { "auto" },
-                    "no-osd",
-                ],
-            );
+            // The OSC shows for both content types for now. Channels want
+            // pause/seek suppressed ELEMENT-wise, which the stock OSC cannot
+            // do (#139); prev/next are already inert there (single-entry
+            // playlist). The live flag stays threaded for that follow-up.
+            let _ = live;
             match mpv.command("loadfile", &[&url, "replace"]) {
                 Ok(()) => tracing::info!("embed: playing {url} @ {offset_secs:.1}s (live={live})"),
                 Err(e) => tracing::warn!("embed: loadfile failed: {e}"),
