@@ -32,7 +32,7 @@ DX="$(command -v dx || true)"
 [ -n "$DX" ] || DX="$HOME/.cargo/bin/dx"
 [ -x "$DX" ] || { echo "ERROR: dx CLI not found (cargo install dioxus-cli)"; exit 1; }
 
-VERSION="$(git describe --tags --always --dirty 2>/dev/null || git rev-parse --short HEAD)"
+VERSION="$(git describe --tags --match 'v*' --always --dirty 2>/dev/null || git rev-parse --short HEAD)"
 REL="$BASE/releases/$VERSION"
 
 echo "==> Deploying whatsOn $VERSION to $HOST:$REL"
@@ -50,55 +50,13 @@ dx build --release --platform web --bin whatson-web
 WASM_DIST="target/dx/whatson-web/release/web/public"
 [ -f "$WASM_DIST/index.html" ] || { echo "ERROR: WASM dist not found at $WASM_DIST"; exit 1; }
 
-# 1b. Native desktop client artifact (served by the web GUI, #134).
-# Skipped with SKIP_NATIVE_CLIENT=1 or when system libmpv is absent.
-if [ "${SKIP_NATIVE_CLIENT:-0}" != "1" ] && pkg-config --exists mpv 2>/dev/null; then
-    echo "--> cargo build --release (native client)"
-    cargo build --release --bin whatson-desktop --features desktop,native-embed
-    NC_NAME="whatson-desktop-$VERSION-linux-x86_64.tar.gz"
-    NC_STAGE="$(mktemp -d)"
-    install -m 0755 target/release/whatson-desktop "$NC_STAGE/whatson-desktop"
-    cat > "$NC_STAGE/README.txt" <<TXT
-whatsOn native desktop client ($VERSION, linux x86_64)
-
-Requires: mpv/libmpv (pacman -S mpv | apt install mpv libmpv2).
-Run:      ./whatson-desktop --server-url http://<your-whatson-server>:3000
-Update:   re-download from the server's home page after a server upgrade.
-TXT
-    # Fresh stage: this dir persists across deploys (it lives outside the
-    # cleaned wasm dist), and stale artifacts otherwise ride along forever.
+# 1b. Native client artifacts (both platforms), via the shared script (#149).
+# Skipped entirely with SKIP_NATIVE_CLIENT=1; per-platform auto-skip inside.
+if [ "${SKIP_NATIVE_CLIENT:-0}" != "1" ]; then
     rm -rf "$WASM_DIST/../clients-stage"
-    mkdir -p "$WASM_DIST/../clients-stage"
-    tar czf "$WASM_DIST/../clients-stage/$NC_NAME" -C "$NC_STAGE" whatson-desktop README.txt
-    rm -rf "$NC_STAGE"
-    echo "    staged $NC_NAME"
+    bash packaging/build-clients.sh "$VERSION" "$WASM_DIST/../clients-stage"
 else
-    echo "--> native client artifact skipped"
-fi
-
-# 1c. Windows client artifact, cross-compiled via cargo-xwin (clang + the
-# MSVC-ABI target; the WebView2 stack links only against the real SDK).
-# Skipped with SKIP_NATIVE_CLIENT=1 or when cargo-xwin is absent.
-if [ "${SKIP_NATIVE_CLIENT:-0}" != "1" ] && command -v cargo-xwin >/dev/null 2>&1; then
-    echo "--> cargo xwin build --release (windows client)"
-    cargo xwin build --release --bin whatson-desktop --features desktop \
-        --target x86_64-pc-windows-msvc
-    WC_NAME="whatson-desktop-$VERSION-windows-x86_64.zip"
-    WC_STAGE="$(mktemp -d)"
-    cp target/x86_64-pc-windows-msvc/release/whatson-desktop.exe "$WC_STAGE/"
-    cat > "$WC_STAGE/README.txt" <<TXT
-whatsOn native client ($VERSION, windows x86_64)
-
-Requires: WebView2 runtime (present on current Windows 10/11 via Edge).
-Run:      whatson-desktop.exe --server-url http://<your-whatson-server>:3000
-Update:   re-run the install line from the server's home page.
-TXT
-    mkdir -p "$WASM_DIST/../clients-stage"
-    (cd "$WC_STAGE" && python3 -m zipfile -c "$OLDPWD/$WASM_DIST/../clients-stage/$WC_NAME" whatson-desktop.exe README.txt)
-    rm -rf "$WC_STAGE"
-    echo "    staged $WC_NAME"
-else
-    echo "--> windows client artifact skipped"
+    echo "--> client artifacts skipped"
 fi
 
 # 2. Stage the release payload (binary + web/)

@@ -1,6 +1,6 @@
 # CI (#49): thin wrapper around ci/check.sh — ALL gate logic lives in the
 # script so a developer can run the identical gate locally before pushing.
-name: CI
+name: CI — gate & client artifacts
 
 on:
   pull_request:
@@ -45,3 +45,99 @@ jobs:
 
       - name: Run the gate
         run: bash ci/check.sh
+
+  # #149: prove both client artifacts build for this tree — split per
+  # platform so the two release builds run in parallel and each installs
+  # only its own toolchain (build-clients.sh auto-skips the other). The
+  # `clients` job below aggregates them into the single required check.
+  clients-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # git describe needs tag reach
+
+      - name: Install pinned toolchain
+        run: rustup show
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: clients-linux
+          cache-on-failure: true # keep progress across red iterations
+
+      - name: System deps (gtk/webkit/libmpv for the desktop build)
+        run: sudo apt-get update -q && sudo apt-get install -y -q libgtk-3-dev libwebkit2gtk-4.1-dev libxdo-dev libmpv-dev
+
+      - name: Build linux artifact
+        run: |
+          VERSION="$(git describe --tags --match 'v*' --always --dirty)"
+          bash packaging/build-clients.sh "$VERSION" dist-clients
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: client-linux
+          path: dist-clients/*
+          retention-days: 14
+
+  clients-windows:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install pinned toolchain
+        run: |
+          rustup show
+          rustup target add x86_64-pc-windows-msvc
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: clients-windows
+          cache-on-failure: true
+
+      - name: System deps (clang/llvm/lld for the MSVC-ABI cross build)
+        run: sudo apt-get update -q && sudo apt-get install -y -q clang llvm lld
+
+      - name: Cache cargo-xwin
+        id: cache-xwin
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-xwin
+          key: cargo-xwin-0.23-${{ runner.os }}
+      - name: Install cargo-binstall
+        if: steps.cache-xwin.outputs.cache-hit != 'true'
+        uses: cargo-bins/cargo-binstall@main
+      - name: Install cargo-xwin
+        if: steps.cache-xwin.outputs.cache-hit != 'true'
+        run: cargo binstall --no-confirm cargo-xwin@0.23.0
+
+      - name: Cache xwin SDK
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/cargo-xwin
+          key: xwin-sdk-${{ runner.os }}
+
+      - name: Build windows artifact
+        run: |
+          VERSION="$(git describe --tags --match 'v*' --always --dirty)"
+          bash packaging/build-clients.sh "$VERSION" dist-clients
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: client-windows
+          path: dist-clients/*
+          retention-days: 14
+
+  # The single required check: green only when BOTH platform builds are.
+  # (An explicit result check — a skipped/failed dependency must fail this,
+  # not skip it, since skipped required checks satisfy branch protection.)
+  clients:
+    if: always()
+    needs: [clients-linux, clients-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify platform builds
+        run: |
+          [ "${{ needs.clients-linux.result }}" = "success" ] && \
+          [ "${{ needs.clients-windows.result }}" = "success" ]

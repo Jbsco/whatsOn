@@ -1,0 +1,123 @@
+# Release (#149): every merge to main publishes a rolling release.
+#
+# The clients job on the PR (a required check, with the strict up-to-date
+# rule) has already proven this exact tree builds both client artifacts, so
+# this action re-runs the same script and publishes: tag build-<describe>,
+# auto-generated notes plus the install one-liners, and the payloads — both
+# native clients and the server bundle (binary + web dist, what deploy.sh
+# ships).
+name: Release — rolling build on main
+
+on:
+  push:
+    branches: [main]
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # git describe needs tag reach
+
+      - name: Install pinned toolchain
+        run: |
+          rustup show
+          rustup target add x86_64-pc-windows-msvc
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release
+          cache-on-failure: true
+
+      - name: System deps (gtk/webkit for the desktop build, libmpv, clang)
+        run: sudo apt-get update -q && sudo apt-get install -y -q libgtk-3-dev libwebkit2gtk-4.1-dev libxdo-dev libmpv-dev clang llvm lld
+
+      - name: Cache cargo-xwin
+        id: cache-xwin
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-xwin
+          key: cargo-xwin-0.23-${{ runner.os }}
+      - name: Install cargo-binstall
+        if: steps.cache-xwin.outputs.cache-hit != 'true'
+        uses: cargo-bins/cargo-binstall@main
+      - name: Install cargo-xwin
+        if: steps.cache-xwin.outputs.cache-hit != 'true'
+        run: cargo binstall --no-confirm cargo-xwin@0.23.0
+
+      - name: Cache xwin SDK
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/cargo-xwin
+          key: xwin-sdk-${{ runner.os }}
+
+      - name: Cache dx
+        id: cache-dx
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/dx
+          key: dx-0.7.3-${{ runner.os }}
+      - name: Install cargo-binstall (dx)
+        if: steps.cache-dx.outputs.cache-hit != 'true'
+        uses: cargo-bins/cargo-binstall@main
+      - name: Install dx
+        if: steps.cache-dx.outputs.cache-hit != 'true'
+        run: cargo binstall --no-confirm dioxus-cli@0.7.3
+
+      - name: Build payloads
+        run: |
+          VERSION="$(git describe --tags --match 'v*' --always)"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          # client artifacts (PR-proven)
+          bash packaging/build-clients.sh "$VERSION" dist
+          # server payload: binary + web dist, what deploy.sh ships
+          cargo build --release --bin whatson
+          rm -rf target/dx/whatson-web/release/web/public
+          dx build --release --platform web --bin whatson-web
+          SRV="$(mktemp -d)"
+          install -m 0755 target/release/whatson "$SRV/whatson"
+          cp -r target/dx/whatson-web/release/web/public "$SRV/web"
+          tar czf "dist/whatson-server-$VERSION-linux-x86_64.tar.gz" -C "$SRV" whatson web
+          rm -rf "$SRV"
+          ls -la dist/
+
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="build-$VERSION"
+          # auto-generated notes (the PR/commit autofill), then the install
+          # one-liners appended in template form — the server's home page
+          # carries the pair-bound line.
+          gh api "repos/${{ github.repository }}/releases/generate-notes" \
+            -f tag_name="$TAG" -f target_commitish="${{ github.sha }}" \
+            --jq .body > notes.md
+          cat >> notes.md <<'NOTES'
+
+          ---
+
+          **Install / update the native client** (from your whatsOn server's
+          home page, which carries the pair-bound line — template form):
+
+          ```sh
+          curl -fsSL http://<your-server>:3000/install.sh | sh
+          ```
+
+          ```powershell
+          irm http://<your-server>:3000/install.ps1 | iex
+          ```
+          NOTES
+          gh release create "$TAG" \
+            --target "${{ github.sha }}" \
+            --title "whatsOn $VERSION" \
+            --notes-file notes.md \
+            --latest \
+            dist/*

@@ -9,7 +9,7 @@ use std::process::Command;
 
 fn main() {
     let describe = Command::new("git")
-        .args(["describe", "--tags", "--always", "--dirty"])
+        .args(["describe", "--tags", "--match", "v*", "--always", "--dirty"])
         .output()
         .ok()
         .filter(|o| o.status.success())
