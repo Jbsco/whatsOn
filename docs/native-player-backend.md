@@ -97,7 +97,10 @@ library", so whatsOn's own source stays MIT; distributing a bundle that includes
 libmpv must comply with libmpv's license (prefer an LGPL build for a bundle, or
 declare libmpv a runtime dependency and not bundle it). The subprocess approach
 links nothing — mpv is a separate program the user installs — which is the
-cleanest licensing position and another reason to keep it available.
+cleanest licensing position and another reason to keep it available. The
+project's own license can also be adjusted if a build ever requires it, so the
+GPL/LGPL question is a packaging detail to settle then, not a constraint on the
+backend choice.
 
 ## Impact on the plan
 
@@ -121,6 +124,9 @@ A minimal spike to confirm the decision on real hardware:
    a wired LAN.
 3. The surface persists and resumes correctly across a tab switch.
 4. Verified on Linux X11, Linux Wayland, and Windows 10.
+5. The control overlay (mpv's OSC to start) fades when the cursor is idle, scales
+   with the surface, and receives input under the webview layering (hover reveals
+   it; click/drag seeks) — the in-video overlay UX the web client provides.
 
 If (4) surfaces a blocking Wayland/driver issue, the GStreamer alternative or a
 per-platform fallback is reconsidered.

@@ -234,17 +234,28 @@ The native player matches the web client's persistent, embedded player:
   positioner tracks the HTML player (reposition on scroll/resize/mutation; hide
   and pause when no slot is present; resume when one reappears). One player
   instance lives for the app's duration, so it persists across tab/route changes.
-- **Overlay controls.** mpv's built-in on-screen controller (`--osc`) provides
-  play/pause, volume, fullscreen, and a seek bar, drawn on mpv's own surface. The
-  Dioxus shell bar around the slot keeps channel select, now-playing, track
-  dropdowns, and expand/stop.
+- **Overlay controls — a fading, resizing, in-video overlay, two ways.**
+  (a) mpv's built-in on-screen controller (`--osc`, or the `uosc` script for a
+  modern look): play/pause, seek bar, volume, fullscreen, drawn on the player's
+  own surface, **auto-hiding when the cursor is idle** and **scaling with the
+  surface**. This is the direct analog of the browser's native `<video>` controls
+  the web client uses — parity by construction, and it needs no compositing or
+  refactor. (b) whatsOn-styled HTML/CSS controls composited over the video for an
+  exact design-language match, via Dioxus 0.7's transparent child-window layering
+  (the webview transparent above the video base layer) — more integration
+  (transparency + click hit-testing), a bounded addition rather than a rewrite,
+  and it exceeds the web client (which uses generic native controls). Either way
+  the Dioxus shell bar around the slot keeps channel select, now-playing, track
+  dropdowns, and expand/stop. Fade-on-idle and smooth scaling come from the
+  player/overlay; the only tracking subtlety is the video surface following the
+  HTML slot rectangle during fast scroll/resize (§7).
 - **Seek bar by content.** The queue is VOD → full seek bar (drag = mpv seek).
   Channels are broadcast/wall-clock → seek suppressed, matching the browser
   (which has no channel seek).
-- **Approach is spike-selected (§5), not fixed.** Embedding a native, persistent,
-  hardware-decoded video layer under a UI is a solved problem in comparable
-  systems (Plex, Jellyfin, and others); the goal is to choose the cleanest
-  approach for Rust/Dioxus, not to invent one. Candidates: an **overlay native
+- **Approach (selected — see `native-player-backend.md`).** Embedding a native,
+  persistent, hardware-decoded video layer under a UI is a solved problem in
+  comparable systems (Plex, Jellyfin, and others); the goal was to choose the
+  cleanest approach for Rust/Dioxus, not to invent one. Candidates: an **overlay native
   window** tracked to the slot (works with any backend — the reliable baseline;
   a child window via `--wid`/HWND on Windows and X11, XWayland or a separate
   window on Wayland); **libmpv's render API** or a **GStreamer GL sink**
