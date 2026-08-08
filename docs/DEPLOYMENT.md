@@ -52,14 +52,31 @@ only if it does not already exist**. It grants the deploy user ownership of
 
 ## Deploy / upgrade (from the build machine)
 
+Merged changes reach the server by running the deploy script from a machine with
+the Rust toolchain and the `dx` CLI:
+
 ```bash
-packaging/deploy.sh            # build → push → flip → restart → prune old
+packaging/deploy.sh            # build → push → flip → restart → prune
+packaging/deploy.sh --force    # ... overriding the viewer guard (step 3)
 ```
 
-`WHATSON_HOST` selects the target (default `nodelab-srv`). The only privileged
-step is the final `sudo systemctl restart whatson`, which runs over your own
-SSH session. Old releases are pruned to the newest `KEEP_RELEASES` (default 5),
-never removing the one `current` points at.
+`WHATSON_HOST` selects the target (default `nodelab-srv`); `WHATSON_BASE` and
+`KEEP_RELEASES` (default 5) override the install base and retention. The script:
+
+1. Builds the optimized binary and the WASM frontend locally, shipping exactly
+   one asset generation (the dist is cleaned first, so a stale `index.html` can
+   never resolve against obsolete WASM).
+2. Pushes them to a fresh `releases/<version>` directory over SSH — no root.
+3. **Viewer guard.** It reads the running service's `/health` over the server's
+   loopback and, if any client stream is in flight, **aborts before the symlink
+   flip** — the staged release simply sits unreferenced, and the running release
+   is untouched. So an upgrade never interrupts playback. `--force` overrides.
+4. Flips the `current` symlink atomically.
+5. **Restarts without root.** It POSTs `/api/config/apply?force=true`; the
+   service exits cleanly and systemd (`Restart=always`) brings the new binary
+   up. It falls back to `sudo systemctl restart whatson` only when that endpoint
+   is unavailable (first install, or a release predating the mechanism).
+6. Prunes old releases to the newest `KEEP_RELEASES`, never the live one.
 
 First deploy only, then enable at boot:
 
@@ -92,6 +109,57 @@ packaging/rollback.sh <version>    # flip to a specific release
   under `ProtectSystem=strict`. If media lives elsewhere, adjust the unit.
 - Firewall the web port to the trusted LAN; do not port-forward the UI. This is
   a LAN broadcast service, not an internet-facing one.
+
+## Automatic media indexing
+
+Media is indexed by a separate oneshot unit on a timer, independent of the web
+service:
+
+```bash
+sudo systemctl enable --now whatson-index.timer
+```
+
+- The timer runs `whatson-index.service` daily (04:30) and ~2 min after boot;
+  `Persistent=true` catches runs missed while powered off.
+- The indexer is **incremental**: only files not already in the database are
+  probed with `ffprobe`, and rows for files that have vanished are pruned — a
+  routine run reads directory listings only. The first run over a large library
+  probes everything (~25 files/s observed; the unit allows up to 4 h for it);
+  later runs finish in seconds.
+- On completion it POSTs `/api/schedule/refresh`, so a running server drops its
+  schedule cache and re-reads the database **live — no restart, viewers
+  uninterrupted**. New media shows up in the guide within a day, or immediately
+  if the service is triggered by hand (`systemctl start whatson-index.service`).
+- To force a full re-probe (e.g. files replaced in place):
+  ```bash
+  sudo -u whatson /opt/whatson/current/whatson \
+      --config /etc/whatson/channels.yaml --index-only --index-full --web-port 0
+  ```
+
+## Interacting with a running server
+
+- **Health / which release is live:**
+  ```bash
+  curl -fs http://<host>:3000/health
+  # {"status":"ok","active_streams":N,"channels":N,"version":"<git-describe>"}
+  ```
+  `version` identifies the running release; `active_streams` is what the deploy
+  viewer guard reads.
+- **Logs:** `journalctl -u whatson -f` (and `-u whatson-index` for indexing).
+- **What's deployed:** `readlink /opt/whatson/current`, cross-checked against the
+  `/health` `version`.
+- **Config changes:** edit `/etc/whatson/channels.yaml` and validate with
+  `--check-config`, or use the in-GUI channel builder (Config tab) — Save writes
+  the config (backed up and atomically replaced), Apply triggers the same
+  viewer-guarded self-restart to load it. Config and the database live outside
+  the release tree, so deploys and rollbacks never touch them.
+
+## Host-specific operator notes
+
+This document is intentionally generic. Specifics for a given deployment — the
+exact host, media mounts, channel lineup, and change history — belong in a local
+operator note kept with the checkout rather than in the repository, so this file
+stays portable.
 
 ## Toward an AUR package (future — not yet published)
 
