@@ -169,6 +169,8 @@ pub fn get_global_config() -> AppConfig {
 pub fn Home() -> Element {
     // Fetch channels from the backend API
     let channels_resource = use_resource(api::get_channels);
+    // #134: native-client artifacts the server offers for download
+    let clients_resource = use_resource(api::get_clients);
     // #68: top-level context read (hook discipline — see ShellPlayer)
     let kid = use_context::<Signal<KidMode>>();
 
@@ -222,6 +224,19 @@ pub fn Home() -> Element {
                             to: Route::Player { channel: String::new() },
                             class: "btn btn-secondary",
                             "Open Player"
+                        }
+                        // #134: native-client downloads — shown only when the
+                        // server has artifacts staged. Re-downloading after a
+                        // server upgrade is the update pathway.
+                        if let Some(Ok(clients)) = clients_resource.read().as_ref() {
+                            for c in clients.iter() {
+                                a {
+                                    class: "btn btn-secondary",
+                                    href: "{api::api_base_url()}/clients/{c.filename}",
+                                    title: "whatson-desktop {c.version} ({c.os}/{c.arch})",
+                                    "Get Native Client ({c.os})"
+                                }
+                            }
                         }
                     }
                 }

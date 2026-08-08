@@ -8,6 +8,7 @@
 pub mod admin;
 pub mod api;
 pub mod browse;
+pub mod clients;
 pub mod config_api;
 pub mod handlers;
 pub mod queue;
@@ -126,6 +127,8 @@ fn create_router(state: AppState) -> Router {
         // #105: client-side player diagnostics -> journal (watch surface;
         // it must work for any viewer whose player needs to narrate)
         .route("/api/queue/diag", axum::routing::post(queue::diag))
+        .route("/api/clients", get(clients::list_clients))
+        .route("/clients/:filename", get(clients::download_client))
         .route("/api/stream/:channel_id", get(streaming::stream_channel))
         // Direct Play: raw original file bytes (range-supported) for the native
         // client's player — no transcode. Watch surface, ungated like /api/stream.
