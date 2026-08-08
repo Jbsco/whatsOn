@@ -1093,7 +1093,8 @@ main.config {
    Playlist Queue page
    ───────────────────────────────────────────────────────────── */
 .queue-page {
-    max-width: 1100px;
+    /* Wide enough that the player column reaches guide-panel scale. */
+    max-width: 1500px;
     margin: 0 auto;
     padding: 1rem 1.5rem 3rem;
 }

@@ -43,6 +43,10 @@ enum Cmd {
     Subs {
         sel: Option<Option<i64>>,
     },
+    /// A keyboard key, in mpv key-name form.
+    Key {
+        name: String,
+    },
 }
 
 static COMMANDS: Mutex<VecDeque<Cmd>> = Mutex::new(VecDeque::new());
@@ -171,8 +175,33 @@ pub fn attach(window: &dioxus::desktop::tao::window::Window) {
         gtk::gdk::EventMask::POINTER_MOTION_MASK
             | gtk::gdk::EventMask::BUTTON_PRESS_MASK
             | gtk::gdk::EventMask::BUTTON_RELEASE_MASK
-            | gtk::gdk::EventMask::SCROLL_MASK,
+            | gtk::gdk::EventMask::SCROLL_MASK
+            | gtk::gdk::EventMask::KEY_PRESS_MASK,
     );
+    area.set_can_focus(true);
+    // Keyboard → mpv (mpv's default bindings: space = pause, ESC = leave
+    // fullscreen, arrows = seek on VOD…). The widget takes focus on click;
+    // clicking back into the page returns focus to the webview.
+    area.connect_key_press_event(|_, ev| {
+        let name = ev
+            .keyval()
+            .name()
+            .map(|n| match n.as_str() {
+                "space" => "SPACE".to_string(),
+                "Escape" => "ESC".to_string(),
+                "Return" => "ENTER".to_string(),
+                "Left" => "LEFT".to_string(),
+                "Right" => "RIGHT".to_string(),
+                "Up" => "UP".to_string(),
+                "Down" => "DOWN".to_string(),
+                other => other.to_string(),
+            })
+            .unwrap_or_default();
+        if !name.is_empty() {
+            COMMANDS.lock().unwrap().push_back(Cmd::Key { name });
+        }
+        gtk::glib::Propagation::Stop
+    });
     area.connect_motion_notify_event(|area, ev| {
         let (x, y) = ev.position();
         let sc = area.scale_factor() as f64;
@@ -182,7 +211,8 @@ pub fn attach(window: &dioxus::desktop::tao::window::Window) {
         });
         gtk::glib::Propagation::Proceed
     });
-    area.connect_button_press_event(|_, _| {
+    area.connect_button_press_event(|area, _| {
+        area.grab_focus();
         COMMANDS
             .lock()
             .unwrap()
@@ -446,6 +476,9 @@ fn apply(mpv: &mut libmpv2::Mpv, cmd: Cmd) {
                 let _ = mpv.set_property("aid", "auto");
             }
         },
+        Cmd::Key { name } => {
+            let _ = mpv.command("keypress", &[&name]);
+        }
         Cmd::Subs { sel } => match sel {
             None => {
                 let _ = mpv.set_property("sid", "auto");
