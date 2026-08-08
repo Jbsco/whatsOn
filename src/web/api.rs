@@ -72,15 +72,25 @@ pub struct HealthResponse {
     pub channels: usize,
     /// Build identity (git describe) — which release is actually running.
     pub version: &'static str,
+    /// #163: indexed library size, read from the media cache so health never
+    /// forces a DB load (None until the cache first fills).
+    pub library_items: Option<usize>,
+    /// #163: most recent index write (RFC3339).
+    pub library_indexed_at: Option<String>,
 }
 
-/// Health endpoint (unauthenticated, cheap). Reports active stream sessions.
+/// Health endpoint (unauthenticated, cheap). Reports active stream sessions
+/// plus the library diagnostics the home status section shows (#163).
 pub async fn health(State(state): State<AppState>) -> Json<HealthResponse> {
+    let library_items = state.media_cache.read().await.as_ref().map(|m| m.len());
+    let library_indexed_at = state.db.latest_indexed_at().await.ok().flatten();
     Json(HealthResponse {
         status: "ok",
         active_streams: state.active_stream_count(),
         channels: state.config.channels.len(),
         version: crate::BUILD_VERSION,
+        library_items,
+        library_indexed_at,
     })
 }
 

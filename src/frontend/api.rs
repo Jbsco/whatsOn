@@ -701,6 +701,38 @@ pub async fn get_clients() -> Result<Vec<ClientDownload>, ApiError> {
         .map_err(|e| ApiError::Parse(e.to_string()))
 }
 
+/// Server health snapshot: liveness plus the status diagnostics the home
+/// page shows (#163). The library fields are absent on older servers.
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct HealthInfo {
+    pub status: String,
+    pub active_streams: usize,
+    pub channels: usize,
+    pub version: String,
+    #[serde(default)]
+    pub library_items: Option<usize>,
+    #[serde(default)]
+    pub library_indexed_at: Option<String>,
+}
+
+/// Fetch the server's health snapshot.
+pub async fn get_health() -> Result<HealthInfo, ApiError> {
+    let client = reqwest::Client::new();
+    let url = format!("{}/health", api_base_url());
+    let response = client
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| ApiError::Request(e.to_string()))?;
+    if !response.status().is_success() {
+        return Err(ApiError::Request(format!("status: {}", response.status())));
+    }
+    response
+        .json::<HealthInfo>()
+        .await
+        .map_err(|e| ApiError::Parse(e.to_string()))
+}
+
 /// Start or pause queue playback (#59). `playing = true` anchors the clock at
 /// press time; `false` freezes it, retaining the head's position.
 pub async fn queue_set_playing(playing: bool) -> Result<(), ApiError> {

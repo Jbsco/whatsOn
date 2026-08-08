@@ -206,6 +206,15 @@ impl MediaDatabase {
         Ok(count)
     }
 
+    /// Most recent index write (RFC3339): the library's last-indexed
+    /// timestamp for status reporting (#163). None on an empty table.
+    pub async fn latest_indexed_at(&self) -> crate::Result<Option<String>> {
+        let latest: Option<String> = sqlx::query_scalar("SELECT MAX(indexed_at) FROM media_items")
+            .fetch_one(&self.pool)
+            .await?;
+        Ok(latest)
+    }
+
     /// All indexed file paths (cheap — used for incremental index skip/prune)
     pub async fn get_all_paths(&self) -> crate::Result<Vec<String>> {
         let paths: Vec<String> = sqlx::query_scalar("SELECT path FROM media_items")

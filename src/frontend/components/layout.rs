@@ -69,10 +69,20 @@ pub fn Header() -> Element {
     // #66: admin tabs are hidden off-network — a reflection of the server's
     // 403 on the mutating API, not the enforcement itself.
     let is_admin = use_context::<Signal<IsAdmin>>()().0;
+    // #166: update-availability asterisk on the brand, visible from any
+    // screen (the home page carries the details and the update button).
+    let update = use_context::<Signal<crate::frontend::UpdateAvailable>>()().0;
 
     rsx! {
         header {
-            Link { to: Route::Home {}, class: "brand", h1 { "whatsOn" } }
+            Link { to: Route::Home {}, class: "brand",
+                h1 {
+                    "whatsOn"
+                    if update {
+                        span { class: "brand-update", title: "Update available", "*" }
+                    }
+                }
+            }
             // The blank space between the brand and the nav doubles as the
             // window drag region on the native client (#142).
             div {

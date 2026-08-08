@@ -67,6 +67,14 @@ pub struct ShellPlayerState {
     pub channel: Option<String>,
 }
 
+/// #166: a newer build than this one is available. Native: the server offers
+/// a client artifact whose version differs from the running build. Web: the
+/// server's version differs from the bundle's baked identity (a stale tab
+/// after a deploy, #119). Shown as the brand asterisk on every screen and in
+/// the home status section.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct UpdateAvailable(pub bool);
+
 /// Main App component with routing
 #[component]
 pub fn App() -> Element {
@@ -93,6 +101,32 @@ pub fn App() -> Element {
             if v.as_str() == Some("1") {
                 kid_boot.set(KidMode(true));
             }
+        }
+    });
+    // #166: update availability, polled slowly and visible from any screen
+    // (brand asterisk). Native compares the server's offered client artifact
+    // to the running build; web compares the server's version to the
+    // bundle's baked identity (stale tab after a deploy, #119).
+    let mut update_boot = use_context_provider(|| Signal::new(UpdateAvailable(false)));
+    use_future(move || async move {
+        loop {
+            let behind = if cfg!(target_arch = "wasm32") {
+                api::get_health()
+                    .await
+                    .ok()
+                    .map(|h| h.version != crate::BUILD_VERSION)
+                    .unwrap_or(false)
+            } else {
+                api::get_clients()
+                    .await
+                    .ok()
+                    .and_then(|c| c.first().map(|a| a.version != crate::BUILD_VERSION))
+                    .unwrap_or(false)
+            };
+            if update_boot.peek().0 != behind {
+                update_boot.set(UpdateAvailable(behind));
+            }
+            platform::sleep_secs(60).await;
         }
     });
 
@@ -193,6 +227,69 @@ pub fn Home() -> Element {
     let update_status = use_signal(String::new);
     // #68: top-level context read (hook discipline — see ShellPlayer)
     let kid = use_context::<Signal<KidMode>>();
+    // #163: server health + round-trip latency, polled while Home is shown.
+    let mut health = use_signal(|| Option::<Result<(api::HealthInfo, i64), String>>::None);
+    use_future(move || async move {
+        loop {
+            let t0 = Utc::now();
+            let res = api::get_health().await;
+            let ms = (Utc::now() - t0).num_milliseconds();
+            health.set(Some(res.map(|h| (h, ms)).map_err(|e| e.to_string())));
+            platform::sleep_secs(5).await;
+        }
+    });
+    // #166: shared update-availability (also drives the brand asterisk)
+    let update_avail = use_context::<Signal<UpdateAvailable>>();
+
+    // #163: status rows precomputed as plain strings. Lights are binary:
+    // green = reachable / index fresh (48h), grey otherwise.
+    let (srv_light, srv_text, streams_row, lib_row) = match health.read().as_ref() {
+        Some(Ok((h, ms))) => {
+            let lib_n = h
+                .library_items
+                .map(|n| n.to_string())
+                .unwrap_or_else(|| "?".to_string());
+            let lib = match h
+                .library_indexed_at
+                .as_deref()
+                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+            {
+                Some(t) => {
+                    let fresh = Utc::now()
+                        .signed_duration_since(t.with_timezone(&Utc))
+                        .num_hours()
+                        < 48;
+                    (
+                        if fresh {
+                            "status-light ok"
+                        } else {
+                            "status-light"
+                        },
+                        format!(
+                            "Library {} items · indexed {}",
+                            lib_n,
+                            t.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M")
+                        ),
+                    )
+                }
+                None => (
+                    "status-light",
+                    format!("Library {} items · index time unknown", lib_n),
+                ),
+            };
+            (
+                "status-light ok",
+                format!("Server {} · {} ms", h.version, ms),
+                Some(format!(
+                    "{} active stream(s) · {} channels",
+                    h.active_streams, h.channels
+                )),
+                Some(lib),
+            )
+        }
+        Some(Err(_)) => ("status-light", "Server unreachable".to_string(), None, None),
+        None => ("status-light", "Checking server…".to_string(), None, None),
+    };
 
     rsx! {
         Layout {
@@ -232,19 +329,46 @@ pub fn Home() -> Element {
 
                 section {
                     class: "quick-actions",
-                    h3 { "Quick Actions" }
+                    h3 { "Status" }
+                    // #163: diagnostics replace the redundant navigation
+                    // buttons (the header tabs and the channel grid above
+                    // already reach every page).
+                    div {
+                        class: "status-rows",
+                        div {
+                            class: "status-row",
+                            span { class: "{srv_light}" }
+                            span { "{srv_text}" }
+                        }
+                        if let Some(t) = streams_row {
+                            div {
+                                class: "status-row",
+                                span { class: "status-light spacer" }
+                                span { "{t}" }
+                            }
+                        }
+                        if let Some((l, t)) = lib_row {
+                            div {
+                                class: "status-row",
+                                span { class: "{l}" }
+                                span { "{t}" }
+                            }
+                        }
+                        // #166/#119: a stale browser tab learns it is behind
+                        // (the native client has the update button below).
+                        if cfg!(target_arch = "wasm32") && update_avail().0 {
+                            div {
+                                class: "status-row",
+                                span { class: "status-light spacer" }
+                                span {
+                                    class: "status-update",
+                                    "A newer build is live on the server: hard-refresh this page to update"
+                                }
+                            }
+                        }
+                    }
                     div {
                         class: "action-buttons",
-                        Link {
-                            to: Route::Guide {},
-                            class: "btn btn-primary",
-                            "View Channel Guide"
-                        }
-                        Link {
-                            to: Route::Player { channel: String::new() },
-                            class: "btn btn-secondary",
-                            "Open Player"
-                        }
                         // #134: native-client downloads — shown only when the
                         // server has artifacts staged. Re-downloading after a
                         // server upgrade is the update pathway. The NATIVE
@@ -959,18 +1083,9 @@ pub fn Queue() -> Element {
                 div {
                     class: "queue-header",
                     h2 { "Playlist Queue" }
-                    button {
-                        class: "btn btn-small",
-                        onclick: move |_| {
-                            shell.write().channel = Some("queue".to_string());
-                        },
-                        "▶ Preview here"
-                    }
-                    Link {
-                        to: Route::Player { channel: "queue".to_string() },
-                        class: "btn btn-small",
-                        "Watch fullscreen ▶"
-                    }
+                    // #164: no preview/fullscreen buttons; the page auto-tunes
+                    // the persistent player into its slot, and fullscreen is an
+                    // in-player control on both clients.
                 }
                 p {
                     class: "queue-note",
