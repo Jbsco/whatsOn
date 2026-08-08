@@ -149,6 +149,12 @@ Icon=whatson
 Terminal=false
 Categories=AudioVideo;Video;
 DESKTOP
+# Refresh menu/icon caches — without this the menu keeps showing the stale
+# entry (KDE sycoca and the icon-theme cache do not re-read on change).
+command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$APPS" 2>/dev/null || true
+command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -f -t "$HOME/.local/share/icons/hicolor" 2>/dev/null || true
+command -v kbuildsycoca6 >/dev/null 2>&1 && kbuildsycoca6 >/dev/null 2>&1 || true
+command -v kbuildsycoca5 >/dev/null 2>&1 && kbuildsycoca5 >/dev/null 2>&1 || true
 command -v mpv >/dev/null 2>&1 || echo "NOTE: mpv not found — install it (pacman -S mpv | apt install mpv)"
 case ":$PATH:" in *":$HOME/.local/bin:"*) : ;; *) echo "NOTE: $HOME/.local/bin is not in PATH" ;; esac
 echo "==> installed whatson-desktop $VERSION -> $HOME/.local/bin/whatson-desktop"
