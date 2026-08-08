@@ -234,21 +234,19 @@ The native player matches the web client's persistent, embedded player:
   positioner tracks the HTML player (reposition on scroll/resize/mutation; hide
   and pause when no slot is present; resume when one reappears). One player
   instance lives for the app's duration, so it persists across tab/route changes.
-- **Overlay controls — a fading, resizing, in-video overlay, two ways.**
-  (a) mpv's built-in on-screen controller (`--osc`, or the `uosc` script for a
-  modern look): play/pause, seek bar, volume, fullscreen, drawn on the player's
-  own surface, **auto-hiding when the cursor is idle** and **scaling with the
-  surface**. This is the direct analog of the browser's native `<video>` controls
-  the web client uses — parity by construction, and it needs no compositing or
-  refactor. (b) whatsOn-styled HTML/CSS controls composited over the video for an
-  exact design-language match, via Dioxus 0.7's transparent child-window layering
-  (the webview transparent above the video base layer) — more integration
-  (transparency + click hit-testing), a bounded addition rather than a rewrite,
-  and it exceeds the web client (which uses generic native controls). Either way
-  the Dioxus shell bar around the slot keeps channel select, now-playing, track
-  dropdowns, and expand/stop. Fade-on-idle and smooth scaling come from the
-  player/overlay; the only tracking subtlety is the video surface following the
-  HTML slot rectangle during fast scroll/resize (§7).
+- **Overlay controls — mpv's OSC.** The in-video controls are mpv's built-in
+  on-screen controller (`--osc`, or the `uosc` script for a modern look):
+  play/pause, seek bar, volume, fullscreen, drawn on the player's own surface,
+  **auto-hiding when the cursor is idle** and **scaling with the surface**. This
+  is the direct analog of the browser's native `<video>` controls the web client
+  uses — parity with no compositing or refactor. A whatsOn-styled HTML/CSS
+  overlay composited over the video (via Dioxus 0.7's transparent child-window
+  layering) is held as a **future extension** — a bounded addition, not a
+  rewrite — to pursue only if a specific control or design need arises that the
+  OSC cannot meet. Either way the Dioxus shell bar around the slot keeps channel
+  select, now-playing, track dropdowns, and expand/stop. Fade-on-idle and smooth
+  scaling come from the OSC; the only tracking subtlety is the video surface
+  following the HTML slot rectangle during fast scroll/resize (§7).
 - **Seek bar by content.** The queue is VOD → full seek bar (drag = mpv seek).
   Channels are broadcast/wall-clock → seek suppressed, matching the browser
   (which has no channel seek).
@@ -390,17 +388,18 @@ selected.
 ---
 
 ## 7. Risks & non-goals
-- **Embedding approach is a deliberate choice (Phase 0 spike), not a blocker.**
-  A native, persistent, hardware-decoded video layer under a UI is solved in
-  comparable systems (Plex, Jellyfin); the seam (§4.2) is backend-agnostic, so
-  the choice — overlay window, libmpv/GStreamer render-to-texture, or a wgpu
-  composite (§4.4) — is a selection, not a rewrite. The overlay-window baseline
-  ships regardless; the render-to-texture paths are the higher-fidelity targets.
-  Known wrinkles to weigh in the spike: an overlay window's scroll-tracking and
-  z-order (HTML can't draw over it), and Wayland embedding (XWayland or a
-  separate window). Staged: prove playback (Phase 2) before embedding (Phase 3).
-- **The mpv event loop** — separating asynchronous event lines from command
-  replies on one IPC socket — is the trickiest new backend code.
+- **Embedding is a selected, solved approach (`native-player-backend.md`), not a
+  blocker.** A native, persistent, hardware-decoded video layer under a UI is
+  solved in comparable systems (Plex, Jellyfin). libmpv renders into an app-owned
+  GL surface layered with the webview and tracked to the slot; the seam (§4.2)
+  stays backend-agnostic. Real wrinkles: the surface tracking the slot rectangle
+  during fast scroll (best-effort), z-order (HTML can't draw over the video
+  region), and Wayland/driver EGL edges. Staged: prove playback (Phase 2) before
+  embedding (Phase 3).
+- **Backend integration.** libmpv's in-process client API supplies
+  command/property/event access directly, so the render loop and surface
+  compositing are the main integration work; the subprocess fallback's
+  socket-event-loop concern applies only if that path is used.
 - **LAN bandwidth for 4K60.** Direct Play needs the link to carry the file's
   bitrate; wired gigabit is ample. The optional transcode path covers a link that
   cannot.
@@ -424,7 +423,9 @@ selected.
 - Bytes come from the server by HTTP Direct Play of the original file; the source
   is never degraded. HDR is passed through and rendered for the display.
 - The player is embedded in the page and persists across tabs, with mpv OSC
-  overlay controls; the queue has a VOD seek bar, channels have none.
+  overlay controls (fading, resizing); the queue has a VOD seek bar, channels
+  have none. A whatsOn-branded HTML overlay is a future extension only if a need
+  arises the OSC cannot meet.
 - The web transcode path (`/api/stream`) is available only as an optional,
   non-default per-client toggle.
 - Target platforms: Linux (Manjaro/Arch, Ubuntu) and Windows 10.
