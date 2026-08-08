@@ -66,7 +66,7 @@ jobs:
           key: clients
 
       - name: System deps (gtk/webkit for the desktop build, libmpv, clang)
-        run: sudo apt-get update -q && sudo apt-get install -y -q libgtk-3-dev libwebkit2gtk-4.1-dev libxdo-dev libmpv-dev clang
+        run: sudo apt-get update -q && sudo apt-get install -y -q libgtk-3-dev libwebkit2gtk-4.1-dev libxdo-dev libmpv-dev clang llvm lld
 
       - name: Cache cargo-xwin
         id: cache-xwin
