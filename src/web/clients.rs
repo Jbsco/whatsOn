@@ -155,6 +155,15 @@ command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$
 command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -f -t "$HOME/.local/share/icons/hicolor" 2>/dev/null || true
 command -v kbuildsycoca6 >/dev/null 2>&1 && kbuildsycoca6 >/dev/null 2>&1 || true
 command -v kbuildsycoca5 >/dev/null 2>&1 && kbuildsycoca5 >/dev/null 2>&1 || true
+# Sanity: the binary must at least start on THIS system. A client built on a
+# different distro can fail on library versions; a menu launch dies silently,
+# so surface the loader's complaint here instead.
+if ! "$HOME/.local/bin/whatson-desktop" --help >/dev/null 2>&1; then
+    echo "WARNING: the installed binary does not run on this system:"
+    "$HOME/.local/bin/whatson-desktop" --help 2>&1 | head -3 | sed 's/^/    /'
+    command -v ldd >/dev/null 2>&1 && ldd "$HOME/.local/bin/whatson-desktop" 2>/dev/null | grep "not found" | sed 's/^/    /'
+    echo "    (commonly: mpv/libmpv not installed, or an older glibc than the build host)"
+fi
 command -v mpv >/dev/null 2>&1 || echo "NOTE: mpv not found — install it (pacman -S mpv | apt install mpv)"
 case ":$PATH:" in *":$HOME/.local/bin:"*) : ;; *) echo "NOTE: $HOME/.local/bin is not in PATH" ;; esac
 echo "==> installed whatson-desktop $VERSION -> $HOME/.local/bin/whatson-desktop"

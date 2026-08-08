@@ -85,15 +85,10 @@ fn main() {
         println!("whatsOn Desktop - client of {}", url);
         let _guard = rt.enter();
         launch_app_with_config(frontend_config);
-        eprintln!(
-            "[close] event loop returned {:?}",
-            std::time::SystemTime::now()
-        ); // TEMP close-probe
         drop(_guard);
         // Pure client: nothing on the runtime needs a graceful drain, so
         // shut down immediately instead of holding the close for seconds.
         rt.shutdown_background();
-        eprintln!("[close] runtime down {:?}", std::time::SystemTime::now()); // TEMP close-probe
         return;
     }
 
