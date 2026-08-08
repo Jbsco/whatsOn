@@ -134,6 +134,9 @@ curl -fsSL "$SERVER/clients/$FILE" -o "$TMP/client.tar.gz"
 tar xzf "$TMP/client.tar.gz" -C "$TMP"
 mkdir -p "$HOME/.local/bin"
 install -m 0755 "$TMP/whatson-desktop" "$HOME/.local/bin/whatson-desktop"
+ICONS="$HOME/.local/share/icons/hicolor/256x256/apps"
+mkdir -p "$ICONS"
+[ -f "$TMP/whatson.png" ] && install -m 0644 "$TMP/whatson.png" "$ICONS/whatson.png"
 APPS="$HOME/.local/share/applications"
 mkdir -p "$APPS"
 cat > "$APPS/whatson-desktop.desktop" <<DESKTOP
@@ -142,6 +145,7 @@ Type=Application
 Name=whatsOn
 Comment=whatsOn native client (server: $SERVER)
 Exec=$HOME/.local/bin/whatson-desktop --server-url $SERVER
+Icon=whatson
 Terminal=false
 Categories=AudioVideo;Video;
 DESKTOP
@@ -168,6 +172,8 @@ $Shell = New-Object -ComObject WScript.Shell
 $Lnk = $Shell.CreateShortcut((Join-Path $Menu "whatsOn.lnk"))
 $Lnk.TargetPath = Join-Path $Dest "whatson-desktop.exe"
 $Lnk.Arguments = "--server-url $Server"
+$Ico = Join-Path $Dest "whatson.ico"
+if (Test-Path $Ico) { $Lnk.IconLocation = $Ico }
 $Lnk.Save()
 Write-Host "==> installed to $Dest (Start Menu: whatsOn; server $Server)"
 "#;
