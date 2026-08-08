@@ -1411,9 +1411,11 @@ main.config {
     max-height: 540px;
 }
 .queue-player-slot {
+    /* Roughly the guide panel's scale — the player (and its on-screen
+       controls) render into this slot, so its size sets theirs. */
     width: 100%;
-    aspect-ratio: 16 / 10;
-    max-height: 360px;
+    aspect-ratio: 16 / 9;
+    max-height: 640px;
     margin-bottom: 0.75rem;
 }
 
