@@ -66,6 +66,13 @@ static FS_ACTIVE: AtomicBool = AtomicBool::new(false);
 /// Rising-edge end-of-file flag; the UI consumes it to drive queue advance
 /// (and channel re-resolve when a file runs short of its block).
 static EOF_SEEN: AtomicBool = AtomicBool::new(false);
+/// #165: playback suspended because the current page has no video slot
+/// (Home, Config). The UI's watcher sets this before stopping and clears it
+/// on resume; the EOF/boundary drivers hold off while it is set.
+static SUSPENDED: AtomicBool = AtomicBool::new(false);
+/// Last observed playback position (seconds), polled with the property batch
+/// in the tick — the resume path reopens the queue at this offset.
+static TIME_POS: Mutex<f64> = Mutex::new(0.0);
 
 /// Update the video slot rectangle (from the UI's #player-slot observer).
 pub fn set_slot(rect: Option<(i32, i32, i32, i32)>) {
@@ -97,6 +104,33 @@ pub fn set_subs(sel: Option<Option<i64>>) {
 /// Consume the end-of-file edge, if one occurred since the last call.
 pub fn take_eof() -> bool {
     EOF_SEEN.swap(false, Ordering::AcqRel)
+}
+
+/// Whether the current page reports a video slot.
+pub fn slot_present() -> bool {
+    SLOT.lock().unwrap().is_some()
+}
+
+/// Whether mpv-requested fullscreen is active (the surface covers the window
+/// regardless of slot reports).
+pub fn fs_active() -> bool {
+    FS_ACTIVE.load(Ordering::Acquire)
+}
+
+/// #165: mark playback suspended for a slotless page (or clear it).
+pub fn set_suspended(v: bool) {
+    SUSPENDED.store(v, Ordering::Release);
+}
+
+/// #165: whether playback is suspended for a slotless page.
+pub fn suspended() -> bool {
+    SUSPENDED.load(Ordering::Acquire)
+}
+
+/// Last observed playback position in seconds (frozen across a stop, so the
+/// suspend path can snapshot it).
+pub fn position_secs() -> f64 {
+    *TIME_POS.lock().unwrap()
 }
 
 /// Queue a stop.
@@ -319,6 +353,11 @@ pub fn attach(window: &dioxus::desktop::tao::window::Window) {
                         EOF_SEEN.store(true, Ordering::Release);
                     }
                     last_eof.set(eof);
+                    // Playback position for the suspend/resume path (#165);
+                    // unavailable (stopped/idle) keeps the last snapshot.
+                    if let Ok(t) = mpv.get_property::<f64>("time-pos") {
+                        *TIME_POS.lock().unwrap() = t;
+                    }
                 }
             }
         }

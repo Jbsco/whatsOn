@@ -21,6 +21,11 @@ use dioxus::prelude::*;
 /// Stable DOM id for the one true video element
 pub const SHELL_VIDEO_ID: &str = "shell-video";
 
+/// #165: resume target saved when native playback is suspended on a slotless
+/// page — (channel, media id, playhead seconds).
+#[cfg(all(feature = "desktop", feature = "native-embed", target_os = "linux"))]
+static NP_RESUME: std::sync::Mutex<Option<(String, String, f64)>> = std::sync::Mutex::new(None);
+
 /// The persistent player. Rendered once by the AppShell layout.
 #[component]
 pub fn ShellPlayer() -> Element {
@@ -200,6 +205,11 @@ pub fn ShellPlayer() -> Element {
             async move {
                 loop {
                     platform::sleep_millis(500).await;
+                    // #165: suspended for a slotless page — a lingering EOF
+                    // edge from just before the stop must not retune.
+                    if crate::player::embed::suspended() {
+                        continue;
+                    }
                     if crate::player::embed::take_eof() {
                         let ch = shell.read().channel.clone();
                         if let (Some(ch), Some(p)) = (ch, np.clone()) {
@@ -217,6 +227,78 @@ pub fn ShellPlayer() -> Element {
                 }
             }
         });
+        // #165: a slotless page (Home, Config) should hold no stream at all.
+        // Hiding the surface is not pausing — mpv kept decoding and playing
+        // audio, and the Direct Play connection stayed open. After a short
+        // grace (route transitions pass through a no-slot instant), save the
+        // playhead and stop: the connection closes, so the viewer count
+        // drops. When a slot returns, channels rejoin at the wall clock and
+        // the queue resumes at the saved position (fresh tune at the server
+        // anchor if the head moved while away).
+        let np_slot_watch = native_player.clone();
+        use_future(move || {
+            let np = np_slot_watch.clone();
+            async move {
+                let mut gone: u32 = 0;
+                loop {
+                    platform::sleep_millis(500).await;
+                    let surface =
+                        crate::player::embed::slot_present() || crate::player::embed::fs_active();
+                    let ch = shell.read().channel.clone();
+                    let Some(ch) = ch else {
+                        gone = 0;
+                        crate::player::embed::set_suspended(false);
+                        NP_RESUME.lock().unwrap().take();
+                        continue;
+                    };
+                    if surface {
+                        gone = 0;
+                        if crate::player::embed::suspended() {
+                            crate::player::embed::set_suspended(false);
+                            let resume = NP_RESUME.lock().unwrap().take();
+                            if let Some(p) = np.clone() {
+                                let base = api::api_base_url();
+                                if let Some((sch, sid, pos)) = resume {
+                                    if sch == ch && ch == "queue" {
+                                        // Head unchanged → resume the client-
+                                        // owned playhead exactly.
+                                        let same = api::get_queue()
+                                            .await
+                                            .ok()
+                                            .and_then(|q| q.current)
+                                            .map(|c| c.uid.to_string() == sid)
+                                            .unwrap_or(false);
+                                        if same {
+                                            np_media_id.set(sid);
+                                            p.play(format!("{base}/api/raw/queue"), pos, false);
+                                            continue;
+                                        }
+                                    }
+                                }
+                                tune_native(&p, &base, &ch, np_media_id, true).await;
+                            }
+                        }
+                        continue;
+                    }
+                    if crate::player::embed::suspended() || np_media_id.read().is_empty() {
+                        continue;
+                    }
+                    gone += 1;
+                    if gone >= 3 {
+                        gone = 0;
+                        *NP_RESUME.lock().unwrap() = Some((
+                            ch.clone(),
+                            np_media_id.read().clone(),
+                            crate::player::embed::position_secs(),
+                        ));
+                        crate::player::embed::set_suspended(true);
+                        if let Some(p) = np.clone() {
+                            p.stop();
+                        }
+                    }
+                }
+            }
+        });
     }
     #[cfg(feature = "native-player")]
     {
@@ -227,6 +309,13 @@ pub fn ShellPlayer() -> Element {
             let ch = shell.read().channel.clone();
             match ch {
                 Some(ch) => {
+                    // #165: while suspended on a slotless page the watcher
+                    // owns resume — a tune here would restart audio with no
+                    // surface. A channel changed while away is picked up by
+                    // the watcher's fresh tune on slot return.
+                    if native_suspended() {
+                        return;
+                    }
                     if let Some(p) = np_tune.clone() {
                         let base = api::api_base_url();
                         spawn(async move {
@@ -251,6 +340,11 @@ pub fn ShellPlayer() -> Element {
             async move {
                 loop {
                     platform::sleep_secs(5).await;
+                    // #165: no boundary re-tunes while suspended for a
+                    // slotless page (a block rollover would restart audio).
+                    if native_suspended() {
+                        continue;
+                    }
                     let ch = shell.read().channel.clone();
                     if let (Some(ch), Some(p)) = (ch, np_boundary.clone()) {
                         if ch == "queue" {
@@ -497,7 +591,7 @@ pub fn ShellPlayer() -> Element {
                             // clearing it here made it flash every cycle.
                             retry_count.set(retry_count().wrapping_add(1));
                             document::eval(&format!(
-                                "(function(){{var v=document.getElementById('{id}');if(!v||!v._reload||!v._channelId)return;if(v._channelId==='queue'&&Date.now()-(v._recoveredAt||0)<6000)return;var go=function(){{v._reload('{base}/api/stream/'+v._channelId+'?r='+Date.now()+(v._channelId==='queue'?('&start='+(v.currentTime||0)):''));}};if(v._channelId!=='queue'){{go();return;}}v._qWait=(v._qWait||0)+1;var my=v._qWait;(function check(){{if(v._qWait!==my||v._channelId!=='queue')return;fetch('{base}/api/queue').then(function(r){{return r.json();}}).then(function(j){{if(v._qWait!==my)return;if(j&&j.playing===false){{setTimeout(check,5000);return;}}go();}}).catch(function(){{if(v._qWait===my)go();}});}})();}})();",
+                                "(function(){{var v=document.getElementById('{id}');if(!v||!v._reload||!v._channelId||v._slotReleased)return;if(v._channelId==='queue'&&Date.now()-(v._recoveredAt||0)<6000)return;var go=function(){{v._reload('{base}/api/stream/'+v._channelId+'?r='+Date.now()+(v._channelId==='queue'?('&start='+(v.currentTime||0)):''));}};if(v._channelId!=='queue'){{go();return;}}v._qWait=(v._qWait||0)+1;var my=v._qWait;(function check(){{if(v._qWait!==my||v._channelId!=='queue')return;fetch('{base}/api/queue').then(function(r){{return r.json();}}).then(function(j){{if(v._qWait!==my)return;if(j&&j.playing===false){{setTimeout(check,5000);return;}}go();}}).catch(function(){{if(v._qWait===my)go();}});}})();}})();",
                                 id = SHELL_VIDEO_ID,
                                 base = api::api_base_url(),
                             ));
@@ -512,6 +606,20 @@ pub fn ShellPlayer() -> Element {
                 }
             }
         }
+    }
+}
+
+/// #165: whether native playback is suspended for a slotless page. Always
+/// false on the subprocess backend (no slot tracking there).
+#[cfg(feature = "native-player")]
+fn native_suspended() -> bool {
+    #[cfg(all(feature = "native-embed", target_os = "linux"))]
+    {
+        crate::player::embed::suspended()
+    }
+    #[cfg(not(all(feature = "native-embed", target_os = "linux")))]
+    {
+        false
     }
 }
 
@@ -1019,16 +1127,41 @@ fn shell_mount_js() -> String {
             if (box.style.display !== 'none') {{
                 box.style.display = 'none';
                 if (v._channelId && !v.paused) {{ v._slotPaused = true; v.pause(); }}
+                v._slotGoneAt = Date.now();
+            }}
+            // #165: a slotless page (Home, Config) should hold no stream at
+            // all — hidden+paused still keeps the server session open (a
+            // paused direct-src holds its transcode slot and the viewer
+            // count). After a grace that lets route transitions pass, tear
+            // the stream down; the slot's return reopens it below.
+            if (v._channelId && !v._slotReleased && v._slotGoneAt &&
+                Date.now() - v._slotGoneAt > 1500) {{
+                v._slotReleased = true;
+                v._resumeAt = v.currentTime || 0;
+                try {{ stopVod(); }} catch(e) {{}}
+                if (v._mseCleanup) {{ try {{ v._mseCleanup(); }} catch(e) {{}} v._mseCleanup = null; }}
+                useMSE = false;
+                v.pause();
+                v.removeAttribute('src');
+                v.load();
             }}
             return;
         }}
+        v._slotGoneAt = 0;
         var r = slot.getBoundingClientRect();
         box.style.display = 'flex';
         box.style.top = (r.top + window.scrollY) + 'px';
         box.style.left = (r.left + window.scrollX) + 'px';
         box.style.width = r.width + 'px';
         box.style.height = r.height + 'px';
-        if (v._slotPaused && v._channelId) {{
+        if (v._slotReleased && v._channelId) {{
+            // Channels rejoin at the wall clock; the queue resumes at the
+            // released playhead.
+            v._slotReleased = false;
+            v._slotPaused = false;
+            v._reload('{base_url}/api/stream/' + v._channelId + '?r=' + Date.now() +
+                (v._channelId === 'queue' ? ('&start=' + (v._resumeAt || 0)) : ''));
+        }} else if (v._slotPaused && v._channelId) {{
             v._slotPaused = false;
             v.play().catch(function(){{}});
         }}
@@ -1158,7 +1291,9 @@ fn shell_mount_js() -> String {
     // into a spurious MSE takeover, causing duplicate loads and errors).
     v._stalled = 0;
     setInterval(function() {{
-        if (!v._channelId || useMSE) return;
+        // #165: a released (slotless) element has no src by design — the
+        // takeover would reopen a stream on a page with no player.
+        if (!v._channelId || useMSE || v._slotReleased) return;
         if (v.readyState > 0) {{ v._stalled = 0; return; }}
         v._stalled += 1;
         if (v._stalled >= 16) {{
