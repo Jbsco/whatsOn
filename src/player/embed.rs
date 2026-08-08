@@ -42,7 +42,7 @@ static NEEDS_REDRAW: AtomicBool = AtomicBool::new(false);
 static ATTACHED: AtomicBool = AtomicBool::new(false);
 /// Slot rectangle (x, y, w, h in CSS/logical px, relative to the webview
 /// viewport) reported by the UI; None = no slot on the current page.
-static SLOT: Mutex<Option<((i32, i32, i32, i32), (i32, i32))>> = Mutex::new(None);
+static SLOT: Mutex<SlotReport> = Mutex::new(None);
 /// Current overlay allocation, updated natively on size-allocate — lets the
 /// tick scale the last reported slot rect DURING an interactive resize (the
 /// webview reports the new rect late; native scaling keeps the video glued,
@@ -107,6 +107,8 @@ fn get_proc_address(_ctx: &(), name: &str) -> *mut std::ffi::c_void {
 
 type MpvState = Rc<RefCell<Option<(libmpv2::Mpv, libmpv2::render::RenderContext)>>>;
 type SlotRect = Option<(i32, i32, i32, i32)>;
+/// A reported slot rect plus the overlay size at report time (scaling base).
+type SlotReport = Option<((i32, i32, i32, i32), (i32, i32))>;
 
 /// Attach the video widget to the app window (idempotent). Interim placement:
 /// a fixed-height strip at the top of the window's box; slot-rect tracking is
