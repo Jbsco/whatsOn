@@ -134,6 +134,14 @@ pub fn ShellPlayer() -> Element {
     // Native (mpv): tune by pointing mpv at the Direct Play URL and do NOT load
     // the webview <video> — decoding video in WebKitGTK is what wedges the main
     // thread (#137). Web: reload the persistent <video> element as before.
+    // #132: embedded player — attach the in-window video widget once.
+    #[cfg(all(feature = "desktop", feature = "native-embed", target_os = "linux"))]
+    {
+        let desktop = dioxus::desktop::window();
+        use_effect(move || {
+            crate::player::embed::attach(&desktop);
+        });
+    }
     #[cfg(feature = "native-player")]
     {
         // Tune on channel change: point mpv at the channel's Direct Play URL at

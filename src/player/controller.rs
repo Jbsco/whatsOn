@@ -12,6 +12,9 @@ use crate::player::mpv::MpvBackend;
 use tokio::sync::mpsc;
 
 /// Intents the UI sends to the player.
+/// (With the embedded player the channel is bypassed — commands route to the
+/// GTK-thread queue in `embed` — so this is unused under native-embed.)
+#[cfg_attr(all(feature = "native-embed", target_os = "linux"), allow(dead_code))]
 enum PlayerCommand {
     Play { source: String, offset_secs: f64 },
     Stop,
@@ -21,6 +24,7 @@ enum PlayerCommand {
 /// Dioxus effect); they are applied on the backend task.
 #[derive(Clone)]
 pub struct PlayerController {
+    #[cfg_attr(all(feature = "native-embed", target_os = "linux"), allow(dead_code))]
     tx: mpsc::UnboundedSender<PlayerCommand>,
 }
 
@@ -49,16 +53,32 @@ impl PlayerController {
         Self { tx }
     }
 
-    /// Play a source (URL or path) at an offset in seconds.
+    /// Play a source (URL or path) at an offset in seconds. With the embedded
+    /// player (Linux, native-embed) this routes to the in-window libmpv
+    /// surface; otherwise to the mpv subprocess backend.
     pub fn play(&self, source: String, offset_secs: f64) {
-        let _ = self.tx.send(PlayerCommand::Play {
-            source,
-            offset_secs,
-        });
+        #[cfg(all(feature = "native-embed", target_os = "linux"))]
+        {
+            crate::player::embed::play(source, offset_secs);
+        }
+        #[cfg(not(all(feature = "native-embed", target_os = "linux")))]
+        {
+            let _ = self.tx.send(PlayerCommand::Play {
+                source,
+                offset_secs,
+            });
+        }
     }
 
     /// Stop playback.
     pub fn stop(&self) {
-        let _ = self.tx.send(PlayerCommand::Stop);
+        #[cfg(all(feature = "native-embed", target_os = "linux"))]
+        {
+            crate::player::embed::stop();
+        }
+        #[cfg(not(all(feature = "native-embed", target_os = "linux")))]
+        {
+            let _ = self.tx.send(PlayerCommand::Stop);
+        }
     }
 }
