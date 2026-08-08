@@ -92,6 +92,14 @@ tokio-util = { version = "0.7", features = ["io", "rt"] }
 futures = "0.3"
 http = "1.0"
 
+# Linux-only: embedded native player (libmpv render API into a GtkGLArea in
+# the app window). Optional — activated by the native-embed feature.
+[target.'cfg(target_os = "linux")'.dependencies]
+libmpv2 = { version = "4", optional = true }
+gtk = { version = "0.18", optional = true }
+libloading = { version = "0.8", optional = true }
+gl = { version = "0.14", optional = true }
+
 # WASM-only dependencies
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 gloo-timers = { version = "0.3", features = ["futures"] }
@@ -104,6 +112,15 @@ futures = "0.3"
 default = []
 desktop = ["dioxus/desktop"]
 native-player = []
+# Embedded native player: video rendered by libmpv into a GL widget inside the
+# app window (Linux). Implies native-player; needs system libmpv to build.
+native-embed = [
+    "native-player",
+    "dep:libmpv2",
+    "dep:gtk",
+    "dep:libloading",
+    "dep:gl",
+]
 
 [lints.rust]
 unused_imports = "deny"

@@ -84,6 +84,32 @@ impl MpvBackend {
             "mpv IPC socket did not appear within 5 seconds",
         )))
     }
+
+    /// Start playback of a URL or path source, seeking to the given offset.
+    /// Like `play`, but takes a string source — e.g. an `http://…/api/raw/…`
+    /// Direct Play URL that mpv opens and decodes natively.
+    pub async fn play_url(&mut self, source: &str, offset_secs: f64) -> crate::Result<()> {
+        self.kill_existing().await;
+        let socket_arg = format!("--input-ipc-server={}", self.socket_path.display());
+        info!("Starting mpv: {} at offset {}s", source, offset_secs);
+        let child = Command::new("mpv")
+            .arg(&socket_arg)
+            .arg(format!("--start={}", offset_secs as i64))
+            .arg("--no-terminal")
+            .arg("--force-window=yes")
+            .arg(source)
+            .spawn()
+            .map_err(|e| {
+                crate::WhatsOnError::Io(std::io::Error::new(
+                    e.kind(),
+                    format!("Failed to spawn mpv: {}", e),
+                ))
+            })?;
+        self.process = Some(child);
+        self.wait_for_socket().await?;
+        debug!("mpv IPC socket connected");
+        Ok(())
+    }
 }
 
 impl PlayerBackend for MpvBackend {

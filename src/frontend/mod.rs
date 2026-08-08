@@ -76,6 +76,9 @@ pub fn App() -> Element {
     use_context_provider(|| Signal::new(ShellPlayerState::default()));
     // #63: builder draft survives navigation
     use_context_provider(|| Signal::new(ConfigDraft::default()));
+    // #132: provide the native player handle (desktop with native-player)
+    #[cfg(feature = "native-player")]
+    use_context_provider(|| GLOBAL_PLAYER.lock().unwrap().clone());
     // #66: probe whether this client is on an admin network (tab visibility)
     let mut admin_boot = use_context_provider(|| Signal::new(IsAdmin(true)));
     use_future(move || async move {
@@ -130,6 +133,13 @@ pub fn launch_app_with_config(config: AppConfig) {
         .unwrap_or_else(|| format!("http://localhost:{}", config.web_port));
     api::set_api_base_url(api_url);
 
+    // #132: native player — spawn the backend task now (we are inside the tokio
+    // runtime) and stash the handle for App() to provide via context.
+    #[cfg(feature = "native-player")]
+    {
+        *GLOBAL_PLAYER.lock().unwrap() = Some(crate::player::controller::PlayerController::spawn());
+    }
+
     // Store config in a global that's accessible to the app
     *GLOBAL_CONFIG.lock().unwrap() = Some(config);
 
@@ -144,6 +154,10 @@ pub fn launch_app() {
 /// Global configuration storage (initialized before Dioxus runtime)
 use std::sync::Mutex;
 static GLOBAL_CONFIG: Mutex<Option<AppConfig>> = Mutex::new(None);
+
+/// #132: native player handle, set at launch, provided to the app via context.
+#[cfg(feature = "native-player")]
+static GLOBAL_PLAYER: Mutex<Option<crate::player::controller::PlayerController>> = Mutex::new(None);
 
 /// Get the global config (call from within components using use_hook or similar)
 pub fn get_global_config() -> AppConfig {

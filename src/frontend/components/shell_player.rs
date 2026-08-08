@@ -43,6 +43,12 @@ pub fn ShellPlayer() -> Element {
     // use_context inside a per-item filter closure runs N times per render
     // and corrupts hook state; this exact miss shipped once).
     let kid = use_context::<Signal<crate::frontend::KidMode>>();
+    // #132: native player handle (desktop with native-player); absent on web.
+    #[cfg(feature = "native-player")]
+    let native_player = use_context::<Option<crate::player::controller::PlayerController>>();
+    // #132: media id currently playing natively, to detect block boundaries.
+    #[cfg(feature = "native-player")]
+    let mut np_media_id = use_signal(String::new);
 
     // #73: while tuned to the queue, poll the head's uid/duration and
     // mirror them onto the video element — the mount script's VOD MSE
@@ -124,8 +130,160 @@ pub fn ShellPlayer() -> Element {
         sub_override.set(None);
     });
 
-    // Drive the video element when the channel changes: same element, new
-    // stream via _reload (set up by the mount script below).
+    // Drive playback when the channel changes.
+    // Native (mpv): tune by pointing mpv at the Direct Play URL and do NOT load
+    // the webview <video> — decoding video in WebKitGTK is what wedges the main
+    // thread (#137). Web: reload the persistent <video> element as before.
+    // #132: embedded player — attach the in-window video widget once.
+    #[cfg(all(feature = "desktop", feature = "native-embed", target_os = "linux"))]
+    {
+        let desktop = dioxus::desktop::window();
+        use_effect(move || {
+            crate::player::embed::attach(&desktop);
+        });
+        // Slot reporting is PUSH-based: one persistent script observes
+        // #player-slot (ResizeObserver + resize/scroll/mutation + a 500ms
+        // backstop) and sends on CHANGE — polling round-trips lagged whole
+        // seconds during interactive resize.
+        use_future(move || async move {
+            loop {
+                let mut ev = document::eval(
+                    r#"(function(){
+    var last='';
+    function report(){
+        var s=document.getElementById('player-slot');
+        var v=null;
+        if(s){var r=s.getBoundingClientRect(); v=[r.x,r.y,r.width,r.height];}
+        var k=JSON.stringify(v);
+        if(k!==last){last=k;dioxus.send(v);}
+    }
+    var sched=false;
+    function onchange(){ if(sched)return; sched=true;
+        requestAnimationFrame(function(){sched=false;report();}); }
+    new ResizeObserver(onchange).observe(document.documentElement);
+    window.addEventListener('resize', onchange);
+    window.addEventListener('scroll', onchange, {passive:true, capture:true});
+    if(window.MutationObserver){
+        new MutationObserver(onchange).observe(document.body,{childList:true,subtree:true});
+    }
+    setInterval(report, 500);
+    report();
+})()"#,
+                );
+                while let Ok(v) = ev.recv::<serde_json::Value>().await {
+                    let rect = v.as_array().and_then(|a| {
+                        if a.len() == 4 {
+                            Some((
+                                a[0].as_f64()? as i32,
+                                a[1].as_f64()? as i32,
+                                a[2].as_f64()? as i32,
+                                a[3].as_f64()? as i32,
+                            ))
+                        } else {
+                            None
+                        }
+                    });
+                    crate::player::embed::set_slot(rect);
+                }
+                // eval channel died (e.g. page reload) — reinstall
+                platform::sleep_millis(500).await;
+            }
+        });
+    }
+    // #132: end-of-file drives the queue's only forward motion (and a channel
+    // re-resolve when a file runs short of its block).
+    #[cfg(all(feature = "desktop", feature = "native-embed", target_os = "linux"))]
+    {
+        let np_eof = native_player.clone();
+        use_future(move || {
+            let np = np_eof.clone();
+            async move {
+                loop {
+                    platform::sleep_millis(500).await;
+                    if crate::player::embed::take_eof() {
+                        let ch = shell.read().channel.clone();
+                        if let (Some(ch), Some(p)) = (ch, np.clone()) {
+                            let base = api::api_base_url();
+                            if ch == "queue" {
+                                if let Ok(q) = api::get_queue().await {
+                                    if let Some(c) = q.current {
+                                        let _ = api::advance_queue(c.uid).await;
+                                    }
+                                }
+                            }
+                            tune_native(&p, &base, &ch, np_media_id, true).await;
+                        }
+                    }
+                }
+            }
+        });
+    }
+    #[cfg(feature = "native-player")]
+    {
+        // Tune on channel change: point mpv at the channel's Direct Play URL at
+        // the live (clamped) offset. None → stop.
+        let np_tune = native_player.clone();
+        use_effect(move || {
+            let ch = shell.read().channel.clone();
+            match ch {
+                Some(ch) => {
+                    if let Some(p) = np_tune.clone() {
+                        let base = api::api_base_url();
+                        spawn(async move {
+                            tune_native(&p, &base, &ch, np_media_id, false).await;
+                        });
+                    }
+                }
+                None => {
+                    if let Some(p) = np_tune.clone() {
+                        p.stop();
+                    }
+                    np_media_id.set(String::new());
+                }
+            }
+        });
+        // Block-boundary advance: while tuned to a channel, re-tune when the
+        // current program changes (each block is a separate file — reopen the
+        // new one). Queue has its own semantics and is skipped here.
+        let np_boundary = native_player.clone();
+        use_future(move || {
+            let np_boundary = np_boundary.clone();
+            async move {
+                loop {
+                    platform::sleep_secs(5).await;
+                    let ch = shell.read().channel.clone();
+                    if let (Some(ch), Some(p)) = (ch, np_boundary.clone()) {
+                        if ch == "queue" {
+                            // Head watch: skip/remove/reorder/advance from any
+                            // client reflects here — and an emptied queue stops.
+                            if let Ok(q) = api::get_queue().await {
+                                let id = q
+                                    .current
+                                    .as_ref()
+                                    .map(|c| c.uid.to_string())
+                                    .unwrap_or_default();
+                                if id != *np_media_id.read() {
+                                    let base = api::api_base_url();
+                                    tune_native(&p, &base, &ch, np_media_id, false).await;
+                                }
+                            }
+                        } else if let Ok(s) = api::get_current_playback(ch.clone()).await {
+                            let id = s
+                                .current_media
+                                .as_ref()
+                                .map(|m| m.id.clone())
+                                .unwrap_or_default();
+                            if !id.is_empty() && id != *np_media_id.read() {
+                                let base = api::api_base_url();
+                                tune_native(&p, &base, &ch, np_media_id, false).await;
+                            }
+                        }
+                    }
+                }
+            }
+        });
+    }
+    #[cfg(not(feature = "native-player"))]
     use_effect(move || {
         let ch = shell.read().channel.clone();
         match ch {
@@ -150,6 +308,10 @@ pub fn ShellPlayer() -> Element {
         }
     });
 
+    #[cfg(feature = "native-player")]
+    let np_audio = native_player.clone();
+    #[cfg(feature = "native-player")]
+    let np_subs = native_player.clone();
     let error_state = *has_error.read() && *error_streak.read() >= 2;
     let channel_label = channel.clone().unwrap_or_default();
 
@@ -189,8 +351,14 @@ pub fn ShellPlayer() -> Element {
                 // Track dropdowns — shown whenever the current media has a
                 // choice to make (>1 audio, or any subtitles). Selecting
                 // reloads the SAME element with ?audio=/?sub= overrides.
+                // The embedded-native player has no dropdowns at all — the
+                // OSC's audio/subtitle cycle buttons cover selection there,
+                // and duplicates are unwanted.
                 if let Some(tracks) = tracks_resource.read().as_ref() {
-                    if channel.is_some() && tracks.audio.len() > 1 {
+                    if !cfg!(all(feature = "native-embed", target_os = "linux"))
+                        && channel.is_some()
+                        && tracks.audio.len() > 1
+                    {
                         select {
                             class: "shell-track-select",
                             title: "Audio track",
@@ -198,6 +366,11 @@ pub fn ShellPlayer() -> Element {
                             onchange: move |evt| {
                                 let v = evt.value();
                                 audio_override.set(v.parse::<usize>().ok());
+                                #[cfg(feature = "native-player")]
+                                if let Some(p) = np_audio.clone() {
+                                    p.set_audio(audio_override().map(|i| i as i64));
+                                    return;
+                                }
                                 reload_with_overrides(&audio_override, &sub_override);
                             },
                             option { value: "", "Audio: default" }
@@ -209,7 +382,10 @@ pub fn ShellPlayer() -> Element {
                             }
                         }
                     }
-                    if channel.is_some() && !tracks.subtitles.is_empty() {
+                    if !cfg!(all(feature = "native-embed", target_os = "linux"))
+                        && channel.is_some()
+                        && !tracks.subtitles.is_empty()
+                    {
                         select {
                             class: "shell-track-select",
                             title: "Subtitles",
@@ -217,6 +393,21 @@ pub fn ShellPlayer() -> Element {
                             onchange: move |evt| {
                                 let v = evt.value();
                                 sub_override.set(if v.is_empty() { None } else { Some(v) });
+                                #[cfg(feature = "native-player")]
+                                if let Some(p) = np_subs.clone() {
+                                    let sel = match sub_override.read().as_deref() {
+                                        None => None,
+                                        Some("none") => Some(None),
+                                        Some(s) => Some(s.parse::<i64>().ok()),
+                                    };
+                                    // An unparsable index falls back to default.
+                                    p.set_subs(match sel {
+                                        Some(Some(i)) => Some(Some(i)),
+                                        Some(None) => Some(None),
+                                        None => None,
+                                    });
+                                    return;
+                                }
                                 reload_with_overrides(&audio_override, &sub_override);
                             },
                             option { value: "", "Subs: default" }
@@ -261,6 +452,10 @@ pub fn ShellPlayer() -> Element {
                         "Select a channel to start watching"
                     }
                 }
+                // #140: on the embedded-native build the video plane is the
+                // native surface — the webview <video> (whose built-in
+                // controls peeked through during resizes) is not rendered.
+                if !cfg!(all(feature = "native-embed", target_os = "linux")) {
                 video {
                     id: "{SHELL_VIDEO_ID}",
                     class: if error_state { "video-element video-hidden" } else { "video-element" },
@@ -314,9 +509,68 @@ pub fn ShellPlayer() -> Element {
                         retry_count.set(0);
                     },
                 }
+                }
             }
         }
     }
+}
+
+/// #132: tune the native player to a channel — resolve the current media
+/// (clamping the offset just under the media end so mpv never seeks past EOF)
+/// and play its Direct Play URL, recording the media id for boundary detection.
+#[cfg(feature = "native-player")]
+async fn tune_native(
+    p: &crate::player::controller::PlayerController,
+    base: &str,
+    ch: &str,
+    mut media_id: Signal<String>,
+    force: bool,
+) {
+    // Dedupe: the tune effect can re-fire without a real change (e.g. the
+    // startup double-render); same channel + same media = already playing.
+    // `force` bypasses it (EOF re-tune of the same media, e.g. a file that
+    // runs short of its block).
+    static LAST_TUNE: std::sync::Mutex<Option<(String, String)>> = std::sync::Mutex::new(None);
+    let (offset, id) = if ch == "queue" {
+        // The queue anchors at the server's rough offset on open; afterwards
+        // the client owns the playhead (native seek).
+        match api::get_queue().await {
+            Ok(q) => q
+                .current
+                .map(|c| (c.offset_seconds.max(0) as f64, c.uid.to_string()))
+                .unwrap_or((0.0, String::new())),
+            Err(_) => (0.0, String::new()),
+        }
+    } else {
+        match api::get_current_playback(ch.to_string()).await {
+            Ok(s) => {
+                let off = if s.duration_seconds > 0.1 {
+                    s.position_seconds.clamp(0.0, s.duration_seconds - 0.1)
+                } else {
+                    s.position_seconds.max(0.0)
+                };
+                (off, s.current_media.map(|m| m.id).unwrap_or_default())
+            }
+            Err(_) => (0.0, String::new()),
+        }
+    };
+    if ch == "queue" && id.is_empty() {
+        // Empty/building queue: nothing to play.
+        p.stop();
+        media_id.set(String::new());
+        return;
+    }
+    if !force {
+        let mut last = LAST_TUNE.lock().unwrap();
+        if last.as_ref() == Some(&(ch.to_string(), id.clone())) && !id.is_empty() {
+            return;
+        }
+        *last = Some((ch.to_string(), id.clone()));
+    } else {
+        *LAST_TUNE.lock().unwrap() = Some((ch.to_string(), id.clone()));
+    }
+    media_id.set(id);
+    p.play(format!("{base}/api/raw/{ch}"), offset, ch != "queue");
 }
 
 /// The channel-agnostic player runtime: direct-src with MSE fallback,
