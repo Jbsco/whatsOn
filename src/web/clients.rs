@@ -134,6 +134,59 @@ curl -fsSL "$SERVER/clients/$FILE" -o "$TMP/client.tar.gz"
 tar xzf "$TMP/client.tar.gz" -C "$TMP"
 mkdir -p "$HOME/.local/bin"
 install -m 0755 "$TMP/whatson-desktop" "$HOME/.local/bin/whatson-desktop"
+# Dependency handling, ldd-driven: the loader reports exactly which
+# libraries are unresolved, and the install command is formed from only
+# those, mapped to this distro family's package names. Loops until the
+# binary resolves (Ctrl-C to abort).
+if command -v pacman >/dev/null 2>&1; then FAM=arch; PMI="sudo pacman -S --needed"
+elif command -v apt-get >/dev/null 2>&1; then FAM=deb; PMI="sudo apt install"
+elif command -v dnf >/dev/null 2>&1; then FAM=rpm; PMI="sudo dnf install"
+elif command -v zypper >/dev/null 2>&1; then FAM=suse; PMI="sudo zypper install"
+else FAM=unknown; PMI=""
+fi
+map_pkg() {
+    case "$FAM:$1" in
+        arch:libmpv.so.*) echo mpv ;;
+        deb:libmpv.so.*) echo "libmpv2 mpv" ;;
+        rpm:libmpv.so.*) echo "mpv-libs mpv" ;;
+        suse:libmpv.so.*) echo "libmpv2 mpv" ;;
+        arch:libwebkit2gtk*) echo webkit2gtk-4.1 ;;
+        deb:libwebkit2gtk*) echo libwebkit2gtk-4.1-0 ;;
+        rpm:libwebkit2gtk*) echo webkit2gtk4.1 ;;
+        suse:libwebkit2gtk*) echo libwebkit2gtk-4_1-0 ;;
+        arch:libgtk-3.so.*) echo gtk3 ;;
+        deb:libgtk-3.so.*) echo libgtk-3-0t64 ;;
+        rpm:libgtk-3.so.*) echo gtk3 ;;
+        suse:libgtk-3.so.*) echo libgtk-3-0 ;;
+        arch:libxdo.so.*) echo xdotool ;;
+        deb:libxdo.so.*) echo libxdo3 ;;
+        rpm:libxdo.so.*) echo libxdo ;;
+        suse:libxdo.so.*) echo xdotool ;;
+        *) echo "" ;;
+    esac
+}
+while :; do
+    MISSING="$(ldd "$HOME/.local/bin/whatson-desktop" 2>/dev/null | awk '/not found/{print $1}')"
+    [ -z "$MISSING" ] && break
+    PKGS=""; UNMAPPED=""
+    for so in $MISSING; do
+        p="$(map_pkg "$so")"
+        if [ -n "$p" ]; then PKGS="$PKGS $p"; else UNMAPPED="$UNMAPPED $so"; fi
+    done
+    # normalize: dedupe and trim (a whitespace-only list must count as empty,
+    # or the package manager runs with no targets and the loop never ends)
+    PKGS="$(printf '%s\n' $PKGS | sort -u | tr '\n' ' ' | sed 's/^ *//;s/ *$//')"
+    if [ -z "$PKGS" ] || [ -z "$PMI" ]; then
+        echo "MISSING (install manually):$MISSING"
+        [ -n "$UNMAPPED" ] && echo "    no package mapping for:$UNMAPPED"
+        [ -z "$PMI" ] && echo "    unknown package manager"
+        break
+    fi
+    [ -n "$UNMAPPED" ] && echo "NOTE: no package mapping for:$UNMAPPED"
+    echo "MISSING LIBRARIES:$MISSING"
+    echo "installing: $PMI $PKGS"
+    $PMI $PKGS || true
+done
 ICONS="$HOME/.local/share/icons/hicolor/256x256/apps"
 mkdir -p "$ICONS"
 [ -f "$TMP/whatson.png" ] && install -m 0644 "$TMP/whatson.png" "$ICONS/whatson.png"
@@ -168,52 +221,6 @@ if ! "$HOME/.local/bin/whatson-desktop" --help >/dev/null 2>&1; then
         echo "    machine can build from source."
     fi
 fi
-# Dependency handling, ldd-driven: the loader reports exactly which
-# libraries are unresolved, and the install command is formed from only
-# those, mapped to this distro family's package names. Loops until the
-# binary resolves (Ctrl-C to abort).
-if command -v pacman >/dev/null 2>&1; then FAM=arch; PMI="sudo pacman -S --needed"
-elif command -v apt-get >/dev/null 2>&1; then FAM=deb; PMI="sudo apt install"
-elif command -v dnf >/dev/null 2>&1; then FAM=rpm; PMI="sudo dnf install"
-elif command -v zypper >/dev/null 2>&1; then FAM=suse; PMI="sudo zypper install"
-else FAM=unknown; PMI=""
-fi
-map_pkg() {
-    case "$FAM:$1" in
-        arch:libmpv.so.*) echo mpv ;;
-        deb:libmpv.so.*) echo "libmpv2 mpv" ;;
-        rpm:libmpv.so.*) echo "mpv-libs mpv" ;;
-        suse:libmpv.so.*) echo "libmpv2 mpv" ;;
-        arch:libwebkit2gtk*) echo webkit2gtk-4.1 ;;
-        deb:libwebkit2gtk*) echo libwebkit2gtk-4.1-0 ;;
-        rpm:libwebkit2gtk*) echo webkit2gtk4.1 ;;
-        suse:libwebkit2gtk*) echo libwebkit2gtk-4_1-0 ;;
-        arch:libgtk-3.so.*) echo gtk3 ;;
-        deb:libgtk-3.so.*) echo libgtk-3-0t64 ;;
-        rpm:libgtk-3.so.*) echo gtk3 ;;
-        suse:libgtk-3.so.*) echo libgtk-3-0 ;;
-        *) echo "" ;;
-    esac
-}
-while :; do
-    MISSING="$(ldd "$HOME/.local/bin/whatson-desktop" 2>/dev/null | awk '/not found/{print $1}')"
-    [ -z "$MISSING" ] && break
-    PKGS=""; UNMAPPED=""
-    for so in $MISSING; do
-        p="$(map_pkg "$so")"
-        if [ -n "$p" ]; then PKGS="$PKGS $p"; else UNMAPPED="$UNMAPPED $so"; fi
-    done
-    PKGS="$(echo "$PKGS" | tr ' ' '\n' | sort -u | tr '\n' ' ')"
-    [ -n "$UNMAPPED" ] && echo "MISSING (no package mapping, install manually):$UNMAPPED"
-    if [ -n "$PKGS" ] && [ -n "$PMI" ]; then
-        echo "MISSING LIBRARIES:$MISSING"
-        echo "installing: $PMI $PKGS"
-        $PMI $PKGS || true
-    else
-        [ -z "$PMI" ] && echo "Unknown package manager; install manually:$MISSING"
-        [ -z "$PKGS" ] && break
-    fi
-done
 case ":$PATH:" in *":$HOME/.local/bin:"*) : ;; *) echo "NOTE: $HOME/.local/bin is not in PATH" ;; esac
 echo "==> installed whatson-desktop $VERSION -> $HOME/.local/bin/whatson-desktop"
 echo "    run: whatson-desktop --server-url $SERVER   (or launch 'whatsOn' from your app menu)"
