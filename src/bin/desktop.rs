@@ -9,8 +9,7 @@ use std::path::PathBuf;
 use tokio_util::sync::CancellationToken;
 use whatson::frontend::{launch_app_with_config, AppConfig};
 
-#[tokio::main]
-async fn main() {
+fn main() {
     // Parse CLI arguments
     let args: Vec<String> = std::env::args().collect();
 
@@ -40,9 +39,19 @@ async fn main() {
         server_url: server_url.clone(),
     };
 
+    // The tokio runtime is built manually and only ENTERED on the main
+    // thread (no enclosing block_on): Dioxus polls component futures on the
+    // GTK main thread, and inside block_on those polls carry tokio's
+    // cooperative budget — an exhausted budget makes any tokio leaf future
+    // (timer, DNS, socket) return Pending and self-wake, and the immediate
+    // re-poll loop pins the UI thread (frozen UI, audio alive).
+    let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+
     if let Some(url) = &server_url {
         println!("whatsOn Desktop v2.0 — client of {}", url);
+        let _guard = rt.enter();
         launch_app_with_config(frontend_config);
+        rt.shutdown_timeout(std::time::Duration::from_secs(2));
         return;
     }
 
@@ -58,19 +67,22 @@ async fn main() {
     let cancel = CancellationToken::new();
     let cancel_clone = cancel.clone();
 
-    // Start the bundled web server in a background task
-    let web_handle = tokio::spawn(async move {
+    // Start the bundled web server on the runtime
+    let web_handle = rt.spawn(async move {
         if let Err(e) = start_web_server(config_path, web_port, cancel_clone).await {
             eprintln!("Web server error: {}", e);
         }
     });
 
-    // Launch the Dioxus desktop app (main thread)
+    // Launch the Dioxus desktop app (main thread, runtime entered — not block_on)
+    let _guard = rt.enter();
     launch_app_with_config(frontend_config);
 
     // Shutdown: cancel executor, then abort web server
     cancel.cancel();
     web_handle.abort();
+    drop(_guard);
+    rt.shutdown_timeout(std::time::Duration::from_secs(2));
 }
 
 /// Start the Axum web server for browser users
