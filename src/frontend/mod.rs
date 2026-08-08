@@ -149,7 +149,15 @@ pub fn launch_app_with_config(config: AppConfig) {
     {
         use dioxus::desktop::{Config, WindowBuilder};
         dioxus::LaunchBuilder::desktop()
-            .with_cfg(Config::new().with_window(WindowBuilder::new().with_title("whatsOn")))
+            .with_cfg(
+                Config::new().with_window(
+                    // Chromeless: the app header is the title bar (drag region +
+                    // window controls live there, #142).
+                    WindowBuilder::new()
+                        .with_title("whatsOn")
+                        .with_decorations(false),
+                ),
+            )
             .launch(App);
     }
     #[cfg(not(feature = "desktop"))]

@@ -40,6 +40,17 @@ pub fn Header() -> Element {
     rsx! {
         header {
             h1 { "whatsOn" }
+            // The blank space between the brand and the nav doubles as the
+            // window drag region on the native client (#142).
+            div {
+                class: "header-drag",
+                onmousedown: move |_| {
+                    #[cfg(all(feature = "desktop", not(target_arch = "wasm32")))]
+                    {
+                        let _ = dioxus::desktop::window().drag_window();
+                    }
+                },
+            }
             nav {
                 NavLink {
                     to: Route::Home {},
@@ -66,6 +77,39 @@ pub fn Header() -> Element {
                         to: Route::Config {},
                         label: "Config",
                         active: matches!(current_route, Route::Config {}),
+                    }
+                }
+                // Native window controls (the system title bar is gone, #142)
+                if cfg!(all(feature = "desktop", not(target_arch = "wasm32"))) {
+                    span { class: "window-controls",
+                        button {
+                            title: "Minimize",
+                            onclick: move |_| {
+                                #[cfg(all(feature = "desktop", not(target_arch = "wasm32")))]
+                                dioxus::desktop::window().set_minimized(true);
+                            },
+                            "–"
+                        }
+                        button {
+                            title: "Maximize / restore",
+                            onclick: move |_| {
+                                #[cfg(all(feature = "desktop", not(target_arch = "wasm32")))]
+                                {
+                                    let w = dioxus::desktop::window();
+                                    let m = w.is_maximized();
+                                    w.set_maximized(!m);
+                                }
+                            },
+                            "▢"
+                        }
+                        button {
+                            title: "Close",
+                            onclick: move |_| {
+                                #[cfg(all(feature = "desktop", not(target_arch = "wasm32")))]
+                                dioxus::desktop::window().close();
+                            },
+                            "✕"
+                        }
                     }
                 }
             }

@@ -64,6 +64,31 @@ header {
     flex-shrink: 0;
 }
 
+.header-drag {
+    flex: 1;
+    align-self: stretch;
+    min-width: 1rem;
+}
+.window-controls {
+    display: inline-flex;
+    gap: 0.25rem;
+    margin-left: 0.75rem;
+}
+.window-controls button {
+    background: transparent;
+    border: 1px solid var(--border, #333);
+    border-radius: 4px;
+    color: var(--text-muted, #999);
+    width: 1.7rem;
+    height: 1.5rem;
+    line-height: 1;
+    cursor: pointer;
+}
+.window-controls button:hover {
+    color: var(--text, #eee);
+    border-color: var(--text-muted, #999);
+}
+
 header h1 {
     color: var(--accent);
     font-size: 1.25rem;
