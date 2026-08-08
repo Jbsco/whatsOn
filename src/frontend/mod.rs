@@ -239,6 +239,21 @@ pub fn Home() -> Element {
                             }
                         }
                     }
+                    // One-line installers, pair-bound to this server (re-run = update)
+                    if let Some(Ok(clients)) = clients_resource.read().as_ref() {
+                        if clients.iter().any(|c| c.os == "linux") {
+                            p { class: "install-hint",
+                                "Linux install/update: "
+                                code { "curl -fsSL {api::api_base_url()}/install.sh | sh" }
+                            }
+                        }
+                        if clients.iter().any(|c| c.os == "windows") {
+                            p { class: "install-hint",
+                                "Windows install/update: "
+                                code { "irm {api::api_base_url()}/install.ps1 | iex" }
+                            }
+                        }
+                    }
                 }
             }
         }

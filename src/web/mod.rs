@@ -128,6 +128,8 @@ fn create_router(state: AppState) -> Router {
         // it must work for any viewer whose player needs to narrate)
         .route("/api/queue/diag", axum::routing::post(queue::diag))
         .route("/api/clients", get(clients::list_clients))
+        .route("/install.sh", get(clients::install_sh))
+        .route("/install.ps1", get(clients::install_ps1))
         .route("/clients/:filename", get(clients::download_client))
         .route("/api/stream/:channel_id", get(streaming::stream_channel))
         // Direct Play: raw original file bytes (range-supported) for the native
