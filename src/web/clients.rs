@@ -138,10 +138,12 @@ install -m 0755 "$TMP/whatson-desktop" "$HOME/.local/bin/whatson-desktop"
 # libraries are unresolved, and the install command is formed from only
 # those, mapped to this distro family's package names. Loops until the
 # binary resolves (Ctrl-C to abort).
-if command -v pacman >/dev/null 2>&1; then FAM=arch; PMI="sudo pacman -S --needed"
-elif command -v apt-get >/dev/null 2>&1; then FAM=deb; PMI="sudo apt install"
-elif command -v dnf >/dev/null 2>&1; then FAM=rpm; PMI="sudo dnf install"
-elif command -v zypper >/dev/null 2>&1; then FAM=suse; PMI="sudo zypper install"
+# Non-interactive install flags: under curl|sh, stdin is the script pipe,
+# so an interactive Y/n prompt would consume script text as its answer.
+if command -v pacman >/dev/null 2>&1; then FAM=arch; PMI="sudo pacman -S --needed --noconfirm"
+elif command -v apt-get >/dev/null 2>&1; then FAM=deb; PMI="sudo apt install -y"
+elif command -v dnf >/dev/null 2>&1; then FAM=rpm; PMI="sudo dnf install -y"
+elif command -v zypper >/dev/null 2>&1; then FAM=suse; PMI="sudo zypper install -y"
 else FAM=unknown; PMI=""
 fi
 map_pkg() {
@@ -165,9 +167,16 @@ map_pkg() {
         *) echo "" ;;
     esac
 }
+LAST_MISSING=""
 while :; do
     MISSING="$(ldd "$HOME/.local/bin/whatson-desktop" 2>/dev/null | awk '/not found/{print $1}')"
     [ -z "$MISSING" ] && break
+    if [ "$MISSING" = "$LAST_MISSING" ]; then
+        echo "No progress resolving:$MISSING"
+        echo "    install manually, then re-run this line."
+        break
+    fi
+    LAST_MISSING="$MISSING"
     PKGS=""; UNMAPPED=""
     for so in $MISSING; do
         p="$(map_pkg "$so")"
