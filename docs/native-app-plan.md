@@ -22,9 +22,9 @@ The native client is redesigned as a **first-class client of the central
 server** that plays video with an **embedded native player**. In Plex's terms it
 **Direct Plays**: the server serves the *original* file bytes over HTTP, and the
 client decodes them locally — HEVC / 10-bit / HDR / 4K60 included — with no
-transcode and no change to the source. mpv is the leading player backend, chosen
-behind a backend-agnostic seam (§4.2) by a short investigation (§5), so the
-decode/render choice never disturbs the UI. The existing ffmpeg stream (`/api/stream`) remains as an optional,
+transcode and no change to the source. libmpv (via its render API) is the
+selected player backend — see `native-player-backend.md` — behind a
+backend-agnostic seam (§4.2), so the decode/render choice never disturbs the UI. The existing ffmpeg stream (`/api/stream`) remains as an optional,
 manually selected transcode path. The shared Dioxus UI (guide, queue, config,
 now-playing) is reused unchanged; only the video surface and byte source differ
 from the browser.
@@ -128,9 +128,9 @@ Bundles the in-process server. Under this plan it becomes a pure client: drop
 
 The native client keeps the shared Dioxus UI driving guide/queue/config/schedule
 against the central server, and plays video with an embedded native player
-opening the original file served over HTTP. mpv is the leading backend; the
-player seam is backend-agnostic (§4.2) and the decode/render approach is chosen
-by a short investigation (§5). Rationale (with mpv as the reference backend):
+opening the original file served over HTTP. libmpv (via its render API) is the
+selected backend (`native-player-backend.md`); the player seam is
+backend-agnostic (§4.2). Rationale (mpv/libmpv as the backend):
 
 - **Full quality for the hard content.** mpv decodes HEVC, 10-bit, HDR
   (tone-mapped to the display), and 4K60 natively. The server sends the untouched
@@ -253,8 +253,9 @@ The native player matches the web client's persistent, embedded player:
   integrated). The player seam (§4.2) is unchanged whichever wins.
 
 ### 4.5 Cross-platform (Linux — Manjaro/Arch, Ubuntu — and Windows 10)
-- mpv IPC is per-OS: a Unix socket on Linux, a named pipe on Windows — the IPC
-  path and transport are cfg-gated in `MpvBackend`.
+- The selected libmpv backend is in-process (no IPC). The subprocess fallback's
+  IPC is per-OS — a Unix socket on Linux, a named pipe on Windows — cfg-gated in
+  `MpvBackend` if that path is used.
 - The Dioxus UI runs on WebKitGTK (Linux) and WebView2 (Windows); WebView2 is the
   stronger engine, so the Linux WebKitGTK path is the one to exercise.
 - Direct Play needs only network access to the server on any OS — no mounts, no
@@ -304,8 +305,10 @@ choice never disturbs the UI:
   fidelity; embedding cleanliness and persistence across tabs; cross-platform
   parity (Linux X11/Wayland, Windows); Rust-binding maturity.
 Acceptance: the desktop bin builds and launches a window; the native-player
-feature builds; a written decision — chosen backend + embedding approach, with
-the overlay-window path as the guaranteed fallback.
+feature builds; a written decision — chosen backend + embedding approach. This
+decision is recorded in `native-player-backend.md`: libmpv via its render API,
+drawing into an app-owned GL surface layered with the webview, with the mpv
+subprocess as an X11/Windows bring-up fallback.
 
 **Phase 1 — Client of central + Direct Play endpoint.** Add `server_url` to
 `frontend::AppConfig` (and a `--server-url` arg); set `api_base_url` to it in
@@ -404,8 +407,9 @@ selected.
 ## 8. Key decisions
 - The native app is a client of the central server, not a standalone instance;
   it runs no server of its own.
-- Video decodes in an embedded native player behind a backend-agnostic seam
-  (mpv the leading backend), chosen by a spike (§5) — not the webview MSE path.
+- Video decodes in an embedded native player behind a backend-agnostic seam —
+  libmpv via its render API is the selected backend (`native-player-backend.md`),
+  with the mpv subprocess as a fallback — not the webview MSE path.
 - Bytes come from the server by HTTP Direct Play of the original file; the source
   is never degraded. HDR is passed through and rendered for the display.
 - The player is embedded in the page and persists across tabs, with mpv OSC
