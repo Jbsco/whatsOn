@@ -74,7 +74,7 @@ jobs:
 
       - name: Build payloads
         run: |
-          VERSION="$(git describe --tags --match 'v*' --always)"
+          VERSION="$(git describe --tags --match 'v*' --abbrev=8 --always)"
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
           # client artifacts (PR-proven)
           bash packaging/build-clients.sh "$VERSION" dist
