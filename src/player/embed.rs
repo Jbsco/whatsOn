@@ -376,6 +376,10 @@ fn init_mpv() -> Result<(libmpv2::Mpv, libmpv2::render::RenderContext), Box<dyn 
         ],
     )?;
     rc.set_update_callback(|| NEEDS_REDRAW.store(true, Ordering::Release));
+    // Click-to-pause, the convention the web <video> has (mpv leaves left
+    // click unbound by default). The OSC's own controls take precedence in
+    // their regions; double-click fullscreen is a separate binding.
+    let _ = mpv.command("keybind", &["MBTN_LEFT", "cycle pause"]);
     Ok((mpv, rc))
 }
 
@@ -389,6 +393,9 @@ fn apply(mpv: &mut libmpv2::Mpv, cmd: Cmd) {
             // `start` applies to the next load — avoids loadfile's
             // version-sensitive positional-options argument.
             let _ = mpv.set_property("start", format!("{:.3}", offset_secs));
+            // keep-open pauses at EOF; without this the NEXT item inherits
+            // that pause and auto-advance opens frozen.
+            let _ = mpv.set_property("pause", false);
             // The OSC shows for both content types for now. Channels want
             // pause/seek suppressed ELEMENT-wise, which the stock OSC cannot
             // do (#139); prev/next are already inert there (single-entry
