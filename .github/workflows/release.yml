@@ -123,8 +123,8 @@ jobs:
 
           ---
 
-          **Install / update the native client** (from your whatsOn server's
-          home page, which carries the pair-bound line — template form):
+          **Install / update the native client** (template form; your whatsOn
+          server's home page carries the exact line for that server):
 
           ```sh
           curl -fsSL http://<your-server>:3000/install.sh | sh
@@ -134,6 +134,24 @@ jobs:
           irm http://<your-server>:3000/install.ps1 | iex
           ```
           NOTES
+          cat >> notes.md <<NOTES2
+
+          **Deploy / update the server**: from a repo checkout on a build
+          machine, \`packaging/deploy.sh\` builds, pushes, and restarts (set
+          \`WHATSON_HOST\` to the server; adjust for local ssh configuration,
+          aliases, and auth). Or manually, using the server payload attached
+          below and any transfer method:
+
+          \`\`\`sh
+          # on the server (layout from packaging/install.sh)
+          mkdir -p /opt/whatson/releases/$VERSION
+          tar xzf whatson-server-$VERSION-linux-x86_64.tar.gz -C /opt/whatson/releases/$VERSION
+          ln -sfn /opt/whatson/releases/$VERSION /opt/whatson/current.new
+          mv -Tf /opt/whatson/current.new /opt/whatson/current
+          # viewer-guarded self-restart (or: sudo systemctl restart whatson)
+          curl -fs -X POST 'http://127.0.0.1:3000/api/config/apply?force=true'
+          \`\`\`
+          NOTES2
           gh release create "$TAG" \
             --target "${{ github.sha }}" \
             --title "whatsOn $VERSION" \
