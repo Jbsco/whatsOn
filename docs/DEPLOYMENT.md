@@ -161,9 +161,10 @@ client. Artifacts staged under `clients/` in the release directory
 (`whatson-desktop-<version>-<os>-<arch>.tar.gz|.zip`) are listed at
 `/api/clients` and offered as download buttons on the web GUI's home page;
 `deploy.sh` builds and stages the Linux artifact automatically when system
-libmpv is present (`SKIP_NATIVE_CLIENT=1` skips). Artifacts for other
-platforms (e.g. a Windows zip built on Windows) are dropped into the same
-directory and appear alongside. Re-downloading after a server upgrade is the
+libmpv is present, and cross-builds the Windows artifact when `cargo-xwin`
+is installed (clang + the MSVC-ABI target; `SKIP_NATIVE_CLIENT=1` skips
+both). Artifacts built elsewhere can also be dropped into the same
+directory — they are served only if their version matches the server. Re-downloading after a server upgrade is the
 client update pathway — the server only ever offers client builds whose
 version matches its own (mismatched files are ignored and swept at startup),
 so a drop-in artifact must be built from the same commit as the deployed

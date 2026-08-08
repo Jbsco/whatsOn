@@ -239,18 +239,21 @@ pub fn Home() -> Element {
                             }
                         }
                     }
-                    // One-line installers, pair-bound to this server (re-run = update)
+                    // One-line installers, pair-bound to this server (re-run =
+                    // update). Browsers cannot execute a script on click (the
+                    // sandbox exists to prevent exactly that), so the buttons
+                    // do the next-best thing: copy the line to the clipboard.
                     if let Some(Ok(clients)) = clients_resource.read().as_ref() {
                         if clients.iter().any(|c| c.os == "linux") {
-                            p { class: "install-hint",
-                                "Linux install/update: "
-                                code { "curl -fsSL {api::api_base_url()}/install.sh | sh" }
+                            InstallHint {
+                                label: "Linux install/update".to_string(),
+                                line: format!("curl -fsSL {}/install.sh | sh", api::api_base_url()),
                             }
                         }
                         if clients.iter().any(|c| c.os == "windows") {
-                            p { class: "install-hint",
-                                "Windows install/update: "
-                                code { "irm {api::api_base_url()}/install.ps1 | iex" }
+                            InstallHint {
+                                label: "Windows install/update".to_string(),
+                                line: format!("irm {}/install.ps1 | iex", api::api_base_url()),
                             }
                         }
                     }
@@ -501,6 +504,34 @@ pub fn Guide() -> Element {
                         },
                     }
                 }
+            }
+        }
+    }
+}
+
+/// A copyable one-line installer hint: clicking the line copies it (modern
+/// clipboard API where available; execCommand fallback for insecure origins,
+/// where http LAN pages have no navigator.clipboard).
+#[component]
+pub fn InstallHint(label: String, line: String) -> Element {
+    let mut copied = use_signal(|| false);
+    let line_js = line.replace('\\', "\\\\").replace('\'', "\\'");
+    rsx! {
+        p { class: "install-hint",
+            "{label}: "
+            code {
+                title: "Click to copy",
+                style: "cursor: pointer;",
+                onclick: move |_| {
+                    document::eval(&format!(
+                        "(function(t){{if(navigator.clipboard&&navigator.clipboard.writeText){{navigator.clipboard.writeText(t).catch(function(){{}});}}else{{var a=document.createElement('textarea');a.value=t;document.body.appendChild(a);a.select();try{{document.execCommand('copy');}}catch(e){{}}document.body.removeChild(a);}}}})('{line_js}')"
+                    ));
+                    copied.set(true);
+                },
+                "{line}"
+            }
+            if copied() {
+                span { class: "copied-note", " copied" }
             }
         }
     }

@@ -660,7 +660,15 @@ pub async fn stream_channel(
                 std::process::id(),
                 Utc::now().timestamp_millis()
             ));
-            match std::os::unix::fs::symlink(file_path, &link_path) {
+            // Windows has no user-level symlinks; the Err arm falls back to
+            // the overlay strategy exactly as a failed symlink does.
+            #[cfg(unix)]
+            let created = std::os::unix::fs::symlink(file_path, &link_path);
+            #[cfg(not(unix))]
+            let created: std::io::Result<()> = Err(std::io::Error::other(
+                "symlink unsupported on this platform",
+            ));
+            match created {
                 Ok(_) => Some(link_path),
                 Err(e) => {
                     warn!("Failed to create subtitle symlink: {}", e);
