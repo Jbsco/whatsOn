@@ -83,6 +83,7 @@ fn get_proc_address(_ctx: &(), name: &str) -> *mut std::ffi::c_void {
 }
 
 type MpvState = Rc<RefCell<Option<(libmpv2::Mpv, libmpv2::render::RenderContext)>>>;
+type SlotRect = Option<(i32, i32, i32, i32)>;
 
 /// Attach the video widget to the app window (idempotent). Interim placement:
 /// a fixed-height strip at the top of the window's box; slot-rect tracking is
@@ -132,6 +133,7 @@ pub fn attach(window: &dioxus::desktop::tao::window::Window) {
 
     // Per-frame: drain queued commands, repaint when mpv has a new frame.
     let s = state.clone();
+    let last_applied: Rc<std::cell::Cell<SlotRect>> = Rc::new(std::cell::Cell::new(None));
     area.add_tick_callback(move |area, _clock| {
         {
             let mut q = COMMANDS.lock().unwrap();
@@ -146,25 +148,27 @@ pub fn attach(window: &dioxus::desktop::tao::window::Window) {
         if NEEDS_REDRAW.swap(false, Ordering::AcqRel) {
             area.queue_render();
         }
-        // Track the slot rectangle (hide when the page has no slot).
+        // Track the slot rectangle — apply ONLY when the reported rect
+        // changes. (Comparing against the ALLOCATED size re-requested layout
+        // every frame when GTK allocated differently — a layout storm that
+        // made resizes churn and could saturate the main thread.)
         {
             let slot = *SLOT.lock().unwrap();
-            match slot {
-                Some((x, y, w, h)) if w > 0 && h > 0 => {
-                    if (area.margin_start(), area.margin_top()) != (x, y) {
+            if last_applied.get() != slot {
+                last_applied.set(slot);
+                match slot {
+                    Some((x, y, w, h)) if w > 0 && h > 0 => {
                         area.set_margin_start(x.max(0));
                         area.set_margin_top(y.max(0));
-                    }
-                    if (area.allocated_width(), area.allocated_height()) != (w, h) {
                         area.set_size_request(w, h);
+                        if !area.is_visible() {
+                            area.show();
+                        }
                     }
-                    if !area.is_visible() {
-                        area.show();
-                    }
-                }
-                _ => {
-                    if area.is_visible() {
-                        area.hide();
+                    _ => {
+                        if area.is_visible() {
+                            area.hide();
+                        }
                     }
                 }
             }

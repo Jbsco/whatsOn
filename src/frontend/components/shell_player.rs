@@ -142,7 +142,7 @@ pub fn ShellPlayer() -> Element {
             crate::player::embed::attach(&desktop);
         });
         // Report #player-slot's rectangle to the embedded player (300ms poll —
-        // the same backstop cadence the web positioner uses).
+        // backstop cadence; applied only on change on the GTK side).
         use_future(move || async move {
             loop {
                 let mut ev = document::eval(
@@ -165,7 +165,7 @@ pub fn ShellPlayer() -> Element {
                     });
                     crate::player::embed::set_slot(rect);
                 }
-                platform::sleep_millis(300).await;
+                platform::sleep_millis(150).await;
             }
         });
     }
