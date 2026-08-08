@@ -1,6 +1,6 @@
 # CI (#49): thin wrapper around ci/check.sh — ALL gate logic lives in the
 # script so a developer can run the identical gate locally before pushing.
-name: CI
+name: CI — gate & client artifacts
 
 on:
   pull_request:
@@ -65,8 +65,8 @@ jobs:
         with:
           key: clients
 
-      - name: System deps (libmpv, clang)
-        run: sudo apt-get update -q && sudo apt-get install -y -q libmpv-dev clang
+      - name: System deps (gtk/webkit for the desktop build, libmpv, clang)
+        run: sudo apt-get update -q && sudo apt-get install -y -q libgtk-3-dev libwebkit2gtk-4.1-dev libxdo-dev libmpv-dev clang
 
       - name: Cache cargo-xwin
         id: cache-xwin

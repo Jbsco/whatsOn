@@ -6,7 +6,7 @@
 # auto-generated notes plus the install one-liners, and the payloads — both
 # native clients and the server bundle (binary + web dist, what deploy.sh
 # ships).
-name: Release
+name: Release — rolling build on main
 
 on:
   push:
@@ -36,8 +36,8 @@ jobs:
         with:
           key: clients # share the clients job's cache
 
-      - name: System deps (libmpv, clang)
-        run: sudo apt-get update -q && sudo apt-get install -y -q libmpv-dev clang
+      - name: System deps (gtk/webkit for the desktop build, libmpv, clang)
+        run: sudo apt-get update -q && sudo apt-get install -y -q libgtk-3-dev libwebkit2gtk-4.1-dev libxdo-dev libmpv-dev clang
 
       - name: Cache cargo-xwin
         id: cache-xwin
