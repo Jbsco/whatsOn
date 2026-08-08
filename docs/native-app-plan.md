@@ -277,7 +277,7 @@ The native player matches the web client's persistent, embedded player:
 ### 4.6 Server additions
 Additive; the web streaming path is unchanged.
 1. **Direct Play endpoint** — `GET /api/raw/{channel_id}`: reuse
-   `resolve_current_block` (made `pub(crate)`) for the current block's / queue
+   `resolve_current_block` (same module) for the current block's / queue
    head's `primary_media.path`, then range-serve that file (`Accept-Ranges`,
    `Range → 206`, using `parse_range` or tower-http `ServeFile`; Content-Type via
    `mime_from_path`). Serving channels and the queue through the same channel-id
@@ -290,9 +290,21 @@ Additive; the web streaming path is unchanged.
    in `/api/channels/:id/schedule` so the client can resolve the current block
    exactly and preload the next. Not required for a first version.
 
-The native client runs no server of its own: `desktop.rs` drops
-`start_web_server`/`spawn_server` and points `api_base_url` at the configured
-central host.
+With a central host configured (`--server-url`), the native client runs no
+server of its own — `desktop.rs` skips `start_web_server`/`spawn_server` and
+points `api_base_url` at that host. Without it, the desktop still runs the
+bundled server (standalone), which is useful for local development.
+
+### 4.7 Deployment & hygiene
+
+The native client is deployed to a target machine and runs as a client of the
+central server (`--server-url`). It must install, run, and uninstall cleanly —
+no stray files, temp cruft, or orphaned processes (including no lingering player
+process) — consistent with the project's other services. Deploying to a target:
+rsync a built package, clone and run an install script, or (proposed) download
+it from the web GUI (#134). For testing, the client runs on a workstation and
+receives state and Direct Play bytes from the central server; a Windows target
+validates the cross-platform path.
 
 ---
 
