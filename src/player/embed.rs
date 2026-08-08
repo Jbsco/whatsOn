@@ -128,6 +128,14 @@ pub fn attach(window: &dioxus::desktop::tao::window::Window) {
         return;
     };
 
+    // The stock Window/Edit/Help menu bar is unused in this app — hide it
+    // (it otherwise shows in both windowed and fullscreen modes).
+    for ch in vbox.children() {
+        if ch.type_().name() == "GtkMenuBar" {
+            ch.hide();
+        }
+    }
+
     let area = gtk::GLArea::new();
     area.set_halign(gtk::Align::Start);
     area.set_valign(gtk::Align::Start);
