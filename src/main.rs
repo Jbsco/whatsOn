@@ -67,7 +67,7 @@ async fn main() -> anyhow::Result<()> {
     // Initialize logging
     init_logging(&cli.log_level);
 
-    info!("whatsOn v2.0 starting up...");
+    info!("whatsOn {} starting up...", whatson::BUILD_VERSION);
 
     // Load configuration
     let config_path = cli
