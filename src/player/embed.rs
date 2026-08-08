@@ -26,6 +26,14 @@ enum Cmd {
 static COMMANDS: Mutex<VecDeque<Cmd>> = Mutex::new(VecDeque::new());
 static NEEDS_REDRAW: AtomicBool = AtomicBool::new(false);
 static ATTACHED: AtomicBool = AtomicBool::new(false);
+/// Slot rectangle (x, y, w, h in CSS/logical px, relative to the webview
+/// viewport) reported by the UI; None = no slot on the current page.
+static SLOT: Mutex<Option<(i32, i32, i32, i32)>> = Mutex::new(None);
+
+/// Update the video slot rectangle (from the UI's #player-slot observer).
+pub fn set_slot(rect: Option<(i32, i32, i32, i32)>) {
+    *SLOT.lock().unwrap() = rect;
+}
 
 /// Queue a play; applied on the GTK thread.
 pub fn play(url: String, offset_secs: f64) {
@@ -91,7 +99,9 @@ pub fn attach(window: &dioxus::desktop::tao::window::Window) {
     };
 
     let area = gtk::GLArea::new();
-    area.set_size_request(-1, 360);
+    area.set_halign(gtk::Align::Start);
+    area.set_valign(gtk::Align::Start);
+    area.set_size_request(1, 1);
 
     let state: MpvState = Rc::new(RefCell::new(None));
 
@@ -136,13 +146,57 @@ pub fn attach(window: &dioxus::desktop::tao::window::Window) {
         if NEEDS_REDRAW.swap(false, Ordering::AcqRel) {
             area.queue_render();
         }
+        // Track the slot rectangle (hide when the page has no slot).
+        {
+            let slot = *SLOT.lock().unwrap();
+            match slot {
+                Some((x, y, w, h)) if w > 0 && h > 0 => {
+                    if (area.margin_start(), area.margin_top()) != (x, y) {
+                        area.set_margin_start(x.max(0));
+                        area.set_margin_top(y.max(0));
+                    }
+                    if (area.allocated_width(), area.allocated_height()) != (w, h) {
+                        area.set_size_request(w, h);
+                    }
+                    if !area.is_visible() {
+                        area.show();
+                    }
+                }
+                _ => {
+                    if area.is_visible() {
+                        area.hide();
+                    }
+                }
+            }
+        }
         gtk::glib::ControlFlow::Continue
     });
 
-    // Pack + show LAST: the parent is already realized, so the GLArea realizes
-    // the moment it is shown — handlers must be connected before that.
-    vbox.pack_start(&area, false, false, 0);
-    vbox.reorder_child(&area, 0);
+    // Wrap the webview in a gtk::Overlay and float the video over it at the
+    // slot rectangle (the UI reports #player-slot's rect; coordinates inside
+    // the overlay == CSS viewport coordinates). Pack + show LAST: the parent
+    // is realized, so the GLArea realizes the moment it is shown — handlers
+    // must be connected before that.
+    let webview = vbox
+        .children()
+        .into_iter()
+        .find(|c| c.type_().name() == "WebKitWebView");
+    match webview {
+        Some(wv) => {
+            let overlay = gtk::Overlay::new();
+            vbox.remove(&wv);
+            overlay.add(&wv);
+            overlay.add_overlay(&area);
+            vbox.pack_start(&overlay, true, true, 0);
+            overlay.show();
+        }
+        None => {
+            tracing::warn!("embed: webview child not found; using top strip");
+            area.set_size_request(-1, 360);
+            vbox.pack_start(&area, false, false, 0);
+            vbox.reorder_child(&area, 0);
+        }
+    }
     area.show();
 }
 

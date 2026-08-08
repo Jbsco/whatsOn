@@ -141,6 +141,33 @@ pub fn ShellPlayer() -> Element {
         use_effect(move || {
             crate::player::embed::attach(&desktop);
         });
+        // Report #player-slot's rectangle to the embedded player (300ms poll —
+        // the same backstop cadence the web positioner uses).
+        use_future(move || async move {
+            loop {
+                let mut ev = document::eval(
+                    "var s=document.getElementById('player-slot');\
+                     if(s){var r=s.getBoundingClientRect();\
+                     dioxus.send([r.x,r.y,r.width,r.height]);}else{dioxus.send(null);}",
+                );
+                if let Ok(v) = ev.recv::<serde_json::Value>().await {
+                    let rect = v.as_array().and_then(|a| {
+                        if a.len() == 4 {
+                            Some((
+                                a[0].as_f64()? as i32,
+                                a[1].as_f64()? as i32,
+                                a[2].as_f64()? as i32,
+                                a[3].as_f64()? as i32,
+                            ))
+                        } else {
+                            None
+                        }
+                    });
+                    crate::player::embed::set_slot(rect);
+                }
+                platform::sleep_millis(300).await;
+            }
+        });
     }
     #[cfg(feature = "native-player")]
     {
@@ -399,6 +426,9 @@ async fn tune_native(
     ch: &str,
     mut media_id: Signal<String>,
 ) {
+    // Dedupe: the tune effect can re-fire without a real change (e.g. the
+    // startup double-render); same channel + same media = already playing.
+    static LAST_TUNE: std::sync::Mutex<Option<(String, String)>> = std::sync::Mutex::new(None);
     let (offset, id) = match api::get_current_playback(ch.to_string()).await {
         Ok(s) => {
             let off = if s.duration_seconds > 0.1 {
@@ -410,6 +440,13 @@ async fn tune_native(
         }
         Err(_) => (0.0, String::new()),
     };
+    {
+        let mut last = LAST_TUNE.lock().unwrap();
+        if last.as_ref() == Some(&(ch.to_string(), id.clone())) && !id.is_empty() {
+            return;
+        }
+        *last = Some((ch.to_string(), id.clone()));
+    }
     media_id.set(id);
     p.play(format!("{base}/api/raw/{ch}"), offset);
 }
