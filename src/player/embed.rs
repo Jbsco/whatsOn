@@ -243,6 +243,14 @@ pub fn attach(window: &dioxus::desktop::tao::window::Window) {
         gtk::glib::Propagation::Proceed
     });
 
+    // Repaint on allocation changes: during a resize the compositor scales
+    // the previous frame until the next mpv update, which reads as the video
+    // lagging the surface rectangle. A forced render at the new size closes
+    // that window to one frame.
+    area.connect_size_allocate(|_, _| {
+        NEEDS_REDRAW.store(true, Ordering::Release);
+    });
+
     let state: MpvState = Rc::new(RefCell::new(None));
 
     let s = state.clone();
