@@ -695,7 +695,10 @@ pub fn Guide() -> Element {
 
 /// #153: run this pair's install script — the native client is not a browser
 /// sandbox, so the button executes the same update pathway the web client can
-/// only copy. The binary on disk is replaced; the running app needs a restart.
+/// only copy. On success the app restarts itself: the installer replaced the
+/// binary on disk (fresh inode, so the running image is undisturbed), a
+/// sanity run of the new binary confirms it executes, and after a short
+/// countdown the app relaunches with its original arguments and exits.
 #[cfg(not(target_arch = "wasm32"))]
 fn run_self_update(mut status: Signal<String>) {
     status.set("updating…".to_string());
@@ -717,7 +720,38 @@ fn run_self_update(mut status: Signal<String>) {
             .await;
         match out {
             Ok(o) if o.status.success() => {
-                status.set("updated — restart the app to run the new build".to_string());
+                let argv: Vec<String> = std::env::args().collect();
+                // Confirm the just-installed binary actually executes
+                // (--help exits 0) before promising a restart into it.
+                let sane = match argv.first() {
+                    Some(bin) => tokio::process::Command::new(bin)
+                        .arg("--help")
+                        .output()
+                        .await
+                        .map(|h| h.status.success())
+                        .unwrap_or(false),
+                    None => false,
+                };
+                if !sane {
+                    status.set(
+                        "updated, but the new build failed its sanity run: restart by hand"
+                            .to_string(),
+                    );
+                    return;
+                }
+                status.set("Update successful".to_string());
+                platform::sleep_secs(1).await;
+                for n in [3u32, 2, 1] {
+                    status.set(format!("Restarting in {n}..."));
+                    platform::sleep_secs(1).await;
+                }
+                // Spawn the new build with the original arguments, then exit
+                // this process. The path in argv[0] now resolves to the new
+                // inode; the child survives the parent's exit.
+                let _ = std::process::Command::new(&argv[0])
+                    .args(&argv[1..])
+                    .spawn();
+                std::process::exit(0);
             }
             Ok(o) => {
                 let err = String::from_utf8_lossy(&o.stderr);
