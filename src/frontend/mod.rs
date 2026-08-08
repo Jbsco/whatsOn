@@ -181,6 +181,8 @@ pub fn Home() -> Element {
     let channels_resource = use_resource(api::get_channels);
     // #134: native-client artifacts the server offers for download
     let clients_resource = use_resource(api::get_clients);
+    // #153: native self-update status line
+    let update_status = use_signal(String::new);
     // #68: top-level context read (hook discipline — see ShellPlayer)
     let kid = use_context::<Signal<KidMode>>();
 
@@ -237,23 +239,51 @@ pub fn Home() -> Element {
                         }
                         // #134: native-client downloads — shown only when the
                         // server has artifacts staged. Re-downloading after a
-                        // server upgrade is the update pathway.
-                        if let Some(Ok(clients)) = clients_resource.read().as_ref() {
-                            for c in clients.iter() {
-                                a {
-                                    class: "btn btn-secondary",
-                                    href: "{api::api_base_url()}/clients/{c.filename}",
-                                    title: "whatson-desktop {c.version} ({c.os}/{c.arch})",
-                                    "Get Native Client ({c.os})"
+                        // server upgrade is the update pathway. The NATIVE
+                        // client shows a single button that runs the pair's
+                        // install script directly instead (#153) — it is not
+                        // a browser sandbox.
+                        if cfg!(target_arch = "wasm32") {
+                            if let Some(Ok(clients)) = clients_resource.read().as_ref() {
+                                for c in clients.iter() {
+                                    a {
+                                        class: "btn btn-secondary",
+                                        href: "{api::api_base_url()}/clients/{c.filename}",
+                                        title: "whatson-desktop {c.version} ({c.os}/{c.arch})",
+                                        "Get Native Client ({c.os})"
+                                    }
                                 }
                             }
+                        } else if clients_resource
+                            .read()
+                            .as_ref()
+                            .and_then(|r| r.as_ref().ok())
+                            .map(|c| !c.is_empty())
+                            .unwrap_or(false)
+                        {
+                            button {
+                                class: "btn btn-secondary",
+                                title: "Runs this server's install script and updates in place",
+                                onclick: move |_| {
+                                    #[cfg(not(target_arch = "wasm32"))]
+                                    run_self_update(update_status);
+                                },
+                                "Install / Update Native Client"
+                            }
                         }
+                    }
+                    if !update_status.read().is_empty() {
+                        p { class: "install-hint", "{update_status}" }
                     }
                     // One-line installers, pair-bound to this server (re-run =
                     // update). Browsers cannot execute a script on click (the
                     // sandbox exists to prevent exactly that), so the buttons
                     // do the next-best thing: copy the line to the clipboard.
-                    if let Some(Ok(clients)) = clients_resource.read().as_ref() {
+                    // The native client's button runs the script itself, so
+                    // the copy lines are web-only.
+                    if let Some(Ok(clients)) =
+                        clients_resource.read().as_ref().filter(|_| cfg!(target_arch = "wasm32"))
+                    {
                         if clients.iter().any(|c| c.os == "linux") {
                             InstallHint {
                                 label: "Linux install/update".to_string(),
@@ -517,6 +547,44 @@ pub fn Guide() -> Element {
             }
         }
     }
+}
+
+/// #153: run this pair's install script — the native client is not a browser
+/// sandbox, so the button executes the same update pathway the web client can
+/// only copy. The binary on disk is replaced; the running app needs a restart.
+#[cfg(not(target_arch = "wasm32"))]
+fn run_self_update(mut status: Signal<String>) {
+    status.set("updating…".to_string());
+    spawn(async move {
+        let base = api::api_base_url();
+        #[cfg(windows)]
+        let out = tokio::process::Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-Command",
+                &format!("irm {base}/install.ps1 | iex"),
+            ])
+            .output()
+            .await;
+        #[cfg(not(windows))]
+        let out = tokio::process::Command::new("sh")
+            .args(["-c", &format!("curl -fsSL {base}/install.sh | sh")])
+            .output()
+            .await;
+        match out {
+            Ok(o) if o.status.success() => {
+                status.set("updated — restart the app to run the new build".to_string());
+            }
+            Ok(o) => {
+                let err = String::from_utf8_lossy(&o.stderr);
+                status.set(format!(
+                    "update failed: {}",
+                    err.lines().last().unwrap_or("unknown error")
+                ));
+            }
+            Err(e) => status.set(format!("update failed to start: {e}")),
+        }
+    });
 }
 
 /// A copyable one-line installer hint: clicking the line copies it (modern
