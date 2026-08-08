@@ -747,10 +747,25 @@ fn run_self_update(mut status: Signal<String>) {
                 }
                 // Spawn the new build with the original arguments, then exit
                 // this process. The path in argv[0] now resolves to the new
-                // inode; the child survives the parent's exit.
-                let _ = std::process::Command::new(&argv[0])
-                    .args(&argv[1..])
-                    .spawn();
+                // inode; the child survives the parent's exit. On Linux the
+                // relaunch must not overlap this instance: WebKitGTK probes
+                // its compositing path once at startup, and probing while the
+                // dying process still holds its GPU/webview contexts leaves
+                // broken rendering (grey window, repaints only under the
+                // pointer); an intermediate shell waits out the overlap.
+                #[cfg(unix)]
+                {
+                    let mut cmd = std::process::Command::new("sh");
+                    cmd.arg("-c").arg("sleep 1; exec \"$0\" \"$@\"");
+                    cmd.arg(&argv[0]).args(&argv[1..]);
+                    let _ = cmd.spawn();
+                }
+                #[cfg(not(unix))]
+                {
+                    let _ = std::process::Command::new(&argv[0])
+                        .args(&argv[1..])
+                        .spawn();
+                }
                 std::process::exit(0);
             }
             Ok(o) => {
