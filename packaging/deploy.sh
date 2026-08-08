@@ -65,6 +65,9 @@ Requires: mpv/libmpv (pacman -S mpv | apt install mpv libmpv2).
 Run:      ./whatson-desktop --server-url http://<your-whatson-server>:3000
 Update:   re-download from the server's home page after a server upgrade.
 TXT
+    # Fresh stage: this dir persists across deploys (it lives outside the
+    # cleaned wasm dist), and stale artifacts otherwise ride along forever.
+    rm -rf "$WASM_DIST/../clients-stage"
     mkdir -p "$WASM_DIST/../clients-stage"
     tar czf "$WASM_DIST/../clients-stage/$NC_NAME" -C "$NC_STAGE" whatson-desktop README.txt
     rm -rf "$NC_STAGE"
