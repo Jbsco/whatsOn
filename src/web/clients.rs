@@ -134,6 +134,68 @@ curl -fsSL "$SERVER/clients/$FILE" -o "$TMP/client.tar.gz"
 tar xzf "$TMP/client.tar.gz" -C "$TMP"
 mkdir -p "$HOME/.local/bin"
 install -m 0755 "$TMP/whatson-desktop" "$HOME/.local/bin/whatson-desktop"
+# Dependency handling, ldd-driven: the loader reports exactly which
+# libraries are unresolved, and the install command is formed from only
+# those, mapped to this distro family's package names. Loops until the
+# binary resolves (Ctrl-C to abort).
+# Non-interactive install flags: under curl|sh, stdin is the script pipe,
+# so an interactive Y/n prompt would consume script text as its answer.
+if command -v pacman >/dev/null 2>&1; then FAM=arch; PMI="sudo pacman -S --needed --noconfirm"
+elif command -v apt-get >/dev/null 2>&1; then FAM=deb; PMI="sudo apt install -y"
+elif command -v dnf >/dev/null 2>&1; then FAM=rpm; PMI="sudo dnf install -y"
+elif command -v zypper >/dev/null 2>&1; then FAM=suse; PMI="sudo zypper install -y"
+else FAM=unknown; PMI=""
+fi
+map_pkg() {
+    case "$FAM:$1" in
+        arch:libmpv.so.*) echo mpv ;;
+        deb:libmpv.so.*) echo "libmpv2 mpv" ;;
+        rpm:libmpv.so.*) echo "mpv-libs mpv" ;;
+        suse:libmpv.so.*) echo "libmpv2 mpv" ;;
+        arch:libwebkit2gtk*) echo webkit2gtk-4.1 ;;
+        deb:libwebkit2gtk*) echo libwebkit2gtk-4.1-0 ;;
+        rpm:libwebkit2gtk*) echo webkit2gtk4.1 ;;
+        suse:libwebkit2gtk*) echo libwebkit2gtk-4_1-0 ;;
+        arch:libgtk-3.so.*) echo gtk3 ;;
+        deb:libgtk-3.so.*) echo libgtk-3-0t64 ;;
+        rpm:libgtk-3.so.*) echo gtk3 ;;
+        suse:libgtk-3.so.*) echo libgtk-3-0 ;;
+        arch:libxdo.so.*) echo xdotool ;;
+        deb:libxdo.so.*) echo libxdo3 ;;
+        rpm:libxdo.so.*) echo libxdo ;;
+        suse:libxdo.so.*) echo xdotool ;;
+        *) echo "" ;;
+    esac
+}
+LAST_MISSING=""
+while :; do
+    MISSING="$(ldd "$HOME/.local/bin/whatson-desktop" 2>/dev/null | awk '/not found/{print $1}')"
+    [ -z "$MISSING" ] && break
+    if [ "$MISSING" = "$LAST_MISSING" ]; then
+        echo "No progress resolving:$MISSING"
+        echo "    install manually, then re-run this line."
+        break
+    fi
+    LAST_MISSING="$MISSING"
+    PKGS=""; UNMAPPED=""
+    for so in $MISSING; do
+        p="$(map_pkg "$so")"
+        if [ -n "$p" ]; then PKGS="$PKGS $p"; else UNMAPPED="$UNMAPPED $so"; fi
+    done
+    # normalize: dedupe and trim (a whitespace-only list must count as empty,
+    # or the package manager runs with no targets and the loop never ends)
+    PKGS="$(printf '%s\n' $PKGS | sort -u | tr '\n' ' ' | sed 's/^ *//;s/ *$//')"
+    if [ -z "$PKGS" ] || [ -z "$PMI" ]; then
+        echo "MISSING (install manually):$MISSING"
+        [ -n "$UNMAPPED" ] && echo "    no package mapping for:$UNMAPPED"
+        [ -z "$PMI" ] && echo "    unknown package manager"
+        break
+    fi
+    [ -n "$UNMAPPED" ] && echo "NOTE: no package mapping for:$UNMAPPED"
+    echo "MISSING LIBRARIES:$MISSING"
+    echo "installing: $PMI $PKGS"
+    $PMI $PKGS || true
+done
 ICONS="$HOME/.local/share/icons/hicolor/256x256/apps"
 mkdir -p "$ICONS"
 [ -f "$TMP/whatson.png" ] && install -m 0644 "$TMP/whatson.png" "$ICONS/whatson.png"
@@ -155,7 +217,19 @@ command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$
 command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -f -t "$HOME/.local/share/icons/hicolor" 2>/dev/null || true
 command -v kbuildsycoca6 >/dev/null 2>&1 && kbuildsycoca6 >/dev/null 2>&1 || true
 command -v kbuildsycoca5 >/dev/null 2>&1 && kbuildsycoca5 >/dev/null 2>&1 || true
-command -v mpv >/dev/null 2>&1 || echo "NOTE: mpv not found — install it (pacman -S mpv | apt install mpv)"
+# Sanity: the binary must at least start on THIS system. A client built on a
+# different distro can fail on library versions; a menu launch dies silently,
+# so surface the loader's complaint here instead.
+if ! "$HOME/.local/bin/whatson-desktop" --help >/dev/null 2>&1; then
+    echo "WARNING: the installed binary does not run on this system:"
+    "$HOME/.local/bin/whatson-desktop" --help 2>&1 | head -3 | sed 's/^/    /'
+    command -v ldd >/dev/null 2>&1 && ldd "$HOME/.local/bin/whatson-desktop" 2>/dev/null | grep "not found" | sed 's/^/    /'
+    if "$HOME/.local/bin/whatson-desktop" --help 2>&1 | grep -q "GLIBC"; then
+        echo "    This system's glibc is older than the build host's. The server's"
+        echo "    operator can publish artifacts built on an older baseline, or this"
+        echo "    machine can build from source."
+    fi
+fi
 case ":$PATH:" in *":$HOME/.local/bin:"*) : ;; *) echo "NOTE: $HOME/.local/bin is not in PATH" ;; esac
 echo "==> installed whatson-desktop $VERSION -> $HOME/.local/bin/whatson-desktop"
 echo "    run: whatson-desktop --server-url $SERVER   (or launch 'whatsOn' from your app menu)"

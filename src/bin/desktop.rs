@@ -82,9 +82,10 @@ fn main() {
     let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
 
     if let Some(url) = &server_url {
-        println!("whatsOn Desktop v2.0 — client of {}", url);
+        println!("whatsOn Desktop - client of {}", url);
         let _guard = rt.enter();
         launch_app_with_config(frontend_config);
+        drop(_guard);
         // Pure client: nothing on the runtime needs a graceful drain, so
         // shut down immediately instead of holding the close for seconds.
         rt.shutdown_background();
@@ -92,7 +93,7 @@ fn main() {
     }
 
     println!(
-        "whatsOn Desktop v2.0 — standalone (bundled server on port {})",
+        "whatsOn Desktop - standalone (bundled server on port {})",
         web_port
     );
     if let Some(ref path) = config_path {

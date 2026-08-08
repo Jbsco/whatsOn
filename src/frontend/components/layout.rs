@@ -12,6 +12,23 @@ pub fn AppShell() -> Element {
     rsx! {
         div {
             class: "app-container",
+            // Chromeless window: thin edge/corner zones drive the window
+            // manager's drag-resize (#142; decorations are off).
+            if cfg!(all(feature = "desktop", not(target_arch = "wasm32"))) {
+                for (class, dir) in RESIZE_ZONES {
+                    div {
+                        class: "rz {class}",
+                        onmousedown: move |_| {
+                            let _ = dir;
+                            #[cfg(all(feature = "desktop", not(target_arch = "wasm32")))]
+                            {
+                                let _ = dioxus::desktop::window()
+                                    .drag_resize_window(*dir);
+                            }
+                        },
+                    }
+                }
+            }
             Header {}
             Outlet::<Route> {}
             Footer {}
@@ -29,6 +46,22 @@ pub fn Layout(children: Element) -> Element {
     }
 }
 
+#[cfg(all(feature = "desktop", not(target_arch = "wasm32")))]
+use dioxus::desktop::tao::window::ResizeDirection;
+#[cfg(all(feature = "desktop", not(target_arch = "wasm32")))]
+const RESIZE_ZONES: &[(&str, ResizeDirection)] = &[
+    ("rz-n", ResizeDirection::North),
+    ("rz-s", ResizeDirection::South),
+    ("rz-e", ResizeDirection::East),
+    ("rz-w", ResizeDirection::West),
+    ("rz-ne", ResizeDirection::NorthEast),
+    ("rz-nw", ResizeDirection::NorthWest),
+    ("rz-se", ResizeDirection::SouthEast),
+    ("rz-sw", ResizeDirection::SouthWest),
+];
+#[cfg(not(all(feature = "desktop", not(target_arch = "wasm32"))))]
+const RESIZE_ZONES: &[(&str, ())] = &[];
+
 /// Header with navigation - matches existing HTML structure
 #[component]
 pub fn Header() -> Element {
@@ -39,13 +72,19 @@ pub fn Header() -> Element {
 
     rsx! {
         header {
-            h1 { "whatsOn" }
+            Link { to: Route::Home {}, class: "brand", h1 { "whatsOn" } }
+            // The blank space between the brand and the nav doubles as the
+            // window drag region on the native client (#142).
+            div {
+                class: "header-drag",
+                onmousedown: move |_| {
+                    #[cfg(all(feature = "desktop", not(target_arch = "wasm32")))]
+                    {
+                        let _ = dioxus::desktop::window().drag_window();
+                    }
+                },
+            }
             nav {
-                NavLink {
-                    to: Route::Home {},
-                    label: "Home",
-                    active: matches!(current_route, Route::Home {}),
-                }
                 NavLink {
                     to: Route::Guide {},
                     label: "Channel Guide",
@@ -66,6 +105,39 @@ pub fn Header() -> Element {
                         to: Route::Config {},
                         label: "Config",
                         active: matches!(current_route, Route::Config {}),
+                    }
+                }
+                // Native window controls (the system title bar is gone, #142)
+                if cfg!(all(feature = "desktop", not(target_arch = "wasm32"))) {
+                    span { class: "window-controls",
+                        button {
+                            title: "Minimize",
+                            onclick: move |_| {
+                                #[cfg(all(feature = "desktop", not(target_arch = "wasm32")))]
+                                dioxus::desktop::window().set_minimized(true);
+                            },
+                            "–"
+                        }
+                        button {
+                            title: "Maximize / restore",
+                            onclick: move |_| {
+                                #[cfg(all(feature = "desktop", not(target_arch = "wasm32")))]
+                                {
+                                    let w = dioxus::desktop::window();
+                                    let m = w.is_maximized();
+                                    w.set_maximized(!m);
+                                }
+                            },
+                            "▢"
+                        }
+                        button {
+                            title: "Close",
+                            onclick: move |_| {
+                                #[cfg(all(feature = "desktop", not(target_arch = "wasm32")))]
+                                dioxus::desktop::window().close();
+                            },
+                            "✕"
+                        }
                     }
                 }
             }
@@ -91,7 +163,7 @@ fn NavLink(to: Route, label: String, active: bool) -> Element {
 pub fn Footer() -> Element {
     rsx! {
         footer {
-            p { "whatsOn v2.0 - TV Scheduler · {crate::BUILD_VERSION}" }
+            p { "whatsOn - TV Scheduler · {crate::BUILD_VERSION}" }
         }
     }
 }

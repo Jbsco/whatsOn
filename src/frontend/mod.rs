@@ -149,7 +149,15 @@ pub fn launch_app_with_config(config: AppConfig) {
     {
         use dioxus::desktop::{Config, WindowBuilder};
         dioxus::LaunchBuilder::desktop()
-            .with_cfg(Config::new().with_window(WindowBuilder::new().with_title("whatsOn")))
+            .with_cfg(
+                Config::new().with_window(
+                    // Chromeless: the app header is the title bar (drag region +
+                    // window controls live there, #142).
+                    WindowBuilder::new()
+                        .with_title("whatsOn")
+                        .with_decorations(false),
+                ),
+            )
             .launch(App);
     }
     #[cfg(not(feature = "desktop"))]
@@ -243,18 +251,11 @@ pub fn Home() -> Element {
                         // client shows a single button that runs the pair's
                         // install script directly instead (#153) — it is not
                         // a browser sandbox.
-                        if cfg!(target_arch = "wasm32") {
-                            if let Some(Ok(clients)) = clients_resource.read().as_ref() {
-                                for c in clients.iter() {
-                                    a {
-                                        class: "btn btn-secondary",
-                                        href: "{api::api_base_url()}/clients/{c.filename}",
-                                        title: "whatson-desktop {c.version} ({c.os}/{c.arch})",
-                                        "Get Native Client ({c.os})"
-                                    }
-                                }
-                            }
-                        } else if clients_resource
+                        // The install one-liners are the distribution: they
+                        // fetch the artifact themselves, so no per-artifact
+                        // download buttons. The native client has its own
+                        // update button.
+                        if !cfg!(target_arch = "wasm32") && clients_resource
                             .read()
                             .as_ref()
                             .and_then(|r| r.as_ref().ok())
@@ -269,6 +270,19 @@ pub fn Home() -> Element {
                                     run_self_update(update_status);
                                 },
                                 "Install / Update Native Client"
+                                // Update availability, pink, on the button
+                                // itself (the footer already shows the
+                                // running version).
+                                if let Some(offered) = clients_resource
+                                    .read()
+                                    .as_ref()
+                                    .and_then(|r| r.as_ref().ok())
+                                    .and_then(|c| c.first())
+                                    .map(|c| c.version.clone())
+                                    .filter(|v| v != crate::BUILD_VERSION)
+                                {
+                                    span { class: "update-available", "{offered} update available" }
+                                }
                             }
                         }
                     }
