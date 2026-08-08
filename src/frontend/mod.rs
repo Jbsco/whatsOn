@@ -747,25 +747,21 @@ fn run_self_update(mut status: Signal<String>) {
                 }
                 // Spawn the new build with the original arguments, then exit
                 // this process. The path in argv[0] now resolves to the new
-                // inode; the child survives the parent's exit. On Linux the
-                // relaunch must not overlap this instance: WebKitGTK probes
-                // its compositing path once at startup, and probing while the
-                // dying process still holds its GPU/webview contexts leaves
-                // broken rendering (grey window, repaints only under the
-                // pointer); an intermediate shell waits out the overlap.
-                #[cfg(unix)]
-                {
-                    let mut cmd = std::process::Command::new("sh");
-                    cmd.arg("-c").arg("sleep 1; exec \"$0\" \"$@\"");
-                    cmd.arg(&argv[0]).args(&argv[1..]);
-                    let _ = cmd.spawn();
-                }
-                #[cfg(not(unix))]
-                {
-                    let _ = std::process::Command::new(&argv[0])
-                        .args(&argv[1..])
-                        .spawn();
-                }
+                // inode; the child survives the parent's exit. Launch-scoped
+                // environment variables are stripped (#171): the child
+                // inherits this process's whole environment, and an inherited
+                // GDK_BACKEND pins the fresh GTK/WebKitGTK to a display
+                // backend it did not choose (on Wayland: a grey window
+                // repainting only under the pointer, then propagated through
+                // every later self-update); the activation tokens are
+                // single-use by definition. Stripped, GTK selects its backend
+                // exactly as a fresh session launch does.
+                let mut cmd = std::process::Command::new(&argv[0]);
+                cmd.args(&argv[1..])
+                    .env_remove("GDK_BACKEND")
+                    .env_remove("XDG_ACTIVATION_TOKEN")
+                    .env_remove("DESKTOP_STARTUP_ID");
+                let _ = cmd.spawn();
                 std::process::exit(0);
             }
             Ok(o) => {
