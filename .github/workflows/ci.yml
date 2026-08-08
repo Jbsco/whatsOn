@@ -70,7 +70,7 @@ jobs:
 
       - name: Build linux artifact
         run: |
-          VERSION="$(git describe --tags --match 'v*' --always --dirty)"
+          VERSION="$(git describe --tags --match 'v*' --abbrev=8 --always --dirty)"
           bash packaging/build-clients.sh "$VERSION" dist-clients
 
       - uses: actions/upload-artifact@v4
@@ -120,7 +120,7 @@ jobs:
 
       - name: Build windows artifact
         run: |
-          VERSION="$(git describe --tags --match 'v*' --always --dirty)"
+          VERSION="$(git describe --tags --match 'v*' --abbrev=8 --always --dirty)"
           bash packaging/build-clients.sh "$VERSION" dist-clients
 
       - uses: actions/upload-artifact@v4

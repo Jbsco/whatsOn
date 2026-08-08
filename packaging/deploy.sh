@@ -32,7 +32,7 @@ DX="$(command -v dx || true)"
 [ -n "$DX" ] || DX="$HOME/.cargo/bin/dx"
 [ -x "$DX" ] || { echo "ERROR: dx CLI not found (cargo install dioxus-cli)"; exit 1; }
 
-VERSION="$(git describe --tags --match 'v*' --always --dirty 2>/dev/null || git rev-parse --short HEAD)"
+VERSION="$(git describe --tags --match 'v*' --abbrev=8 --always --dirty 2>/dev/null || git rev-parse --short HEAD)"
 REL="$BASE/releases/$VERSION"
 
 echo "==> Deploying whatsOn $VERSION to $HOST:$REL"
