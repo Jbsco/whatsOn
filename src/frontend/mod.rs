@@ -103,6 +103,63 @@ pub fn App() -> Element {
             }
         }
     });
+    // #177: window-geometry persistence. Recenter once if the restored rect
+    // no longer intersects any connected monitor, then save the normal
+    // geometry (and the maximized flag) on debounced change. Fullscreen
+    // never persists.
+    #[cfg(feature = "desktop")]
+    use_future(move || async move {
+        let w = dioxus::desktop::window();
+        {
+            let pos = w.outer_position().unwrap_or_default();
+            let size = w.inner_size();
+            let visible = w.available_monitors().any(|m| {
+                let mp = m.position();
+                let ms = m.size();
+                pos.x < mp.x + ms.width as i32
+                    && pos.x + size.width as i32 > mp.x
+                    && pos.y < mp.y + ms.height as i32
+                    && pos.y + size.height as i32 > mp.y
+            });
+            if !visible {
+                use dioxus::desktop::tao::dpi::PhysicalPosition;
+                w.set_outer_position(PhysicalPosition::new(80, 80));
+            }
+        }
+        let mut last = load_window_state();
+        loop {
+            platform::sleep_secs(2).await;
+            if w.fullscreen().is_some() {
+                continue;
+            }
+            #[cfg(native_surface)]
+            if crate::player::native::fs_active() {
+                continue;
+            }
+            let cur = if w.is_maximized() {
+                // Keep the last known normal rect; only the flag changes.
+                last.map(|s| WindowState {
+                    maximized: true,
+                    ..s
+                })
+            } else {
+                w.outer_position().ok().map(|p| WindowState {
+                    x: p.x,
+                    y: p.y,
+                    w: w.inner_size().width,
+                    h: w.inner_size().height,
+                    maximized: false,
+                })
+            };
+            if let Some(cur) = cur {
+                if last != Some(cur) {
+                    last = Some(cur);
+                    save_window_state(&cur);
+                }
+            }
+        }
+    });
+
     // #166: update availability, polled slowly and visible from any screen
     // (brand asterisk). Native compares the server's offered client artifact
     // to the running build; web compares the server's version to the
@@ -157,6 +214,43 @@ pub enum Route {
     Config {},
 }
 
+/// #177: persisted window geometry — the normal (not maximized, not
+/// fullscreen) outer position and inner size in physical pixels, plus
+/// whether the window was maximized. Saved on debounced change (the desktop
+/// event loop exits inside the framework on close, so exit-time saving can
+/// never run) and restored at launch.
+#[cfg(feature = "desktop")]
+#[derive(Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+struct WindowState {
+    x: i32,
+    y: i32,
+    w: u32,
+    h: u32,
+    maximized: bool,
+}
+
+#[cfg(feature = "desktop")]
+fn window_state_path() -> Option<std::path::PathBuf> {
+    dirs::config_dir().map(|d| d.join("whatsOn").join("window.json"))
+}
+
+#[cfg(feature = "desktop")]
+fn load_window_state() -> Option<WindowState> {
+    let p = window_state_path()?;
+    serde_json::from_str(&std::fs::read_to_string(p).ok()?).ok()
+}
+
+#[cfg(feature = "desktop")]
+fn save_window_state(s: &WindowState) {
+    let Some(p) = window_state_path() else { return };
+    if let Some(dir) = p.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Ok(json) = serde_json::to_string(s) {
+        let _ = std::fs::write(p, json);
+    }
+}
+
 /// Launch the Dioxus application with configuration
 pub fn launch_app_with_config(config: AppConfig) {
     // Point the API client at the configured central server, or the bundled
@@ -201,13 +295,21 @@ pub fn launch_app_with_config(config: AppConfig) {
             };
             Icon::from_rgba(rgba, info.width, info.height).ok()
         }
-        let mut window_config = Config::new().with_window(
-            // Chromeless: the app header is the title bar (drag region +
-            // window controls live there, #142).
-            WindowBuilder::new()
-                .with_title("whatsOn")
-                .with_decorations(false),
-        );
+        // #177: restore the persisted geometry; the post-launch guard in
+        // App() recenters if the saved rect no longer intersects a monitor.
+        let mut wb = WindowBuilder::new()
+            .with_title("whatsOn")
+            .with_decorations(false);
+        if let Some(s) = load_window_state() {
+            use dioxus::desktop::tao::dpi::{PhysicalPosition, PhysicalSize};
+            wb = wb
+                .with_position(PhysicalPosition::new(s.x, s.y))
+                .with_inner_size(PhysicalSize::new(s.w, s.h))
+                .with_maximized(s.maximized);
+        }
+        // Chromeless: the app header is the title bar (drag region +
+        // window controls live there, #142).
+        let mut window_config = Config::new().with_window(wb);
         if let Some(icon) = window_icon() {
             window_config = window_config.with_icon(icon);
         }
@@ -1441,43 +1543,38 @@ pub fn Queue() -> Element {
                                     // The queue builds paused (#59): nothing plays or
                                     // is consumed until Start anchors the clock — item
                                     // 1 from 0:00, however long the list took to build.
-                                    if startable {
+                                    // #144: Start only. Once playing, pause
+                                    // lives in the player itself (video
+                                    // controls / OSC); the old Pause/Resume
+                                    // face duplicated it and did nothing on
+                                    // the native surface.
+                                    if startable && !playing {
                                         div {
                                             class: "queue-transport",
                                             button {
-                                                class: if playing { "btn btn-small" } else { "btn btn-small btn-primary" },
+                                                class: "btn btn-small btn-primary",
                                                 onclick: move |_| {
                                                     // Belt: Start implies watching — ensure the
                                                     // preview is tuned to the queue.
                                                     if shell.peek().channel.as_deref() != Some("queue") {
                                                         shell.write().channel = Some("queue".to_string());
                                                     }
-                                                    if playing {
-                                                        // #73: pause is the CLIENT's — instant frame-
-                                                        // freeze, no engine round-trip. The engine stays
-                                                        // 'playing'; position is client-owned under VOD.
+                                                    spawn(async move {
+                                                        let _ = api::queue_set_playing(true).await;
+                                                        refresh.set(refresh() + 1);
+                                                        // #83: kick the player NOW — the standby retry
+                                                        // loop only polls every 5 s. #73: sessions are
+                                                        // explicit — open at 0.
                                                         document::eval(&format!(
-                                                            "(function(){{var v=document.getElementById('{}'); if(v){{if(v.paused){{v.play();}}else{{v.pause();}}}}}})()",
+                                                            "(function(){{var v=document.getElementById('{}'); if(v&&v._reload){{v._vodOffset=0;v._reload('{}/api/stream/queue?r='+Date.now()+'&start=0');}}}})()",
                                                             crate::frontend::components::shell_player::SHELL_VIDEO_ID,
+                                                            api::api_base_url(),
                                                         ));
-                                                    } else {
-                                                        spawn(async move {
-                                                            let _ = api::queue_set_playing(true).await;
-                                                            refresh.set(refresh() + 1);
-                                                            // #83: kick the player NOW — the standby retry
-                                                            // loop only polls every 5 s. #73: sessions are
-                                                            // explicit — open at 0.
-                                                            document::eval(&format!(
-                                                                "(function(){{var v=document.getElementById('{}'); if(v&&v._reload){{v._vodOffset=0;v._reload('{}/api/stream/queue?r='+Date.now()+'&start=0');}}}})()",
-                                                                crate::frontend::components::shell_player::SHELL_VIDEO_ID,
-                                                                api::api_base_url(),
-                                                            ));
-                                                        });
-                                                    }
+                                                    });
                                                 },
-                                                if playing { "⏯ Pause / resume" } else { "▶ Start" }
+                                                "▶ Start"
                                             }
-                                            if !playing && !has_current {
+                                            if !has_current {
                                                 span { class: "queue-status", "Building — nothing plays until you press Start" }
                                             }
                                         }
