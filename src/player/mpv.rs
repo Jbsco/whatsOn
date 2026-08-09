@@ -269,6 +269,11 @@ impl MpvBackend {
             // eof-reached is observable and the next item opens unpaused.
             .arg("--keep-open=yes")
             .arg("--pause=no")
+            // Hardware decode where safe: mpv defaults to software decoding,
+            // which cannot hold 4K HEVC/HDR on modest CPUs (field: frequent
+            // stutter on a 4K remux). auto-safe falls back to software when
+            // the hardware path is unreliable.
+            .arg("--hwdec=auto-safe")
             // Explicit for the embedded case: the OSC and default bindings
             // act on the input the UI forwards over IPC.
             .arg("--osc=yes")
