@@ -181,17 +181,38 @@ pub fn launch_app_with_config(config: AppConfig) {
     // replacement (header window controls + drag region) is #142.
     #[cfg(feature = "desktop")]
     {
-        use dioxus::desktop::{Config, WindowBuilder};
+        use dioxus::desktop::{tao::window::Icon, Config, WindowBuilder};
+        // #174: window/taskbar icon from the embedded PNG. Windows has no
+        // other runtime source (the exe carries no icon resource); on Linux
+        // the embedded player additionally sets the GTK window icon.
+        fn window_icon() -> Option<Icon> {
+            static ICON: &[u8] = include_bytes!("../../assets/icon/whatson-128.png");
+            let mut reader = png::Decoder::new(ICON).read_info().ok()?;
+            let mut buf = vec![0u8; reader.output_buffer_size()];
+            let info = reader.next_frame(&mut buf).ok()?;
+            buf.truncate(info.buffer_size());
+            let rgba = match info.color_type {
+                png::ColorType::Rgba => buf,
+                png::ColorType::Rgb => buf
+                    .chunks(3)
+                    .flat_map(|p| [p[0], p[1], p[2], 0xff])
+                    .collect(),
+                _ => return None,
+            };
+            Icon::from_rgba(rgba, info.width, info.height).ok()
+        }
+        let mut window_config = Config::new().with_window(
+            // Chromeless: the app header is the title bar (drag region +
+            // window controls live there, #142).
+            WindowBuilder::new()
+                .with_title("whatsOn")
+                .with_decorations(false),
+        );
+        if let Some(icon) = window_icon() {
+            window_config = window_config.with_icon(icon);
+        }
         dioxus::LaunchBuilder::desktop()
-            .with_cfg(
-                Config::new().with_window(
-                    // Chromeless: the app header is the title bar (drag region +
-                    // window controls live there, #142).
-                    WindowBuilder::new()
-                        .with_title("whatsOn")
-                        .with_decorations(false),
-                ),
-            )
+            .with_cfg(window_config)
             .launch(App);
     }
     #[cfg(not(feature = "desktop"))]

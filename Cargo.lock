@@ -5783,6 +5783,7 @@ dependencies = [
  "libloading 0.8.9",
  "libmpv2",
  "libsqlite3-sys",
+ "png",
  "pretty_assertions",
  "rand 0.8.5",
  "reqwest",

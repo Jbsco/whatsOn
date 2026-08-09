@@ -4,6 +4,11 @@
  * Launches both the Dioxus desktop app AND the Axum web server
  * so web users can also connect to the desktop instance
  ******************************************************************************/
+// #174: GUI subsystem on Windows — a console-subsystem binary opens a
+// terminal window alongside the app when launched from Explorer or the
+// Start Menu. main() re-attaches to a parent console so terminal launches
+// still print (--help, diagnostics).
+#![cfg_attr(windows, windows_subsystem = "windows")]
 
 use std::path::PathBuf;
 use tokio_util::sync::CancellationToken;
@@ -46,6 +51,18 @@ fn sweep_update_leftovers() {
 }
 
 fn main() {
+    // #174: the GUI subsystem starts with no console. When launched from a
+    // terminal, attach to the parent's so --help and diagnostics print;
+    // launched from Explorer there is no parent console and this no-ops.
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn AttachConsole(pid: u32) -> i32;
+        }
+        const ATTACH_PARENT_PROCESS: u32 = u32::MAX;
+        unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
+    }
     #[cfg(windows)]
     sweep_update_leftovers();
     // Explicit argument parsing: --help prints usage and exits, and unknown
