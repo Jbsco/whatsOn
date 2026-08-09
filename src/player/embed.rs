@@ -333,20 +333,19 @@ pub fn attach(window: &dioxus::desktop::tao::window::Window) {
     let last_eof = Rc::new(std::cell::Cell::new(false));
     area.add_tick_callback(move |area, _clock| {
         // Fullscreen: mpv flips its `fullscreen` property (OSC / double-click);
-        // the host applies it to the real window. Checked a few times a second.
+        // the tick only LATCHES it. The UI applies it through the toolkit's
+        // own window handle (#178): applying gtk fullscreen directly from
+        // this tick put a second bookkeeper on the surface, and after one
+        // fullscreen cycle the toolkit's next state change (maximize) never
+        // completed its configure dance — unresponsive window ops, then a
+        // stalled frame clock freezing the video.
         {
             let n = fs_tick.get().wrapping_add(1);
             fs_tick.set(n);
             if n.is_multiple_of(15) {
                 if let Some((mpv, _)) = s.borrow_mut().as_mut() {
                     let want = mpv.get_property::<bool>("fullscreen").unwrap_or(false);
-                    if want != FS_ACTIVE.swap(want, Ordering::AcqRel) {
-                        if want {
-                            gtk_win.fullscreen();
-                        } else {
-                            gtk_win.unfullscreen();
-                        }
-                    }
+                    FS_ACTIVE.store(want, Ordering::Release);
                     // EOF rising edge → flag for the UI (advance / re-resolve).
                     let eof = mpv.get_property::<bool>("eof-reached").unwrap_or(false);
                     if eof && !last_eof.get() {

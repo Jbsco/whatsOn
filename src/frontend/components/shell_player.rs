@@ -146,6 +146,25 @@ pub fn ShellPlayer() -> Element {
         use_effect(move || {
             crate::player::native::attach(&desktop);
         });
+        // #178: apply mpv's fullscreen property through the toolkit (Linux).
+        // The embed only latches the property now; a single bookkeeper for
+        // the window (the same handle the maximize button uses) keeps
+        // Wayland's configure dance consistent. Applying gtk fullscreen
+        // directly from the render tick put a second bookkeeper on the
+        // surface, and window state misbehaved after fullscreen cycles
+        // (wrong restore geometry, degrading maximize).
+        #[cfg(all(target_os = "linux", feature = "native-embed"))]
+        use_future(move || async move {
+            let mut last_fs = false;
+            loop {
+                platform::sleep_millis(250).await;
+                let fs = crate::player::native::fs_active();
+                if fs != last_fs {
+                    last_fs = fs;
+                    dioxus::desktop::window().set_fullscreen(fs);
+                }
+            }
+        });
         // Slot reporting is PUSH-based: one persistent script observes
         // #player-slot (ResizeObserver + resize/scroll/mutation + a 500ms
         // backstop) and sends on CHANGE — polling round-trips lagged whole
