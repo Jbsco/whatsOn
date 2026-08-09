@@ -296,10 +296,13 @@ pub fn ShellPlayer() -> Element {
                                     }
                                 }
                                 Some("f") => {
-                                    // Double-click or f over the video: toggle
-                                    // app-owned fullscreen (mpv is not
-                                    // involved; see the surface module).
-                                    if crate::player::native::slot_present()
+                                    // Fullscreen toggles only from the video
+                                    // frame itself: the double-click path is
+                                    // rect-gated in the script, and f counts
+                                    // only while the pointer is over the video
+                                    // (or fullscreen is active, where the
+                                    // whole window is the frame).
+                                    if crate::player::win::pointer_inside()
                                         || crate::player::native::fs_active()
                                     {
                                         crate::player::win::set_fullscreen_ui(
@@ -363,8 +366,6 @@ pub fn ShellPlayer() -> Element {
                 let mut gone: u32 = 0;
                 #[cfg(windows)]
                 let mut last_fs = false;
-                #[cfg(windows)]
-                let mut prev_max = false;
                 loop {
                     platform::sleep_millis(500).await;
                     // #170/#148: mpv's fullscreen property drives the real
@@ -375,20 +376,11 @@ pub fn ShellPlayer() -> Element {
                         let fs = crate::player::native::fs_active();
                         if fs != last_fs {
                             last_fs = fs;
-                            // Maximize-based fullscreen: the chromeless window
-                            // maximizes and the video child covers the client
-                            // area. (True monitor fullscreen stays on #170; a
-                            // tao fullscreen transition is not yet field-safe
-                            // here.)
-                            let w = dioxus::desktop::window();
-                            if fs {
-                                prev_max = w.is_maximized();
-                                if !prev_max {
-                                    w.set_maximized(true);
-                                }
-                            } else if !prev_max {
-                                w.set_maximized(false);
-                            }
+                            // True borderless fullscreen: the host window is
+                            // sized to its monitor (taskbar drops beneath,
+                            // #170) and restored on exit; the video child
+                            // covers the client area meanwhile.
+                            crate::player::win::apply_host_fullscreen(fs);
                             // The input-forwarding script gates on this: in
                             // fullscreen every point is inside the video, and
                             // DOM interaction underneath must be blocked.
