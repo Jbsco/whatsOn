@@ -179,6 +179,18 @@ server and named with that version. `WHATSON_CLIENTS_DIR` overrides the director
 requires mpv/libmpv at runtime and runs with
 `./whatson-desktop --server-url http://<server>:3000`.
 
+Installed native clients update themselves: while the server offers a build
+whose version differs from the running one, the client shows an update button
+(and an asterisk on the brand from any screen) that runs the pair's install
+script, verifies the new binary executes, counts down, and relaunches into
+the new build. The relaunch strips launch-scoped environment variables
+(GDK_BACKEND and the single-use activation tokens) so the new instance
+selects its display backend exactly as a fresh session launch would. On
+Windows the installer renames the running exe aside before extracting (a
+locked image cannot be deleted); the relaunched client sweeps the leftover
+at startup. The web client surfaces the same availability as a hard-refresh
+notice.
+
 ## Host-specific operator notes
 
 This document is intentionally generic. Specifics for a given deployment — the
