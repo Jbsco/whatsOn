@@ -268,7 +268,11 @@ impl MpvBackend {
             // Parity with the embedded player: hold the last frame at EOF so
             // eof-reached is observable and the next item opens unpaused.
             .arg("--keep-open=yes")
-            .arg("--pause=no");
+            .arg("--pause=no")
+            // Explicit for the embedded case: the OSC and default bindings
+            // act on the input the UI forwards over IPC.
+            .arg("--osc=yes")
+            .arg("--input-default-bindings=yes");
         // Windows: render into the app's slot-tracked child window. Without a
         // surface (Unix subprocess fallback) mpv opens its own window.
         #[cfg(all(windows, feature = "native-player"))]
@@ -305,6 +309,38 @@ impl MpvBackend {
         self.connect().await?;
         debug!("mpv IPC connected");
         Ok(())
+    }
+
+    /// Forwarded input (Windows embed): injected mouse position wakes the
+    /// OSC and tracks hover; buttons/wheel/keys drive mpv's own bindings.
+    #[allow(dead_code)]
+    pub async fn mouse(&self, x: i32, y: i32) {
+        let _ = self
+            .send_command_fire(serde_json::json!({"command": ["mouse", x, y]}))
+            .await;
+    }
+
+    #[allow(dead_code)]
+    pub async fn button(&self, down: bool) {
+        let cmd = if down { "keydown" } else { "keyup" };
+        let _ = self
+            .send_command_fire(serde_json::json!({"command": [cmd, "MBTN_LEFT"]}))
+            .await;
+    }
+
+    #[allow(dead_code)]
+    pub async fn scroll(&self, up: bool) {
+        let name = if up { "WHEEL_UP" } else { "WHEEL_DOWN" };
+        let _ = self
+            .send_command_fire(serde_json::json!({"command": ["keypress", name]}))
+            .await;
+    }
+
+    #[allow(dead_code)]
+    pub async fn key(&self, name: &str) {
+        let _ = self
+            .send_command_fire(serde_json::json!({"command": ["keypress", name]}))
+            .await;
     }
 
     /// Map a server-side ffmpeg stream index to mpv's own track id via

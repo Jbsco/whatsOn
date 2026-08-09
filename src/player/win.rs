@@ -16,7 +16,7 @@ use std::sync::Mutex;
 use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, GetClientRect, SetWindowPos, ShowWindow, HWND_TOP, SWP_NOACTIVATE,
-    SWP_SHOWWINDOW, SW_HIDE, WS_CHILD, WS_CLIPSIBLINGS,
+    SWP_SHOWWINDOW, SW_HIDE, WS_CHILD, WS_CLIPSIBLINGS, WS_DISABLED, WS_EX_TRANSPARENT,
 };
 
 pub use crate::player::mpv::{fs_active, position_secs, take_eof};
@@ -31,6 +31,9 @@ static SLOT: Mutex<Option<(i32, i32, i32, i32)>> = Mutex::new(None);
 static SCALE: Mutex<f64> = Mutex::new(1.0);
 /// #165: playback suspended for a slotless page (the UI's watcher owns it).
 static SUSPENDED: AtomicBool = AtomicBool::new(false);
+/// Whether the last forwarded pointer position mapped inside the video
+/// rectangle; buttons/scroll forward only then.
+static POINTER_INSIDE: AtomicBool = AtomicBool::new(false);
 
 /// The child window handle mpv should embed into (--wid), once attached.
 pub fn wid() -> Option<isize> {
@@ -64,6 +67,54 @@ pub fn suspended() -> bool {
 /// as a video pane (not a grey flash) before mpv's first frame.
 const SS_BLACKRECT: u32 = 0x0000_0004;
 
+/// Record whether the pointer currently maps inside the video rectangle.
+pub fn set_pointer_inside(v: bool) {
+    POINTER_INSIDE.store(v, Ordering::Release);
+}
+
+/// Whether the last forwarded pointer position was inside the video.
+pub fn pointer_inside() -> bool {
+    POINTER_INSIDE.load(Ordering::Acquire)
+}
+
+/// Map a viewport CSS point to physical coords inside the video child.
+/// None when the point is outside the active video rectangle (that input
+/// belongs to the UI, not the player).
+pub fn map_point(vx: f64, vy: f64) -> Option<(i32, i32)> {
+    if SUSPENDED.load(Ordering::Acquire) {
+        return None;
+    }
+    let scale = *SCALE.lock().unwrap();
+    if fs_active() {
+        let parent = PARENT.load(Ordering::Acquire);
+        if parent == 0 {
+            return None;
+        }
+        let mut rc = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        if unsafe { GetClientRect(parent, &mut rc) } == 0 {
+            return None;
+        }
+        let (px, py) = ((vx * scale) as i32, (vy * scale) as i32);
+        if px >= 0 && py >= 0 && px < rc.right - rc.left && py < rc.bottom - rc.top {
+            return Some((px, py));
+        }
+        return None;
+    }
+    let (sx, sy, sw, sh) = (*SLOT.lock().unwrap())?;
+    if vx < sx as f64 || vy < sy as f64 || vx >= (sx + sw) as f64 || vy >= (sy + sh) as f64 {
+        return None;
+    }
+    Some((
+        ((vx - sx as f64) * scale) as i32,
+        ((vy - sy as f64) * scale) as i32,
+    ))
+}
+
 /// Attach the video child window to the app window (idempotent). Must run on
 /// the thread that owns the window (the Dioxus main thread).
 pub fn attach(window: &dioxus::desktop::tao::window::Window) {
@@ -74,12 +125,18 @@ pub fn attach(window: &dioxus::desktop::tao::window::Window) {
     let parent = window.hwnd();
     *SCALE.lock().unwrap() = window.scale_factor();
     let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+    // Input-transparent by construction (#148 field round 1): mpv under
+    // --wid received button events but not motion (no OSC), and in
+    // fullscreen its window swallowed every click (unresponsive UI). The
+    // child is disabled and hit-test transparent, so ALL input reaches the
+    // webview; the UI forwards it to mpv over IPC, the same model the Linux
+    // embed proved.
     let child = unsafe {
         CreateWindowExW(
-            0,
+            WS_EX_TRANSPARENT,
             class.as_ptr(),
             std::ptr::null(),
-            WS_CHILD | WS_CLIPSIBLINGS | SS_BLACKRECT,
+            WS_CHILD | WS_CLIPSIBLINGS | WS_DISABLED | SS_BLACKRECT,
             0,
             0,
             1,

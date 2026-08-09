@@ -16,8 +16,31 @@ use tokio::sync::mpsc;
 /// GTK-thread queue in `embed` — so this is unused under native-embed.)
 #[cfg_attr(all(feature = "native-embed", target_os = "linux"), allow(dead_code))]
 enum PlayerCommand {
-    Play { source: String, offset_secs: f64 },
+    Play {
+        source: String,
+        offset_secs: f64,
+    },
     Stop,
+    // #148: forwarded input for the Windows child-window embed (the video
+    // child is input-transparent; the UI captures and forwards, which is
+    // also what wakes mpv's OSC).
+    #[cfg(all(windows, feature = "native-player"))]
+    Mouse {
+        x: i32,
+        y: i32,
+    },
+    #[cfg(all(windows, feature = "native-player"))]
+    Button {
+        down: bool,
+    },
+    #[cfg(all(windows, feature = "native-player"))]
+    Scroll {
+        up: bool,
+    },
+    #[cfg(all(windows, feature = "native-player"))]
+    Key {
+        name: String,
+    },
 }
 
 /// Clone-cheap handle to the native player. Send intents from anywhere (e.g. a
@@ -47,6 +70,14 @@ impl PlayerController {
                     PlayerCommand::Stop => {
                         let _ = backend.stop().await;
                     }
+                    #[cfg(all(windows, feature = "native-player"))]
+                    PlayerCommand::Mouse { x, y } => backend.mouse(x, y).await,
+                    #[cfg(all(windows, feature = "native-player"))]
+                    PlayerCommand::Button { down } => backend.button(down).await,
+                    #[cfg(all(windows, feature = "native-player"))]
+                    PlayerCommand::Scroll { up } => backend.scroll(up).await,
+                    #[cfg(all(windows, feature = "native-player"))]
+                    PlayerCommand::Key { name } => backend.key(&name).await,
                 }
             }
         });
@@ -87,6 +118,60 @@ impl PlayerController {
         crate::player::embed::set_subs(sel);
         #[cfg(not(all(feature = "native-embed", target_os = "linux")))]
         let _ = sel;
+    }
+
+    /// Forward pointer motion in viewport CSS coords (Windows embed): mapped
+    /// to the video child and injected over IPC so the OSC wakes and tracks.
+    #[allow(unused_variables)]
+    pub fn pointer(&self, x: f64, y: f64) {
+        #[cfg(all(windows, feature = "native-player"))]
+        {
+            match crate::player::win::map_point(x, y) {
+                Some((px, py)) => {
+                    crate::player::win::set_pointer_inside(true);
+                    let _ = self.tx.send(PlayerCommand::Mouse { x: px, y: py });
+                }
+                None => crate::player::win::set_pointer_inside(false),
+            }
+        }
+    }
+
+    /// Forward a primary-button transition (Windows embed); only while the
+    /// pointer maps inside the video.
+    #[allow(unused_variables)]
+    pub fn button(&self, down: bool) {
+        #[cfg(all(windows, feature = "native-player"))]
+        {
+            if crate::player::win::pointer_inside() {
+                let _ = self.tx.send(PlayerCommand::Button { down });
+            }
+        }
+    }
+
+    /// Forward a scroll step (Windows embed); only while the pointer maps
+    /// inside the video.
+    #[allow(unused_variables)]
+    pub fn scroll(&self, up: bool) {
+        #[cfg(all(windows, feature = "native-player"))]
+        {
+            if crate::player::win::pointer_inside() {
+                let _ = self.tx.send(PlayerCommand::Scroll { up });
+            }
+        }
+    }
+
+    /// Forward a key (mpv key-name form) while the video owns input: pointer
+    /// inside the video, or fullscreen active (Windows embed).
+    #[allow(unused_variables)]
+    pub fn key(&self, name: &str) {
+        #[cfg(all(windows, feature = "native-player"))]
+        {
+            if crate::player::win::pointer_inside() || crate::player::win::fs_active() {
+                let _ = self.tx.send(PlayerCommand::Key {
+                    name: name.to_string(),
+                });
+            }
+        }
     }
 
     /// Stop playback.

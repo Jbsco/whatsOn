@@ -194,6 +194,103 @@ pub fn ShellPlayer() -> Element {
                 platform::sleep_millis(500).await;
             }
         });
+        // #148: input forwarding for the Windows embed. The video child is
+        // input-transparent (mpv under --wid saw buttons but never motion, so
+        // the OSC never woke, and a fullscreen video swallowed every click).
+        // The webview receives ALL input; pointer/button/wheel/keys over the
+        // video rectangle forward to mpv over IPC — the same model that
+        // drives the Linux embed's OSC. Inside the rectangle the DOM event is
+        // stopped so hidden UI can never be clicked through the video
+        // (fullscreen covers nav links).
+        #[cfg(all(windows, feature = "native-player"))]
+        {
+            let np_input = native_player.clone();
+            use_future(move || {
+                let np = np_input.clone();
+                async move {
+                    loop {
+                        let mut ev = document::eval(
+                            r#"(function(){
+    function inVideo(x, y){
+        if(window.__whatsonFs) return true;
+        var s=document.getElementById('player-slot');
+        if(!s) return false;
+        var r=s.getBoundingClientRect();
+        return x>=r.x && y>=r.y && x<r.x+r.width && y<r.y+r.height;
+    }
+    var sched=false, lx=0, ly=0;
+    document.addEventListener('mousemove', function(e){
+        lx=e.clientX; ly=e.clientY;
+        if(sched) return; sched=true;
+        requestAnimationFrame(function(){ sched=false; if(inVideo(lx,ly)) dioxus.send(["m", lx, ly]); });
+    }, true);
+    document.addEventListener('mousedown', function(e){
+        if(e.button!==0 || !inVideo(e.clientX, e.clientY)) return;
+        e.preventDefault(); e.stopPropagation();
+        dioxus.send(["b", 1, e.clientX, e.clientY]);
+    }, true);
+    document.addEventListener('mouseup', function(e){
+        if(e.button!==0 || !inVideo(e.clientX, e.clientY)) return;
+        e.preventDefault(); e.stopPropagation();
+        dioxus.send(["b", 0, e.clientX, e.clientY]);
+    }, true);
+    document.addEventListener('wheel', function(e){
+        if(!inVideo(e.clientX, e.clientY)) return;
+        dioxus.send(["w", e.deltaY<0?1:0, e.clientX, e.clientY]);
+    }, {capture:true, passive:true});
+    document.addEventListener('keydown', function(e){
+        var t=e.target&&e.target.tagName;
+        if(t==='INPUT'||t==='TEXTAREA'||t==='SELECT') return;
+        var m={' ':'SPACE','Escape':'ESC','ArrowLeft':'LEFT','ArrowRight':'RIGHT','ArrowUp':'UP','ArrowDown':'DOWN','Enter':'ENTER','f':'f'}[e.key];
+        if(m) dioxus.send(["k", m]);
+    }, true);
+})()"#,
+                        );
+                        while let Ok(v) = ev.recv::<serde_json::Value>().await {
+                            let Some(p) = np.clone() else { continue };
+                            let Some(a) = v.as_array() else { continue };
+                            match a.first().and_then(|k| k.as_str()) {
+                                Some("m") => {
+                                    if let (Some(x), Some(y)) = (
+                                        a.get(1).and_then(|v| v.as_f64()),
+                                        a.get(2).and_then(|v| v.as_f64()),
+                                    ) {
+                                        p.pointer(x, y);
+                                    }
+                                }
+                                Some("b") => {
+                                    if let (Some(d), Some(x), Some(y)) = (
+                                        a.get(1).and_then(|v| v.as_i64()),
+                                        a.get(2).and_then(|v| v.as_f64()),
+                                        a.get(3).and_then(|v| v.as_f64()),
+                                    ) {
+                                        p.pointer(x, y);
+                                        p.button(d == 1);
+                                    }
+                                }
+                                Some("w") => {
+                                    if let (Some(d), Some(x), Some(y)) = (
+                                        a.get(1).and_then(|v| v.as_i64()),
+                                        a.get(2).and_then(|v| v.as_f64()),
+                                        a.get(3).and_then(|v| v.as_f64()),
+                                    ) {
+                                        p.pointer(x, y);
+                                        p.scroll(d == 1);
+                                    }
+                                }
+                                Some("k") => {
+                                    if let Some(name) = a.get(1).and_then(|v| v.as_str()) {
+                                        p.key(name);
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                        platform::sleep_millis(500).await;
+                    }
+                }
+            });
+        }
     }
     // #132: end-of-file drives the queue's only forward motion (and a channel
     // re-resolve when a file runs short of its block).
@@ -253,6 +350,10 @@ pub fn ShellPlayer() -> Element {
                         if fs != last_fs {
                             last_fs = fs;
                             dioxus::desktop::window().set_fullscreen(fs);
+                            // The input-forwarding script gates on this: in
+                            // fullscreen every point is inside the video, and
+                            // DOM interaction underneath must be blocked.
+                            document::eval(&format!("window.__whatsonFs={fs};"));
                         }
                     }
                     let surface =
