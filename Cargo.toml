@@ -92,6 +92,9 @@ tokio-util = { version = "0.7", features = ["io", "rt"] }
 futures = "0.3"
 http = "1.0"
 
+# Desktop window icon decoding (activated by the desktop feature)
+png = { version = "0.17", optional = true }
+
 # Linux-only: embedded native player (libmpv render API into a GtkGLArea in
 # the app window). Optional — activated by the native-embed feature.
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -110,7 +113,7 @@ futures = "0.3"
 
 [features]
 default = []
-desktop = ["dioxus/desktop"]
+desktop = ["dioxus/desktop", "dep:png"]
 native-player = []
 # Embedded native player: video rendered by libmpv into a GL widget inside the
 # app window (Linux). Implies native-player; needs system libmpv to build.
