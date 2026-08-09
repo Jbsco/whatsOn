@@ -738,8 +738,27 @@ pub fn ShellPlayer() -> Element {
 /// the gesture, so the host window and the video child change together.
 #[cfg(all(windows, feature = "native-player"))]
 fn apply_app_fullscreen(fs: bool) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    // Entering fullscreen FROM a maximized window keeps the maximized style
+    // through the transition, and the toolkit's non-client sizing then still
+    // insets the bottom strip (field: an app-background bar the height of
+    // the taskbar). Leave the maximized state first; restore it on exit.
+    static WAS_MAXIMIZED: AtomicBool = AtomicBool::new(false);
     crate::player::win::set_fullscreen_ui(fs);
-    dioxus::desktop::window().set_fullscreen(fs);
+    let w = dioxus::desktop::window();
+    if fs {
+        let was = w.is_maximized();
+        WAS_MAXIMIZED.store(was, Ordering::Release);
+        if was {
+            w.set_maximized(false);
+        }
+        w.set_fullscreen(true);
+    } else {
+        w.set_fullscreen(false);
+        if WAS_MAXIMIZED.load(Ordering::Acquire) {
+            w.set_maximized(true);
+        }
+    }
     // The input-forwarding script gates on this: in fullscreen every point
     // is inside the video, and DOM interaction underneath must be blocked.
     document::eval(&format!("window.__whatsonFs={fs};"));
