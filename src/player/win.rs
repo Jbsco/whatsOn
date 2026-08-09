@@ -18,9 +18,9 @@ use windows_sys::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, GetClientRect, GetWindowRect, SetWindowPos, ShowWindow, HWND_TOP,
-    SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, WS_CHILD, WS_CLIPSIBLINGS, WS_DISABLED,
-    WS_EX_TRANSPARENT,
+    CreateWindowExW, GetClientRect, GetWindowRect, SetWindowPos, ShowWindow, HWND_NOTOPMOST,
+    HWND_TOP, HWND_TOPMOST, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, WS_CHILD, WS_CLIPSIBLINGS,
+    WS_DISABLED, WS_EX_TRANSPARENT,
 };
 
 pub use crate::player::mpv::{position_secs, take_eof};
@@ -71,15 +71,19 @@ pub fn apply_host_fullscreen(fs: bool) {
         mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
         if unsafe { GetMonitorInfoW(mon, &mut mi) } != 0 {
             let m = mi.rcMonitor;
+            // Topmost while fullscreen: the shell's fullscreen-app detection
+            // did not yield the taskbar for the resized window in the field;
+            // a topmost monitor-sized window covers it unconditionally.
+            // Exiting restores normal z-order and the saved rect.
             unsafe {
                 SetWindowPos(
                     parent,
-                    HWND_TOP,
+                    HWND_TOPMOST,
                     m.left,
                     m.top,
                     m.right - m.left,
                     m.bottom - m.top,
-                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                    SWP_SHOWWINDOW,
                 );
             }
         }
@@ -87,7 +91,7 @@ pub fn apply_host_fullscreen(fs: bool) {
         unsafe {
             SetWindowPos(
                 parent,
-                HWND_TOP,
+                HWND_NOTOPMOST,
                 x,
                 y,
                 w,
