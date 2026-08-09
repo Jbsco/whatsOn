@@ -14,23 +14,18 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::Mutex;
 
 use windows_sys::Win32::Foundation::RECT;
-use windows_sys::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
-};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, GetClientRect, GetWindowRect, SetWindowPos, ShowWindow, HWND_NOTOPMOST,
-    HWND_TOP, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOSENDCHANGING, SWP_SHOWWINDOW, SW_HIDE, WS_CHILD,
-    WS_CLIPSIBLINGS, WS_DISABLED, WS_EX_TRANSPARENT,
+    CreateWindowExW, GetClientRect, SetWindowPos, ShowWindow, HWND_TOP, SWP_NOACTIVATE,
+    SWP_SHOWWINDOW, SW_HIDE, WS_CHILD, WS_CLIPSIBLINGS, WS_DISABLED, WS_EX_TRANSPARENT,
 };
 
 pub use crate::player::mpv::{position_secs, take_eof};
 
-/// App-owned fullscreen state (#148 field round 2). mpv is kept out of the
-/// fullscreen business entirely: its own --wid fullscreen attempt wedged the
-/// shared input queue of the window tree (whole window unresponsive, video
-/// still playing). The UI toggles this on double-click / f over the video
-/// and applies a maximize-based fullscreen to the host window; the apply
-/// loop below covers the client area while it is set.
+/// App-owned fullscreen state (#148). mpv is kept out of the fullscreen
+/// business entirely (its own --wid fullscreen attempt wedged the window
+/// tree's shared input queue). The UI toggles this on double-click / f over
+/// the video and applies the toolkit's borderless fullscreen to the host
+/// window; the apply loop below covers the client area while it is set.
 static FS_UI: AtomicBool = AtomicBool::new(false);
 
 /// Whether app-owned fullscreen is active.
@@ -41,67 +36,6 @@ pub fn fs_active() -> bool {
 /// Set app-owned fullscreen.
 pub fn set_fullscreen_ui(v: bool) {
     FS_UI.store(v, Ordering::Release);
-}
-
-/// Saved window rect for restoring out of fullscreen.
-static SAVED_RECT: Mutex<Option<(i32, i32, i32, i32)>> = Mutex::new(None);
-
-/// Apply true borderless fullscreen to the host window: size it exactly to
-/// its monitor (the shell drops the taskbar beneath monitor-sized windows),
-/// restore the saved rect on exit. A plain SetWindowPos, deliberately not a
-/// toolkit fullscreen transition (#170: unproven in this cross-process
-/// window tree) and never mpv's (it wedged the shared input queue).
-pub fn apply_host_fullscreen(fs: bool) {
-    let parent = PARENT.load(Ordering::Acquire);
-    if parent == 0 {
-        return;
-    }
-    if fs {
-        let mut r = RECT {
-            left: 0,
-            top: 0,
-            right: 0,
-            bottom: 0,
-        };
-        if unsafe { GetWindowRect(parent, &mut r) } != 0 {
-            *SAVED_RECT.lock().unwrap() = Some((r.left, r.top, r.right - r.left, r.bottom - r.top));
-        }
-        let mon = unsafe { MonitorFromWindow(parent, MONITOR_DEFAULTTONEAREST) };
-        let mut mi: MONITORINFO = unsafe { std::mem::zeroed() };
-        mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
-        if unsafe { GetMonitorInfoW(mon, &mut mi) } != 0 {
-            let m = mi.rcMonitor;
-            // Topmost while fullscreen covers the taskbar; NOSENDCHANGING
-            // bypasses the toolkit's position-changing handler, which
-            // otherwise clamps a borderless window to the work area (the
-            // field signature of both prior rounds: the window never
-            // actually covered the taskbar's strip). Exiting restores
-            // normal z-order and the saved rect.
-            unsafe {
-                SetWindowPos(
-                    parent,
-                    HWND_TOPMOST,
-                    m.left,
-                    m.top,
-                    m.right - m.left,
-                    m.bottom - m.top,
-                    SWP_SHOWWINDOW | SWP_NOSENDCHANGING,
-                );
-            }
-        }
-    } else if let Some((x, y, w, h)) = SAVED_RECT.lock().unwrap().take() {
-        unsafe {
-            SetWindowPos(
-                parent,
-                HWND_NOTOPMOST,
-                x,
-                y,
-                w,
-                h,
-                SWP_NOACTIVATE | SWP_SHOWWINDOW,
-            );
-        }
-    }
 }
 
 static ATTACHED: AtomicBool = AtomicBool::new(false);

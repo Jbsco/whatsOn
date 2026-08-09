@@ -289,7 +289,7 @@ pub fn ShellPlayer() -> Element {
                                         // ESC leaves app fullscreen; other keys
                                         // forward to mpv.
                                         if name == "ESC" && crate::player::native::fs_active() {
-                                            crate::player::win::set_fullscreen_ui(false);
+                                            apply_app_fullscreen(false);
                                         } else {
                                             p.key(name);
                                         }
@@ -305,9 +305,7 @@ pub fn ShellPlayer() -> Element {
                                     if crate::player::win::pointer_inside()
                                         || crate::player::native::fs_active()
                                     {
-                                        crate::player::win::set_fullscreen_ui(
-                                            !crate::player::native::fs_active(),
-                                        );
+                                        apply_app_fullscreen(!crate::player::native::fs_active());
                                     }
                                 }
                                 _ => {}
@@ -364,29 +362,8 @@ pub fn ShellPlayer() -> Element {
             let np = np_slot_watch.clone();
             async move {
                 let mut gone: u32 = 0;
-                #[cfg(windows)]
-                let mut last_fs = false;
                 loop {
                     platform::sleep_millis(500).await;
-                    // #170/#148: mpv's fullscreen property drives the real
-                    // window on Windows; the Linux embed applies it on the
-                    // GTK side already.
-                    #[cfg(windows)]
-                    {
-                        let fs = crate::player::native::fs_active();
-                        if fs != last_fs {
-                            last_fs = fs;
-                            // True borderless fullscreen: the host window is
-                            // sized to its monitor (taskbar drops beneath,
-                            // #170) and restored on exit; the video child
-                            // covers the client area meanwhile.
-                            crate::player::win::apply_host_fullscreen(fs);
-                            // The input-forwarding script gates on this: in
-                            // fullscreen every point is inside the video, and
-                            // DOM interaction underneath must be blocked.
-                            document::eval(&format!("window.__whatsonFs={fs};"));
-                        }
-                    }
                     let surface =
                         crate::player::native::slot_present() || crate::player::native::fs_active();
                     let ch = shell.read().channel.clone();
@@ -752,6 +729,20 @@ pub fn ShellPlayer() -> Element {
             }
         }
     }
+}
+
+/// #148: apply app-owned fullscreen on Windows through the toolkit's
+/// borderless fullscreen (it owns the frame/DPI/shell arcana that raw
+/// monitor-rect sizing got wrong in the field: work-area clamping while
+/// maximized, a frame-inset gap otherwise). mpv stays uninvolved. Called at
+/// the gesture, so the host window and the video child change together.
+#[cfg(all(windows, feature = "native-player"))]
+fn apply_app_fullscreen(fs: bool) {
+    crate::player::win::set_fullscreen_ui(fs);
+    dioxus::desktop::window().set_fullscreen(fs);
+    // The input-forwarding script gates on this: in fullscreen every point
+    // is inside the video, and DOM interaction underneath must be blocked.
+    document::eval(&format!("window.__whatsonFs={fs};"));
 }
 
 /// #165: whether native playback is suspended for a slotless page. Always
