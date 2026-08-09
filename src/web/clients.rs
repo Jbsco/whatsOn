@@ -250,10 +250,12 @@ Invoke-WebRequest -Uri "$Server/clients/$File" -OutFile $Zip
 # updates, move a live binary aside, then extract.
 Get-ChildItem -Path $Dest -Filter "*.old" -ErrorAction SilentlyContinue |
     Remove-Item -Force -ErrorAction SilentlyContinue
-$Exe = Join-Path $Dest "whatson-desktop.exe"
-if (Test-Path $Exe) {
-    try { Remove-Item $Exe -Force -ErrorAction Stop }
-    catch { Move-Item $Exe ($Exe + "." + [guid]::NewGuid().ToString("N") + ".old") -Force }
+foreach ($Rel in @("whatson-desktop.exe", "mpv\mpv.exe")) {
+    $Exe = Join-Path $Dest $Rel
+    if (Test-Path $Exe) {
+        try { Remove-Item $Exe -Force -ErrorAction Stop }
+        catch { Move-Item $Exe ($Exe + "." + [guid]::NewGuid().ToString("N") + ".old") -Force }
+    }
 }
 Expand-Archive -Path $Zip -DestinationPath $Dest -Force
 Remove-Item $Zip

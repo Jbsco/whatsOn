@@ -96,8 +96,16 @@ jobs:
           key: clients-windows
           cache-on-failure: true
 
-      - name: System deps (clang/llvm/lld for the MSVC-ABI cross build)
-        run: sudo apt-get update -q && sudo apt-get install -y -q clang llvm lld
+      - name: System deps (clang/llvm/lld for the MSVC-ABI cross build; 7z for the mpv bundle)
+        run: sudo apt-get update -q && sudo apt-get install -y -q clang llvm lld p7zip-full
+
+      # #148: the pinned mpv build bundled into the Windows zip, cached by
+      # its content hash (see packaging/build-clients.sh for the pin).
+      - name: Cache bundled mpv
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/whatson-mpv-win
+          key: mpv-win-fa0dd286b24e9c927203b2a5eaa2e1948891d69eb22e9826120d4ce7fc2bc4c4
 
       - name: Cache cargo-xwin
         id: cache-xwin

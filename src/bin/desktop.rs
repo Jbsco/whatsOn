@@ -48,6 +48,15 @@ fn sweep_update_leftovers() {
             let _ = std::fs::remove_file(entry.path());
         }
     }
+    // The bundled mpv gets the same swap treatment from the installer.
+    if let Ok(rd) = std::fs::read_dir(dir.join("mpv")) {
+        for entry in rd.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with("mpv.exe.") && name.ends_with(".old") {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
 }
 
 fn main() {

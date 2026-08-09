@@ -23,7 +23,7 @@ pub const SHELL_VIDEO_ID: &str = "shell-video";
 
 /// #165: resume target saved when native playback is suspended on a slotless
 /// page — (channel, media id, playhead seconds).
-#[cfg(all(feature = "desktop", feature = "native-embed", target_os = "linux"))]
+#[cfg(all(feature = "desktop", native_surface))]
 static NP_RESUME: std::sync::Mutex<Option<(String, String, f64)>> = std::sync::Mutex::new(None);
 
 /// The persistent player. Rendered once by the AppShell layout.
@@ -140,11 +140,11 @@ pub fn ShellPlayer() -> Element {
     // the webview <video> — decoding video in WebKitGTK is what wedges the main
     // thread (#137). Web: reload the persistent <video> element as before.
     // #132: embedded player — attach the in-window video widget once.
-    #[cfg(all(feature = "desktop", feature = "native-embed", target_os = "linux"))]
+    #[cfg(all(feature = "desktop", native_surface))]
     {
         let desktop = dioxus::desktop::window();
         use_effect(move || {
-            crate::player::embed::attach(&desktop);
+            crate::player::native::attach(&desktop);
         });
         // Slot reporting is PUSH-based: one persistent script observes
         // #player-slot (ResizeObserver + resize/scroll/mutation + a 500ms
@@ -188,7 +188,7 @@ pub fn ShellPlayer() -> Element {
                             None
                         }
                     });
-                    crate::player::embed::set_slot(rect);
+                    crate::player::native::set_slot(rect);
                 }
                 // eval channel died (e.g. page reload) — reinstall
                 platform::sleep_millis(500).await;
@@ -197,7 +197,7 @@ pub fn ShellPlayer() -> Element {
     }
     // #132: end-of-file drives the queue's only forward motion (and a channel
     // re-resolve when a file runs short of its block).
-    #[cfg(all(feature = "desktop", feature = "native-embed", target_os = "linux"))]
+    #[cfg(all(feature = "desktop", native_surface))]
     {
         let np_eof = native_player.clone();
         use_future(move || {
@@ -207,10 +207,10 @@ pub fn ShellPlayer() -> Element {
                     platform::sleep_millis(500).await;
                     // #165: suspended for a slotless page — a lingering EOF
                     // edge from just before the stop must not retune.
-                    if crate::player::embed::suspended() {
+                    if crate::player::native::suspended() {
                         continue;
                     }
-                    if crate::player::embed::take_eof() {
+                    if crate::player::native::take_eof() {
                         let ch = shell.read().channel.clone();
                         if let (Some(ch), Some(p)) = (ch, np.clone()) {
                             let base = api::api_base_url();
@@ -240,21 +240,34 @@ pub fn ShellPlayer() -> Element {
             let np = np_slot_watch.clone();
             async move {
                 let mut gone: u32 = 0;
+                #[cfg(windows)]
+                let mut last_fs = false;
                 loop {
                     platform::sleep_millis(500).await;
+                    // #170/#148: mpv's fullscreen property drives the real
+                    // window on Windows; the Linux embed applies it on the
+                    // GTK side already.
+                    #[cfg(windows)]
+                    {
+                        let fs = crate::player::native::fs_active();
+                        if fs != last_fs {
+                            last_fs = fs;
+                            dioxus::desktop::window().set_fullscreen(fs);
+                        }
+                    }
                     let surface =
-                        crate::player::embed::slot_present() || crate::player::embed::fs_active();
+                        crate::player::native::slot_present() || crate::player::native::fs_active();
                     let ch = shell.read().channel.clone();
                     let Some(ch) = ch else {
                         gone = 0;
-                        crate::player::embed::set_suspended(false);
+                        crate::player::native::set_suspended(false);
                         NP_RESUME.lock().unwrap().take();
                         continue;
                     };
                     if surface {
                         gone = 0;
-                        if crate::player::embed::suspended() {
-                            crate::player::embed::set_suspended(false);
+                        if crate::player::native::suspended() {
+                            crate::player::native::set_suspended(false);
                             let resume = NP_RESUME.lock().unwrap().take();
                             if let Some(p) = np.clone() {
                                 let base = api::api_base_url();
@@ -280,7 +293,7 @@ pub fn ShellPlayer() -> Element {
                         }
                         continue;
                     }
-                    if crate::player::embed::suspended() || np_media_id.read().is_empty() {
+                    if crate::player::native::suspended() || np_media_id.read().is_empty() {
                         continue;
                     }
                     gone += 1;
@@ -289,9 +302,9 @@ pub fn ShellPlayer() -> Element {
                         *NP_RESUME.lock().unwrap() = Some((
                             ch.clone(),
                             np_media_id.read().clone(),
-                            crate::player::embed::position_secs(),
+                            crate::player::native::position_secs(),
                         ));
-                        crate::player::embed::set_suspended(true);
+                        crate::player::native::set_suspended(true);
                         if let Some(p) = np.clone() {
                             p.stop();
                         }
@@ -449,7 +462,7 @@ pub fn ShellPlayer() -> Element {
                 // OSC's audio/subtitle cycle buttons cover selection there,
                 // and duplicates are unwanted.
                 if let Some(tracks) = tracks_resource.read().as_ref() {
-                    if !cfg!(all(feature = "native-embed", target_os = "linux"))
+                    if !cfg!(native_surface)
                         && channel.is_some()
                         && tracks.audio.len() > 1
                     {
@@ -476,7 +489,7 @@ pub fn ShellPlayer() -> Element {
                             }
                         }
                     }
-                    if !cfg!(all(feature = "native-embed", target_os = "linux"))
+                    if !cfg!(native_surface)
                         && channel.is_some()
                         && !tracks.subtitles.is_empty()
                     {
@@ -549,7 +562,7 @@ pub fn ShellPlayer() -> Element {
                 // #140: on the embedded-native build the video plane is the
                 // native surface — the webview <video> (whose built-in
                 // controls peeked through during resizes) is not rendered.
-                if !cfg!(all(feature = "native-embed", target_os = "linux")) {
+                if !cfg!(native_surface) {
                 video {
                     id: "{SHELL_VIDEO_ID}",
                     class: if error_state { "video-element video-hidden" } else { "video-element" },
@@ -613,11 +626,11 @@ pub fn ShellPlayer() -> Element {
 /// false on the subprocess backend (no slot tracking there).
 #[cfg(feature = "native-player")]
 fn native_suspended() -> bool {
-    #[cfg(all(feature = "native-embed", target_os = "linux"))]
+    #[cfg(native_surface)]
     {
-        crate::player::embed::suspended()
+        crate::player::native::suspended()
     }
-    #[cfg(not(all(feature = "native-embed", target_os = "linux")))]
+    #[cfg(not(native_surface))]
     {
         false
     }

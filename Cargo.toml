@@ -95,6 +95,14 @@ http = "1.0"
 # Desktop window icon decoding (activated by the desktop feature)
 png = { version = "0.17", optional = true }
 
+# Windows-only: child-window video surface for the mpv subprocess (#148).
+# Optional — activated by the native-player feature on Windows builds.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.48", optional = true, features = [
+    "Win32_Foundation",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
 # Linux-only: embedded native player (libmpv render API into a GtkGLArea in
 # the app window). Optional — activated by the native-embed feature.
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -114,7 +122,7 @@ futures = "0.3"
 [features]
 default = []
 desktop = ["dioxus/desktop", "dep:png"]
-native-player = []
+native-player = ["dep:windows-sys"]
 # Embedded native player: video rendered by libmpv into a GL widget inside the
 # app window (Linux). Implies native-player; needs system libmpv to build.
 native-embed = [

@@ -176,8 +176,10 @@ client update pathway — the server only ever offers client builds whose
 version matches its own (mismatched files are ignored and swept at startup),
 so a drop-in artifact must be built from the same commit as the deployed
 server and named with that version. `WHATSON_CLIENTS_DIR` overrides the directory. The Linux client
-requires mpv/libmpv at runtime and runs with
-`./whatson-desktop --server-url http://<server>:3000`.
+requires mpv/libmpv at runtime; the Windows zip bundles its own mpv (a
+pinned upstream build fetched by build-clients.sh) for the embedded
+player. Both run with
+`whatson-desktop --server-url http://<server>:3000`.
 
 Installed native clients update themselves: while the server offers a build
 whose version differs from the running one, the client shows an update button

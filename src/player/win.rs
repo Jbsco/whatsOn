@@ -1,0 +1,153 @@
+/*******************************************************************************
+ *  Windows video surface — a child window inside the app window, tracked to
+ *  the page's #player-slot rectangle over the WebView2 webview. The mpv
+ *  subprocess embeds into it via --wid and renders (and handles its own
+ *  input/OSC) there; this module only owns the rectangle: position from slot
+ *  reports, hide on slotless/suspend, cover the client area in fullscreen.
+ *
+ *  Signal surface (EOF / fullscreen / position) comes from the mpv backend's
+ *  observed properties; this module re-exports it so the UI facade matches
+ *  the Linux embedded player's API.
+ ******************************************************************************/
+
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::Mutex;
+
+use windows_sys::Win32::Foundation::RECT;
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, GetClientRect, SetWindowPos, ShowWindow, HWND_TOP, SWP_NOACTIVATE,
+    SWP_SHOWWINDOW, SW_HIDE, WS_CHILD, WS_CLIPSIBLINGS,
+};
+
+pub use crate::player::mpv::{fs_active, position_secs, take_eof};
+
+static ATTACHED: AtomicBool = AtomicBool::new(false);
+static PARENT: AtomicIsize = AtomicIsize::new(0);
+static CHILD: AtomicIsize = AtomicIsize::new(0);
+/// Slot rectangle in CSS/logical px (viewport coords), reported by the UI;
+/// None = no slot on the current page.
+static SLOT: Mutex<Option<(i32, i32, i32, i32)>> = Mutex::new(None);
+/// Window scale factor captured at attach (CSS px → physical px).
+static SCALE: Mutex<f64> = Mutex::new(1.0);
+/// #165: playback suspended for a slotless page (the UI's watcher owns it).
+static SUSPENDED: AtomicBool = AtomicBool::new(false);
+
+/// The child window handle mpv should embed into (--wid), once attached.
+pub fn wid() -> Option<isize> {
+    match CHILD.load(Ordering::Acquire) {
+        0 => None,
+        h => Some(h),
+    }
+}
+
+/// Update the video slot rectangle (from the UI's #player-slot observer).
+pub fn set_slot(rect: Option<(i32, i32, i32, i32)>) {
+    *SLOT.lock().unwrap() = rect;
+}
+
+/// Whether the current page reports a video slot.
+pub fn slot_present() -> bool {
+    SLOT.lock().unwrap().is_some()
+}
+
+/// #165: mark playback suspended for a slotless page (or clear it).
+pub fn set_suspended(v: bool) {
+    SUSPENDED.store(v, Ordering::Release);
+}
+
+/// #165: whether playback is suspended for a slotless page.
+pub fn suspended() -> bool {
+    SUSPENDED.load(Ordering::Acquire)
+}
+
+/// SS_BLACKRECT: the static control fills itself black, so the surface reads
+/// as a video pane (not a grey flash) before mpv's first frame.
+const SS_BLACKRECT: u32 = 0x0000_0004;
+
+/// Attach the video child window to the app window (idempotent). Must run on
+/// the thread that owns the window (the Dioxus main thread).
+pub fn attach(window: &dioxus::desktop::tao::window::Window) {
+    use dioxus::desktop::tao::platform::windows::WindowExtWindows;
+    if ATTACHED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let parent = window.hwnd();
+    *SCALE.lock().unwrap() = window.scale_factor();
+    let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+    let child = unsafe {
+        CreateWindowExW(
+            0,
+            class.as_ptr(),
+            std::ptr::null(),
+            WS_CHILD | WS_CLIPSIBLINGS | SS_BLACKRECT,
+            0,
+            0,
+            1,
+            1,
+            parent,
+            0,
+            0,
+            std::ptr::null(),
+        )
+    };
+    if child == 0 {
+        tracing::warn!("win surface: CreateWindowExW failed; video stays unembedded");
+        return;
+    }
+    PARENT.store(parent, Ordering::Release);
+    CHILD.store(child, Ordering::Release);
+
+    // Apply loop: position/show/hide the child from the tracked state. The
+    // window belongs to the main thread; SetWindowPos from a worker posts
+    // through the system, which is sufficient at this cadence.
+    tokio::spawn(async move {
+        let mut last: Option<(i32, i32, i32, i32)> = Some((0, 0, 1, 1));
+        loop {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            let child = CHILD.load(Ordering::Acquire);
+            if child == 0 {
+                return;
+            }
+            let desired: Option<(i32, i32, i32, i32)> = if SUSPENDED.load(Ordering::Acquire) {
+                None
+            } else if fs_active() {
+                // Fullscreen: cover the whole client area (the UI puts the
+                // host window into real fullscreen alongside).
+                let mut rc = RECT {
+                    left: 0,
+                    top: 0,
+                    right: 0,
+                    bottom: 0,
+                };
+                let parent = PARENT.load(Ordering::Acquire);
+                if unsafe { GetClientRect(parent, &mut rc) } != 0 {
+                    Some((0, 0, rc.right - rc.left, rc.bottom - rc.top))
+                } else {
+                    None
+                }
+            } else {
+                let scale = *SCALE.lock().unwrap();
+                SLOT.lock().unwrap().map(|(x, y, w, h)| {
+                    (
+                        (x as f64 * scale) as i32,
+                        (y as f64 * scale) as i32,
+                        (w as f64 * scale).max(1.0) as i32,
+                        (h as f64 * scale).max(1.0) as i32,
+                    )
+                })
+            };
+            if desired == last {
+                continue;
+            }
+            last = desired;
+            match desired {
+                Some((x, y, w, h)) if w > 0 && h > 0 => unsafe {
+                    SetWindowPos(child, HWND_TOP, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                },
+                _ => unsafe {
+                    ShowWindow(child, SW_HIDE);
+                },
+            }
+        }
+    });
+}

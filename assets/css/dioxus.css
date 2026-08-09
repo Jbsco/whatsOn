@@ -1176,6 +1176,13 @@ main.config {
 .status-light.spacer { background: transparent; }
 .status-update { color: #ff6bcb; }
 
+/* #173: the update button while the updater runs */
+.action-buttons .btn:disabled {
+    opacity: 0.55;
+    cursor: default;
+    pointer-events: none;
+}
+
 /* #166: brand asterisk when a newer build is available */
 .brand-update { color: #ff6bcb; margin-left: 0.1rem; }
 .install-hint code {

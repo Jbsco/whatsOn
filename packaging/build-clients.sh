@@ -22,6 +22,12 @@ cd "$REPO_DIR"
 mkdir -p "$OUT"
 OUT="$(cd "$OUT" && pwd)"
 
+# Bundled mpv for the Windows client (#148): a pinned upstream build, cached
+# by content hash. Override MPV_WIN_URL/MPV_WIN_SHA256 to bump the pin; set
+# SKIP_MPV_BUNDLE=1 to build without it (the client then needs mpv on PATH).
+MPV_WIN_URL="${MPV_WIN_URL:-https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20260809/mpv-x86_64-20260809-git-dd5d17d328.7z}"
+MPV_WIN_SHA256="${MPV_WIN_SHA256:-fa0dd286b24e9c927203b2a5eaa2e1948891d69eb22e9826120d4ce7fc2bc4c4}"
+
 # Linux client (embedded native player; links system libmpv)
 if pkg-config --exists mpv 2>/dev/null; then
     echo "--> cargo build --release (linux client)"
@@ -47,7 +53,7 @@ fi
 # Windows client (WebView2 video path), cross-compiled via cargo-xwin
 if command -v cargo-xwin >/dev/null 2>&1; then
     echo "--> cargo xwin build --release (windows client)"
-    cargo xwin build --release --bin whatson-desktop --features desktop \
+    cargo xwin build --release --bin whatson-desktop --features desktop,native-player \
         --target x86_64-pc-windows-msvc
     WC_NAME="whatson-desktop-$VERSION-windows-x86_64.zip"
     WC_STAGE="$(mktemp -d)"
@@ -57,10 +63,27 @@ if command -v cargo-xwin >/dev/null 2>&1; then
 whatsOn native client ($VERSION, windows x86_64)
 
 Requires: WebView2 runtime (present on current Windows 10/11 via Edge).
+Bundled:  mpv (the embedded video player) under mpv\\.
 Run:      whatson-desktop.exe --server-url http://<your-whatson-server>:3000
 Update:   re-run the install line from the server's home page.
 TXT
-    (cd "$WC_STAGE" && python3 -m zipfile -c "$OUT/$WC_NAME" whatson-desktop.exe whatson.ico README.txt)
+    MPV_PARTS=""
+    if [ "${SKIP_MPV_BUNDLE:-0}" != "1" ] && command -v 7z >/dev/null 2>&1; then
+        MPV_CACHE="${MPV_WIN_CACHE:-$HOME/.cache/whatson-mpv-win}"
+        mkdir -p "$MPV_CACHE"
+        MPV_7Z="$MPV_CACHE/$(basename "$MPV_WIN_URL")"
+        if ! echo "$MPV_WIN_SHA256  $MPV_7Z" | sha256sum -c --quiet - 2>/dev/null; then
+            echo "    fetching bundled mpv ($(basename "$MPV_WIN_URL"))"
+            curl -fL --retry 3 -o "$MPV_7Z" "$MPV_WIN_URL"
+        fi
+        echo "$MPV_WIN_SHA256  $MPV_7Z" | sha256sum -c --quiet -
+        mkdir -p "$WC_STAGE/mpv"
+        7z e -y -o"$WC_STAGE/mpv" "$MPV_7Z" mpv.exe d3dcompiler_43.dll >/dev/null
+        MPV_PARTS="mpv"
+    else
+        echo "    WARNING: mpv bundle skipped (SKIP_MPV_BUNDLE or no 7z): the client will need mpv on PATH"
+    fi
+    (cd "$WC_STAGE" && python3 -m zipfile -c "$OUT/$WC_NAME" whatson-desktop.exe whatson.ico README.txt $MPV_PARTS)
     rm -rf "$WC_STAGE"
     echo "    built $WC_NAME"
 else
