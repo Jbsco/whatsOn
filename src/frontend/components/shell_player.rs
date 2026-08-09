@@ -238,10 +238,16 @@ pub fn ShellPlayer() -> Element {
         if(!inVideo(e.clientX, e.clientY)) return;
         dioxus.send(["w", e.deltaY<0?1:0, e.clientX, e.clientY]);
     }, {capture:true, passive:true});
+    document.addEventListener('dblclick', function(e){
+        if(!inVideo(e.clientX, e.clientY)) return;
+        e.preventDefault(); e.stopPropagation();
+        dioxus.send(["f"]);
+    }, true);
     document.addEventListener('keydown', function(e){
         var t=e.target&&e.target.tagName;
         if(t==='INPUT'||t==='TEXTAREA'||t==='SELECT') return;
-        var m={' ':'SPACE','Escape':'ESC','ArrowLeft':'LEFT','ArrowRight':'RIGHT','ArrowUp':'UP','ArrowDown':'DOWN','Enter':'ENTER','f':'f'}[e.key];
+        if(e.key==='f'){ dioxus.send(["f"]); return; }
+        var m={' ':'SPACE','Escape':'ESC','ArrowLeft':'LEFT','ArrowRight':'RIGHT','ArrowUp':'UP','ArrowDown':'DOWN','Enter':'ENTER'}[e.key];
         if(m) dioxus.send(["k", m]);
     }, true);
 })()"#,
@@ -280,7 +286,25 @@ pub fn ShellPlayer() -> Element {
                                 }
                                 Some("k") => {
                                     if let Some(name) = a.get(1).and_then(|v| v.as_str()) {
-                                        p.key(name);
+                                        // ESC leaves app fullscreen; other keys
+                                        // forward to mpv.
+                                        if name == "ESC" && crate::player::native::fs_active() {
+                                            crate::player::win::set_fullscreen_ui(false);
+                                        } else {
+                                            p.key(name);
+                                        }
+                                    }
+                                }
+                                Some("f") => {
+                                    // Double-click or f over the video: toggle
+                                    // app-owned fullscreen (mpv is not
+                                    // involved; see the surface module).
+                                    if crate::player::native::slot_present()
+                                        || crate::player::native::fs_active()
+                                    {
+                                        crate::player::win::set_fullscreen_ui(
+                                            !crate::player::native::fs_active(),
+                                        );
                                     }
                                 }
                                 _ => {}
@@ -339,6 +363,8 @@ pub fn ShellPlayer() -> Element {
                 let mut gone: u32 = 0;
                 #[cfg(windows)]
                 let mut last_fs = false;
+                #[cfg(windows)]
+                let mut prev_max = false;
                 loop {
                     platform::sleep_millis(500).await;
                     // #170/#148: mpv's fullscreen property drives the real
@@ -349,7 +375,20 @@ pub fn ShellPlayer() -> Element {
                         let fs = crate::player::native::fs_active();
                         if fs != last_fs {
                             last_fs = fs;
-                            dioxus::desktop::window().set_fullscreen(fs);
+                            // Maximize-based fullscreen: the chromeless window
+                            // maximizes and the video child covers the client
+                            // area. (True monitor fullscreen stays on #170; a
+                            // tao fullscreen transition is not yet field-safe
+                            // here.)
+                            let w = dioxus::desktop::window();
+                            if fs {
+                                prev_max = w.is_maximized();
+                                if !prev_max {
+                                    w.set_maximized(true);
+                                }
+                            } else if !prev_max {
+                                w.set_maximized(false);
+                            }
                             // The input-forwarding script gates on this: in
                             // fullscreen every point is inside the video, and
                             // DOM interaction underneath must be blocked.

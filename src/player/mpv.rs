@@ -279,6 +279,13 @@ impl MpvBackend {
         {
             if let Some(wid) = crate::player::win::wid() {
                 cmd.arg(format!("--wid={wid}"));
+                // Fullscreen is app-owned: neutralize mpv's double-click
+                // binding so its own --wid fullscreen path (which wedged the
+                // window tree's shared input queue in the field) never runs.
+                let conf = std::env::temp_dir().join("whatson-mpv-input.conf");
+                if std::fs::write(&conf, "MBTN_LEFT_DBL ignore\n").is_ok() {
+                    cmd.arg(format!("--input-conf={}", conf.display()));
+                }
             } else {
                 cmd.arg("--force-window=yes");
             }

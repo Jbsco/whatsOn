@@ -19,7 +19,25 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     SWP_SHOWWINDOW, SW_HIDE, WS_CHILD, WS_CLIPSIBLINGS, WS_DISABLED, WS_EX_TRANSPARENT,
 };
 
-pub use crate::player::mpv::{fs_active, position_secs, take_eof};
+pub use crate::player::mpv::{position_secs, take_eof};
+
+/// App-owned fullscreen state (#148 field round 2). mpv is kept out of the
+/// fullscreen business entirely: its own --wid fullscreen attempt wedged the
+/// shared input queue of the window tree (whole window unresponsive, video
+/// still playing). The UI toggles this on double-click / f over the video
+/// and applies a maximize-based fullscreen to the host window; the apply
+/// loop below covers the client area while it is set.
+static FS_UI: AtomicBool = AtomicBool::new(false);
+
+/// Whether app-owned fullscreen is active.
+pub fn fs_active() -> bool {
+    FS_UI.load(Ordering::Acquire)
+}
+
+/// Set app-owned fullscreen.
+pub fn set_fullscreen_ui(v: bool) {
+    FS_UI.store(v, Ordering::Release);
+}
 
 static ATTACHED: AtomicBool = AtomicBool::new(false);
 static PARENT: AtomicIsize = AtomicIsize::new(0);
