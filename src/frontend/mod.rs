@@ -254,6 +254,10 @@ pub fn Home() -> Element {
     });
     // #153: native self-update status line
     let update_status = use_signal(String::new);
+    // #173: in-flight guard — the update button greys out and ignores
+    // clicks while the updater runs; the status line renders in the
+    // accent pink alongside.
+    let updating = use_signal(|| false);
     // #68: top-level context read (hook discipline — see ShellPlayer)
     let kid = use_context::<Signal<KidMode>>();
     // #163: server health + round-trip latency, polled while Home is shown.
@@ -412,10 +416,13 @@ pub fn Home() -> Element {
                         {
                             button {
                                 class: "btn btn-secondary",
+                                disabled: updating(),
                                 title: "Runs this server's install script and updates in place",
                                 onclick: move |_| {
                                     #[cfg(not(target_arch = "wasm32"))]
-                                    run_self_update(update_status);
+                                    if !updating() {
+                                        run_self_update(update_status, updating);
+                                    }
                                 },
                                 "Install / Update Native Client"
                                 // Update availability, pink, on the button
@@ -435,7 +442,10 @@ pub fn Home() -> Element {
                         }
                     }
                     if !update_status.read().is_empty() {
-                        p { class: "install-hint", "{update_status}" }
+                        p {
+                            class: if updating() { "install-hint status-update" } else { "install-hint" },
+                            "{update_status}"
+                        }
                     }
                     // One-line installers, pair-bound to this server (re-run =
                     // update). On the web they are click-to-copy (a browser
@@ -721,8 +731,15 @@ pub fn Guide() -> Element {
 /// sanity run of the new binary confirms it executes, and after a short
 /// countdown the app relaunches with its original arguments and exits.
 #[cfg(not(target_arch = "wasm32"))]
-fn run_self_update(mut status: Signal<String>) {
+fn run_self_update(mut status: Signal<String>, mut busy: Signal<bool>) {
+    busy.set(true);
     status.set("updating…".to_string());
+    // #148: stop playback first — on Windows the installer must replace a
+    // bundled mpv.exe, and a playing mpv holds it as a running image.
+    #[cfg(feature = "native-player")]
+    if let Some(p) = GLOBAL_PLAYER.lock().unwrap().clone() {
+        p.stop();
+    }
     spawn(async move {
         let base = api::api_base_url();
         #[cfg(windows)]
@@ -754,6 +771,7 @@ fn run_self_update(mut status: Signal<String>) {
                     None => false,
                 };
                 if !sane {
+                    busy.set(false);
                     status.set(
                         "updated, but the new build failed its sanity run: restart by hand"
                             .to_string(),
@@ -786,13 +804,17 @@ fn run_self_update(mut status: Signal<String>) {
                 std::process::exit(0);
             }
             Ok(o) => {
+                busy.set(false);
                 let err = String::from_utf8_lossy(&o.stderr);
                 status.set(format!(
                     "update failed: {}",
                     err.lines().last().unwrap_or("unknown error")
                 ));
             }
-            Err(e) => status.set(format!("update failed to start: {e}")),
+            Err(e) => {
+                busy.set(false);
+                status.set(format!("update failed to start: {e}"));
+            }
         }
     });
 }

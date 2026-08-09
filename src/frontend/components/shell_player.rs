@@ -23,7 +23,7 @@ pub const SHELL_VIDEO_ID: &str = "shell-video";
 
 /// #165: resume target saved when native playback is suspended on a slotless
 /// page — (channel, media id, playhead seconds).
-#[cfg(all(feature = "desktop", feature = "native-embed", target_os = "linux"))]
+#[cfg(all(feature = "desktop", native_surface))]
 static NP_RESUME: std::sync::Mutex<Option<(String, String, f64)>> = std::sync::Mutex::new(None);
 
 /// The persistent player. Rendered once by the AppShell layout.
@@ -140,11 +140,11 @@ pub fn ShellPlayer() -> Element {
     // the webview <video> — decoding video in WebKitGTK is what wedges the main
     // thread (#137). Web: reload the persistent <video> element as before.
     // #132: embedded player — attach the in-window video widget once.
-    #[cfg(all(feature = "desktop", feature = "native-embed", target_os = "linux"))]
+    #[cfg(all(feature = "desktop", native_surface))]
     {
         let desktop = dioxus::desktop::window();
         use_effect(move || {
-            crate::player::embed::attach(&desktop);
+            crate::player::native::attach(&desktop);
         });
         // Slot reporting is PUSH-based: one persistent script observes
         // #player-slot (ResizeObserver + resize/scroll/mutation + a 500ms
@@ -188,16 +188,138 @@ pub fn ShellPlayer() -> Element {
                             None
                         }
                     });
-                    crate::player::embed::set_slot(rect);
+                    crate::player::native::set_slot(rect);
                 }
                 // eval channel died (e.g. page reload) — reinstall
                 platform::sleep_millis(500).await;
             }
         });
+        // #148: input forwarding for the Windows embed. The video child is
+        // input-transparent (mpv under --wid saw buttons but never motion, so
+        // the OSC never woke, and a fullscreen video swallowed every click).
+        // The webview receives ALL input; pointer/button/wheel/keys over the
+        // video rectangle forward to mpv over IPC — the same model that
+        // drives the Linux embed's OSC. Inside the rectangle the DOM event is
+        // stopped so hidden UI can never be clicked through the video
+        // (fullscreen covers nav links).
+        #[cfg(all(windows, feature = "native-player"))]
+        {
+            let np_input = native_player.clone();
+            use_future(move || {
+                let np = np_input.clone();
+                async move {
+                    loop {
+                        let mut ev = document::eval(
+                            r#"(function(){
+    function inVideo(x, y){
+        if(window.__whatsonFs) return true;
+        var s=document.getElementById('player-slot');
+        if(!s) return false;
+        var r=s.getBoundingClientRect();
+        return x>=r.x && y>=r.y && x<r.x+r.width && y<r.y+r.height;
+    }
+    var sched=false, lx=0, ly=0;
+    document.addEventListener('mousemove', function(e){
+        lx=e.clientX; ly=e.clientY;
+        if(sched) return; sched=true;
+        requestAnimationFrame(function(){ sched=false; if(inVideo(lx,ly)) dioxus.send(["m", lx, ly]); });
+    }, true);
+    document.addEventListener('mousedown', function(e){
+        if(e.button!==0 || !inVideo(e.clientX, e.clientY)) return;
+        e.preventDefault(); e.stopPropagation();
+        dioxus.send(["b", 1, e.clientX, e.clientY]);
+    }, true);
+    document.addEventListener('mouseup', function(e){
+        if(e.button!==0 || !inVideo(e.clientX, e.clientY)) return;
+        e.preventDefault(); e.stopPropagation();
+        dioxus.send(["b", 0, e.clientX, e.clientY]);
+    }, true);
+    document.addEventListener('wheel', function(e){
+        if(!inVideo(e.clientX, e.clientY)) return;
+        dioxus.send(["w", e.deltaY<0?1:0, e.clientX, e.clientY]);
+    }, {capture:true, passive:true});
+    document.addEventListener('dblclick', function(e){
+        if(!inVideo(e.clientX, e.clientY)) return;
+        e.preventDefault(); e.stopPropagation();
+        dioxus.send(["f"]);
+    }, true);
+    document.addEventListener('keydown', function(e){
+        var t=e.target&&e.target.tagName;
+        if(t==='INPUT'||t==='TEXTAREA'||t==='SELECT') return;
+        if(e.key==='f'){ dioxus.send(["f"]); return; }
+        var m={' ':'SPACE','Escape':'ESC','ArrowLeft':'LEFT','ArrowRight':'RIGHT','ArrowUp':'UP','ArrowDown':'DOWN','Enter':'ENTER'}[e.key];
+        if(m) dioxus.send(["k", m]);
+    }, true);
+})()"#,
+                        );
+                        while let Ok(v) = ev.recv::<serde_json::Value>().await {
+                            let Some(p) = np.clone() else { continue };
+                            let Some(a) = v.as_array() else { continue };
+                            match a.first().and_then(|k| k.as_str()) {
+                                Some("m") => {
+                                    if let (Some(x), Some(y)) = (
+                                        a.get(1).and_then(|v| v.as_f64()),
+                                        a.get(2).and_then(|v| v.as_f64()),
+                                    ) {
+                                        p.pointer(x, y);
+                                    }
+                                }
+                                Some("b") => {
+                                    if let (Some(d), Some(x), Some(y)) = (
+                                        a.get(1).and_then(|v| v.as_i64()),
+                                        a.get(2).and_then(|v| v.as_f64()),
+                                        a.get(3).and_then(|v| v.as_f64()),
+                                    ) {
+                                        p.pointer(x, y);
+                                        p.button(d == 1);
+                                    }
+                                }
+                                Some("w") => {
+                                    if let (Some(d), Some(x), Some(y)) = (
+                                        a.get(1).and_then(|v| v.as_i64()),
+                                        a.get(2).and_then(|v| v.as_f64()),
+                                        a.get(3).and_then(|v| v.as_f64()),
+                                    ) {
+                                        p.pointer(x, y);
+                                        p.scroll(d == 1);
+                                    }
+                                }
+                                Some("k") => {
+                                    if let Some(name) = a.get(1).and_then(|v| v.as_str()) {
+                                        // ESC leaves app fullscreen; other keys
+                                        // forward to mpv.
+                                        if name == "ESC" && crate::player::native::fs_active() {
+                                            apply_app_fullscreen(false);
+                                        } else {
+                                            p.key(name);
+                                        }
+                                    }
+                                }
+                                Some("f") => {
+                                    // Fullscreen toggles only from the video
+                                    // frame itself: the double-click path is
+                                    // rect-gated in the script, and f counts
+                                    // only while the pointer is over the video
+                                    // (or fullscreen is active, where the
+                                    // whole window is the frame).
+                                    if crate::player::win::pointer_inside()
+                                        || crate::player::native::fs_active()
+                                    {
+                                        apply_app_fullscreen(!crate::player::native::fs_active());
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                        platform::sleep_millis(500).await;
+                    }
+                }
+            });
+        }
     }
     // #132: end-of-file drives the queue's only forward motion (and a channel
     // re-resolve when a file runs short of its block).
-    #[cfg(all(feature = "desktop", feature = "native-embed", target_os = "linux"))]
+    #[cfg(all(feature = "desktop", native_surface))]
     {
         let np_eof = native_player.clone();
         use_future(move || {
@@ -207,10 +329,10 @@ pub fn ShellPlayer() -> Element {
                     platform::sleep_millis(500).await;
                     // #165: suspended for a slotless page — a lingering EOF
                     // edge from just before the stop must not retune.
-                    if crate::player::embed::suspended() {
+                    if crate::player::native::suspended() {
                         continue;
                     }
-                    if crate::player::embed::take_eof() {
+                    if crate::player::native::take_eof() {
                         let ch = shell.read().channel.clone();
                         if let (Some(ch), Some(p)) = (ch, np.clone()) {
                             let base = api::api_base_url();
@@ -243,18 +365,18 @@ pub fn ShellPlayer() -> Element {
                 loop {
                     platform::sleep_millis(500).await;
                     let surface =
-                        crate::player::embed::slot_present() || crate::player::embed::fs_active();
+                        crate::player::native::slot_present() || crate::player::native::fs_active();
                     let ch = shell.read().channel.clone();
                     let Some(ch) = ch else {
                         gone = 0;
-                        crate::player::embed::set_suspended(false);
+                        crate::player::native::set_suspended(false);
                         NP_RESUME.lock().unwrap().take();
                         continue;
                     };
                     if surface {
                         gone = 0;
-                        if crate::player::embed::suspended() {
-                            crate::player::embed::set_suspended(false);
+                        if crate::player::native::suspended() {
+                            crate::player::native::set_suspended(false);
                             let resume = NP_RESUME.lock().unwrap().take();
                             if let Some(p) = np.clone() {
                                 let base = api::api_base_url();
@@ -280,7 +402,7 @@ pub fn ShellPlayer() -> Element {
                         }
                         continue;
                     }
-                    if crate::player::embed::suspended() || np_media_id.read().is_empty() {
+                    if crate::player::native::suspended() || np_media_id.read().is_empty() {
                         continue;
                     }
                     gone += 1;
@@ -289,9 +411,9 @@ pub fn ShellPlayer() -> Element {
                         *NP_RESUME.lock().unwrap() = Some((
                             ch.clone(),
                             np_media_id.read().clone(),
-                            crate::player::embed::position_secs(),
+                            crate::player::native::position_secs(),
                         ));
-                        crate::player::embed::set_suspended(true);
+                        crate::player::native::set_suspended(true);
                         if let Some(p) = np.clone() {
                             p.stop();
                         }
@@ -449,7 +571,7 @@ pub fn ShellPlayer() -> Element {
                 // OSC's audio/subtitle cycle buttons cover selection there,
                 // and duplicates are unwanted.
                 if let Some(tracks) = tracks_resource.read().as_ref() {
-                    if !cfg!(all(feature = "native-embed", target_os = "linux"))
+                    if !cfg!(native_surface)
                         && channel.is_some()
                         && tracks.audio.len() > 1
                     {
@@ -476,7 +598,7 @@ pub fn ShellPlayer() -> Element {
                             }
                         }
                     }
-                    if !cfg!(all(feature = "native-embed", target_os = "linux"))
+                    if !cfg!(native_surface)
                         && channel.is_some()
                         && !tracks.subtitles.is_empty()
                     {
@@ -549,7 +671,7 @@ pub fn ShellPlayer() -> Element {
                 // #140: on the embedded-native build the video plane is the
                 // native surface — the webview <video> (whose built-in
                 // controls peeked through during resizes) is not rendered.
-                if !cfg!(all(feature = "native-embed", target_os = "linux")) {
+                if !cfg!(native_surface) {
                 video {
                     id: "{SHELL_VIDEO_ID}",
                     class: if error_state { "video-element video-hidden" } else { "video-element" },
@@ -609,15 +731,48 @@ pub fn ShellPlayer() -> Element {
     }
 }
 
+/// #148: apply app-owned fullscreen on Windows through the toolkit's
+/// borderless fullscreen (it owns the frame/DPI/shell arcana that raw
+/// monitor-rect sizing got wrong in the field: work-area clamping while
+/// maximized, a frame-inset gap otherwise). mpv stays uninvolved. Called at
+/// the gesture, so the host window and the video child change together.
+#[cfg(all(windows, feature = "native-player"))]
+fn apply_app_fullscreen(fs: bool) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    // Entering fullscreen FROM a maximized window keeps the maximized style
+    // through the transition, and the toolkit's non-client sizing then still
+    // insets the bottom strip (field: an app-background bar the height of
+    // the taskbar). Leave the maximized state first; restore it on exit.
+    static WAS_MAXIMIZED: AtomicBool = AtomicBool::new(false);
+    crate::player::win::set_fullscreen_ui(fs);
+    let w = dioxus::desktop::window();
+    if fs {
+        let was = w.is_maximized();
+        WAS_MAXIMIZED.store(was, Ordering::Release);
+        if was {
+            w.set_maximized(false);
+        }
+        w.set_fullscreen(true);
+    } else {
+        w.set_fullscreen(false);
+        if WAS_MAXIMIZED.load(Ordering::Acquire) {
+            w.set_maximized(true);
+        }
+    }
+    // The input-forwarding script gates on this: in fullscreen every point
+    // is inside the video, and DOM interaction underneath must be blocked.
+    document::eval(&format!("window.__whatsonFs={fs};"));
+}
+
 /// #165: whether native playback is suspended for a slotless page. Always
 /// false on the subprocess backend (no slot tracking there).
 #[cfg(feature = "native-player")]
 fn native_suspended() -> bool {
-    #[cfg(all(feature = "native-embed", target_os = "linux"))]
+    #[cfg(native_surface)]
     {
-        crate::player::embed::suspended()
+        crate::player::native::suspended()
     }
-    #[cfg(not(all(feature = "native-embed", target_os = "linux")))]
+    #[cfg(not(native_surface))]
     {
         false
     }

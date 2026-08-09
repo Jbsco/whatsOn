@@ -482,6 +482,9 @@ fn init_mpv() -> Result<(libmpv2::Mpv, libmpv2::render::RenderContext), Box<dyn 
         // Hold the last frame at EOF (instead of unloading) so eof-reached is
         // observable and the video does not blank before the next item opens.
         init.set_property("keep-open", true)?;
+        // Hardware decode where safe (parity with the subprocess player);
+        // libmpv also defaults to software decoding otherwise.
+        init.set_property("hwdec", "auto-safe")?;
         // Click-to-pause via the canonical config mechanism.
         init.set_property("input-conf", "memory://MBTN_LEFT cycle pause\n")?;
         init.set_property("input-default-bindings", true)?;
