@@ -7,6 +7,9 @@
 # native clients and the server bundle (binary + web dist, what deploy.sh
 # ships).
 name: Release — rolling build on main
+#
+# Runs on the self-hosted runner while the repo is private (see ci.yml for
+# the arrangement); hosted-only steps are gated on runner.environment.
 
 on:
   push:
@@ -21,7 +24,7 @@ permissions:
 
 jobs:
   release:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -33,43 +36,48 @@ jobs:
           rustup target add x86_64-pc-windows-msvc
 
       - uses: Swatinem/rust-cache@v2
+        if: runner.environment == 'github-hosted'
         with:
           key: release
           cache-on-failure: true
 
       - name: System deps (gtk/webkit for the desktop build, libmpv, clang)
+        if: runner.environment == 'github-hosted'
         run: sudo apt-get update -q && sudo apt-get install -y -q libgtk-3-dev libwebkit2gtk-4.1-dev libxdo-dev libmpv-dev clang llvm lld
 
       - name: Cache cargo-xwin
+        if: runner.environment == 'github-hosted'
         id: cache-xwin
         uses: actions/cache@v4
         with:
           path: ~/.cargo/bin/cargo-xwin
           key: cargo-xwin-0.23-${{ runner.os }}
       - name: Install cargo-binstall
-        if: steps.cache-xwin.outputs.cache-hit != 'true'
+        if: runner.environment == 'github-hosted' && steps.cache-xwin.outputs.cache-hit != 'true'
         uses: cargo-bins/cargo-binstall@main
       - name: Install cargo-xwin
-        if: steps.cache-xwin.outputs.cache-hit != 'true'
+        if: runner.environment == 'github-hosted' && steps.cache-xwin.outputs.cache-hit != 'true'
         run: cargo binstall --no-confirm cargo-xwin@0.23.0
 
       - name: Cache xwin SDK
+        if: runner.environment == 'github-hosted'
         uses: actions/cache@v4
         with:
           path: ~/.cache/cargo-xwin
           key: xwin-sdk-${{ runner.os }}
 
       - name: Cache dx
+        if: runner.environment == 'github-hosted'
         id: cache-dx
         uses: actions/cache@v4
         with:
           path: ~/.cargo/bin/dx
           key: dx-0.7.3-${{ runner.os }}
       - name: Install cargo-binstall (dx)
-        if: steps.cache-dx.outputs.cache-hit != 'true'
+        if: runner.environment == 'github-hosted' && steps.cache-dx.outputs.cache-hit != 'true'
         uses: cargo-bins/cargo-binstall@main
       - name: Install dx
-        if: steps.cache-dx.outputs.cache-hit != 'true'
+        if: runner.environment == 'github-hosted' && steps.cache-dx.outputs.cache-hit != 'true'
         run: cargo binstall --no-confirm dioxus-cli@0.7.3
 
       - name: Tag this merge (next patch)
