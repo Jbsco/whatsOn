@@ -271,6 +271,17 @@ impl RenderCtx {
             libmpv2_sys::mpv_render_context_render(self.0, params.as_mut_ptr());
         }
     }
+
+    /// Report that the frame was presented. With target-time blocking off
+    /// (see the struct doc), this is how libmpv learns the real display
+    /// timing it otherwise inferred from the blocking wait: without it mpv
+    /// has no feedback on when frames actually appear, so its pacing drifts
+    /// and playback judders during redraw-heavy transitions (a maximize).
+    /// Called right after render; the GLArea's buffer swap follows this
+    /// callback by microseconds, which is within tolerance for the estimate.
+    fn report_swap(&self) {
+        unsafe { libmpv2_sys::mpv_render_context_report_swap(self.0) };
+    }
 }
 
 impl Drop for RenderCtx {
@@ -426,6 +437,7 @@ pub fn attach(window: &dioxus::desktop::tao::window::Window) {
             let w = area.allocated_width() * scale;
             let h = area.allocated_height() * scale;
             rc.render(fbo, w, h);
+            rc.report_swap();
         }
         gtk::glib::Propagation::Proceed
     });
