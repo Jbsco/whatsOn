@@ -29,6 +29,12 @@ static LAST_EOF: AtomicBool = AtomicBool::new(false);
 /// mpv's fullscreen property (OSC button / double-click / f). The host owns
 /// the real window; the UI observes this and applies it.
 static FS_WANT: AtomicBool = AtomicBool::new(false);
+/// #189: last fullscreen value seen as an actual mpv event, and whether an
+/// unconsumed genuine flip is pending. Distinguishes real OSC/binding flips
+/// from the static resets a respawn does (kill_existing), which must never
+/// read as a user action.
+static FS_LAST_EVENT: AtomicBool = AtomicBool::new(false);
+static FS_EDGE: AtomicBool = AtomicBool::new(false);
 /// Last observed playback position (seconds); frozen across a stop so the
 /// slotless suspend path can snapshot it.
 static TIME_POS: StdMutex<f64> = StdMutex::new(0.0);
@@ -43,6 +49,18 @@ pub fn take_eof() -> bool {
 #[allow(dead_code)]
 pub fn fs_active() -> bool {
     FS_WANT.load(Ordering::Acquire)
+}
+
+/// #189: consume a genuine mpv-side fullscreen flip (the OSC fullscreen
+/// button), if one occurred since the last call. Respawn resets never
+/// produce an edge.
+#[allow(dead_code)]
+pub fn take_fs_edge() -> Option<bool> {
+    if FS_EDGE.swap(false, Ordering::AcqRel) {
+        Some(FS_WANT.load(Ordering::Acquire))
+    } else {
+        None
+    }
 }
 
 /// Last observed playback position in seconds.
@@ -105,7 +123,13 @@ impl Conn {
                             LAST_EOF.store(eof, Ordering::Release);
                         }
                         Some("fullscreen") => {
-                            FS_WANT.store(v["data"].as_bool().unwrap_or(false), Ordering::Release);
+                            let fs = v["data"].as_bool().unwrap_or(false);
+                            FS_WANT.store(fs, Ordering::Release);
+                            // #189: only a genuine event-level change is an
+                            // edge (the OSC button); respawn resets are not.
+                            if FS_LAST_EVENT.swap(fs, Ordering::AcqRel) != fs {
+                                FS_EDGE.store(true, Ordering::Release);
+                            }
                         }
                         Some("time-pos") => {
                             if let Some(t) = v["data"].as_f64() {
@@ -235,6 +259,8 @@ impl MpvBackend {
         EOF_SEEN.store(false, Ordering::Release);
         LAST_EOF.store(false, Ordering::Release);
         FS_WANT.store(false, Ordering::Release);
+        FS_LAST_EVENT.store(false, Ordering::Release);
+        FS_EDGE.store(false, Ordering::Release);
     }
 
     /// Connect the IPC transport (mpv creates it at startup) and subscribe
@@ -377,6 +403,15 @@ impl MpvBackend {
         let name = if up { "WHEEL_UP" } else { "WHEEL_DOWN" };
         let _ = self
             .send_command_fire(serde_json::json!({"command": ["keypress", name]}))
+            .await;
+    }
+
+    /// #189: mirror the app-owned fullscreen state into mpv's property so
+    /// the OSC icon tracks the real window state whichever path changed it.
+    #[allow(dead_code)]
+    pub async fn set_fullscreen_prop(&self, fs: bool) {
+        let _ = self
+            .send_command_fire(serde_json::json!({"command": ["set_property", "fullscreen", fs]}))
             .await;
     }
 

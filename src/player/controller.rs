@@ -42,6 +42,11 @@ enum PlayerCommand {
     Key {
         name: String,
     },
+    // #189: mirror app-owned fullscreen into mpv's property (OSC icon truth).
+    #[cfg(all(windows, feature = "native-player"))]
+    SetFsProp {
+        fs: bool,
+    },
 }
 
 /// Clone-cheap handle to the native player. Send intents from anywhere (e.g. a
@@ -65,8 +70,17 @@ impl PlayerController {
                         offset_secs,
                         live,
                     } => {
-                        if let Err(e) = backend.play_url(&source, offset_secs, live).await {
-                            tracing::warn!("mpv play failed: {}", e);
+                        match backend.play_url(&source, offset_secs, live).await {
+                            Err(e) => tracing::warn!("mpv play failed: {}", e),
+                            Ok(()) => {
+                                // #189: a play respawns mpv (fresh property
+                                // state); re-mirror the app-owned fullscreen
+                                // so the OSC icon starts truthful.
+                                #[cfg(all(windows, feature = "native-player"))]
+                                backend
+                                    .set_fullscreen_prop(crate::player::win::fs_active())
+                                    .await;
+                            }
                         }
                     }
                     PlayerCommand::Stop => {
@@ -80,6 +94,8 @@ impl PlayerController {
                     PlayerCommand::Scroll { up } => backend.scroll(up).await,
                     #[cfg(all(windows, feature = "native-player"))]
                     PlayerCommand::Key { name } => backend.key(&name).await,
+                    #[cfg(all(windows, feature = "native-player"))]
+                    PlayerCommand::SetFsProp { fs } => backend.set_fullscreen_prop(fs).await,
                 }
             }
         });
@@ -172,6 +188,16 @@ impl PlayerController {
                     name: name.to_string(),
                 });
             }
+        }
+    }
+
+    /// #189: mirror app-owned fullscreen into mpv's property so the OSC
+    /// icon tracks the real window state (Windows embed).
+    #[allow(unused_variables)]
+    pub fn set_fs_prop(&self, fs: bool) {
+        #[cfg(all(windows, feature = "native-player"))]
+        {
+            let _ = self.tx.send(PlayerCommand::SetFsProp { fs });
         }
     }
 
