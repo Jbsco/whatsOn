@@ -107,6 +107,7 @@ windows-sys = { version = "0.48", optional = true, features = [
 # the app window). Optional — activated by the native-embed feature.
 [target.'cfg(target_os = "linux")'.dependencies]
 libmpv2 = { version = "4", optional = true }
+libmpv2-sys = { version = "4", optional = true }
 gtk = { version = "0.18", optional = true }
 libloading = { version = "0.8", optional = true }
 gl = { version = "0.14", optional = true }
@@ -128,6 +129,7 @@ native-player = ["dep:windows-sys"]
 native-embed = [
     "native-player",
     "dep:libmpv2",
+    "dep:libmpv2-sys",
     "dep:gtk",
     "dep:libloading",
     "dep:gl",
