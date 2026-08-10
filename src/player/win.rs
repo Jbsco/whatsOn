@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::Mutex;
 
 use windows_sys::Win32::Foundation::RECT;
+use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, GetClientRect, SetWindowPos, ShowWindow, HWND_TOP, SWP_NOACTIVATE,
     SWP_SHOWWINDOW, SW_HIDE, WS_CHILD, WS_CLIPSIBLINGS, WS_DISABLED, WS_EX_TRANSPARENT,
@@ -44,8 +45,21 @@ static CHILD: AtomicIsize = AtomicIsize::new(0);
 /// Slot rectangle in CSS/logical px (viewport coords), reported by the UI;
 /// None = no slot on the current page.
 static SLOT: Mutex<Option<(i32, i32, i32, i32)>> = Mutex::new(None);
-/// Window scale factor captured at attach (CSS px → physical px).
-static SCALE: Mutex<f64> = Mutex::new(1.0);
+/// Live CSS→physical scale for the parent window (#181: read per-apply, not
+/// cached at attach — a cached factor drifts under a display-scaling change
+/// and the resulting position error grows with distance down the page).
+/// dpi/96; 1.0 if the DPI query fails.
+fn scale_for(parent: isize) -> f64 {
+    if parent == 0 {
+        return 1.0;
+    }
+    let dpi = unsafe { GetDpiForWindow(parent) };
+    if dpi == 0 {
+        1.0
+    } else {
+        dpi as f64 / 96.0
+    }
+}
 /// #165: playback suspended for a slotless page (the UI's watcher owns it).
 static SUSPENDED: AtomicBool = AtomicBool::new(false);
 /// Whether the last forwarded pointer position mapped inside the video
@@ -101,7 +115,7 @@ pub fn map_point(vx: f64, vy: f64) -> Option<(i32, i32)> {
     if SUSPENDED.load(Ordering::Acquire) {
         return None;
     }
-    let scale = *SCALE.lock().unwrap();
+    let scale = scale_for(PARENT.load(Ordering::Acquire));
     if fs_active() {
         let parent = PARENT.load(Ordering::Acquire);
         if parent == 0 {
@@ -140,7 +154,6 @@ pub fn attach(window: &dioxus::desktop::tao::window::Window) {
         return;
     }
     let parent = window.hwnd();
-    *SCALE.lock().unwrap() = window.scale_factor();
     let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
     // Input-transparent by construction (#148 field round 1): mpv under
     // --wid received button events but not motion (no OSC), and in
@@ -200,7 +213,7 @@ pub fn attach(window: &dioxus::desktop::tao::window::Window) {
                     None
                 }
             } else {
-                let scale = *SCALE.lock().unwrap();
+                let scale = scale_for(PARENT.load(Ordering::Acquire));
                 SLOT.lock().unwrap().map(|(x, y, w, h)| {
                     (
                         (x as f64 * scale) as i32,
