@@ -440,6 +440,27 @@ pub fn ShellPlayer() -> Element {
                 }
             }
         });
+
+        // #186: viewing-lease heartbeat. While native playback is active (a
+        // channel or the queue tuned and not suspended for a slotless page)
+        // renew this run's lease every 5s so the server's status display and
+        // deploy guard see the viewer between Direct Play transfers. On the
+        // active-to-idle transition the lease ends immediately, keeping the
+        // #165 parked-client idle signal crisp.
+        use_future(move || async move {
+            let uid = crate::player::viewing_uid();
+            let mut was_active = false;
+            loop {
+                let active = shell.read().channel.is_some() && !crate::player::native::suspended();
+                if active {
+                    let _ = api::viewing_ping(uid).await;
+                } else if was_active {
+                    let _ = api::viewing_end(uid).await;
+                }
+                was_active = active;
+                platform::sleep_secs(5).await;
+            }
+        });
     }
     #[cfg(feature = "native-player")]
     {

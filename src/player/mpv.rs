@@ -274,6 +274,12 @@ impl MpvBackend {
             // stutter on a 4K remux). auto-safe falls back to software when
             // the hardware path is unreliable.
             .arg("--hwdec=auto-safe")
+            // #186: tag HTTP requests with this run's viewing identity so
+            // the server counts this client by its lease, not its transfers.
+            .arg(format!(
+                "--http-header-fields=X-Whatson-Viewing: {}",
+                crate::player::viewing_uid()
+            ))
             // Default bindings act on the input the UI forwards over IPC.
             .arg("--input-default-bindings=yes");
         // On-screen controller: load the vendored osc.lua in place of mpv's

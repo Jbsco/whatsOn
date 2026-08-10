@@ -614,6 +614,12 @@ fn init_mpv() -> Result<(libmpv2::Mpv, RenderCtx), Box<dyn std::error::Error>> {
         // Hardware decode where safe (parity with the subprocess player);
         // libmpv also defaults to software decoding otherwise.
         init.set_property("hwdec", "auto-safe")?;
+        // #186: tag every HTTP request with this run's viewing identity so
+        // the server counts this client by its lease, not its transfers.
+        init.set_property(
+            "http-header-fields",
+            format!("X-Whatson-Viewing: {}", crate::player::viewing_uid()),
+        )?;
         // Click-to-pause via the canonical config mechanism.
         init.set_property("input-conf", "memory://MBTN_LEFT cycle pause\n")?;
         init.set_property("input-default-bindings", true)?;

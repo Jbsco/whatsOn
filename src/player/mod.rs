@@ -21,6 +21,14 @@ const OSC_LUA: &str = include_str!("../../assets/osc/osc.lua");
 /// if it could not be written (callers then fall back to mpv's built-in OSC).
 /// A fixed name, overwritten each run with identical bytes, keeps the client
 /// tidy (no per-run litter).
+/// #186: this run's viewing identity. Tags both players' HTTP requests (so
+/// the server's raw handler does not double-count lease-holding viewers) and
+/// keys the viewing-lease heartbeat.
+pub fn viewing_uid() -> &'static str {
+    static UID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    UID.get_or_init(|| uuid::Uuid::new_v4().to_string())
+}
+
 pub(crate) fn write_vendored_osc() -> Option<std::path::PathBuf> {
     let path = std::env::temp_dir().join("whatson-osc.lua");
     match std::fs::write(&path, OSC_LUA) {
