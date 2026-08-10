@@ -449,6 +449,7 @@ pub fn ShellPlayer() -> Element {
                                         if same {
                                             np_media_id.set(sid);
                                             p.play(format!("{base}/api/raw/queue"), pos, false);
+                                            apply_default_tracks(&p, "queue").await;
                                             continue;
                                         }
                                     }
@@ -921,6 +922,30 @@ async fn tune_native(
     }
     media_id.set(id);
     p.play(format!("{base}/api/raw/{ch}"), offset, ch != "queue");
+    apply_default_tracks(p, ch).await;
+}
+
+/// #179: apply the server's per-channel default track selection after a
+/// native tune. The tracks API reports which audio/subtitle tracks the
+/// server's own heuristics would pick (audio_language / subtitle_language,
+/// including the Full-vs-Signs subtitle scoring); Direct Play serves raw
+/// bytes, so without this mpv applies container defaults instead. No
+/// selected subtitle means the server would burn none: explicitly off, or
+/// mpv's own preferences may pick one.
+#[cfg(all(feature = "desktop", native_surface))]
+async fn apply_default_tracks(p: &crate::player::controller::PlayerController, ch: &str) {
+    let Ok(t) = api::get_tracks(ch.to_string()).await else {
+        return;
+    };
+    if let Some(a) = t.audio.iter().find(|a| a.selected) {
+        p.set_audio(Some(a.index as i64));
+    }
+    let sub = t
+        .subtitles
+        .iter()
+        .find(|s| s.selected)
+        .map(|s| s.index as i64);
+    p.set_subs(Some(sub));
 }
 
 /// The channel-agnostic player runtime: direct-src with MSE fallback,

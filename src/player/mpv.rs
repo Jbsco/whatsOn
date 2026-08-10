@@ -422,6 +422,69 @@ impl MpvBackend {
             .await;
     }
 
+    /// #179: how many tracks mpv currently reports (0 until file-loaded).
+    async fn track_list_len(&self) -> usize {
+        self.send_command(serde_json::json!({"command": ["get_property", "track-list"]}))
+            .await
+            .ok()
+            .and_then(|r| r["data"].as_array().map(|a| a.len()))
+            .unwrap_or(0)
+    }
+
+    /// #179: wait briefly for mpv's track list to populate after a load
+    /// (the ff-index mapping needs it); false if it never did.
+    async fn wait_tracks(&self) -> bool {
+        for _ in 0..12 {
+            if self.track_list_len().await > 0 {
+                return true;
+            }
+            tokio::time::sleep(tokio::time::Duration::from_millis(250)).await;
+        }
+        false
+    }
+
+    /// #179: select audio by ffmpeg stream index (None restores default).
+    #[allow(dead_code)]
+    pub async fn set_audio_ff(&self, ff: Option<i64>) {
+        let val = match ff {
+            None => serde_json::json!("auto"),
+            Some(i) => {
+                if !self.wait_tracks().await {
+                    return;
+                }
+                match self.track_id_for_ff("audio", i).await {
+                    Some(id) => serde_json::json!(id),
+                    None => return,
+                }
+            }
+        };
+        let _ = self
+            .send_command_fire(serde_json::json!({"command": ["set_property", "aid", val]}))
+            .await;
+    }
+
+    /// #179: subtitle selection: None = default, Some(None) = off,
+    /// Some(Some(i)) = ffmpeg stream index i.
+    #[allow(dead_code)]
+    pub async fn set_subs_sel(&self, sel: Option<Option<i64>>) {
+        let val = match sel {
+            None => serde_json::json!("auto"),
+            Some(None) => serde_json::json!("no"),
+            Some(Some(i)) => {
+                if !self.wait_tracks().await {
+                    return;
+                }
+                match self.track_id_for_ff("sub", i).await {
+                    Some(id) => serde_json::json!(id),
+                    None => return,
+                }
+            }
+        };
+        let _ = self
+            .send_command_fire(serde_json::json!({"command": ["set_property", "sid", val]}))
+            .await;
+    }
+
     /// Map a server-side ffmpeg stream index to mpv's own track id via
     /// track-list's ff-index field (same mapping the embedded player uses).
     #[allow(dead_code)]

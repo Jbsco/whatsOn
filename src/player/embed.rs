@@ -36,12 +36,18 @@ enum Cmd {
         up: bool,
     },
     /// Select the audio track by ffmpeg stream index (None = default).
+    /// `tries` is the #179 retry budget: the ff-index mapping needs mpv's
+    /// track list, which is empty until file-loaded; unapplied selections
+    /// requeue once per tick until it populates or the budget runs out.
     Audio {
         ff: Option<i64>,
+        tries: u16,
     },
-    /// Subtitle selection: None = default, Some(None) = off, Some(idx) = track.
+    /// Subtitle selection: None = default, Some(None) = off, Some(idx) =
+    /// track. Same retry budget as Audio.
     Subs {
         sel: Option<Option<i64>>,
+        tries: u16,
     },
     /// A keyboard key, in mpv key-name form.
     Key {
@@ -93,12 +99,18 @@ pub fn play(url: String, offset_secs: f64, live: bool) {
 
 /// Select the audio track by ffmpeg stream index (None restores default).
 pub fn set_audio(ff: Option<i64>) {
-    COMMANDS.lock().unwrap().push_back(Cmd::Audio { ff });
+    COMMANDS
+        .lock()
+        .unwrap()
+        .push_back(Cmd::Audio { ff, tries: 180 });
 }
 
 /// Subtitle selection: None = default, Some(None) = off, Some(Some(i)) = track i.
 pub fn set_subs(sel: Option<Option<i64>>) {
-    COMMANDS.lock().unwrap().push_back(Cmd::Subs { sel });
+    COMMANDS
+        .lock()
+        .unwrap()
+        .push_back(Cmd::Subs { sel, tries: 180 });
 }
 
 /// Consume the end-of-file edge, if one occurred since the last call.
@@ -497,9 +509,16 @@ pub fn attach(window: &dioxus::desktop::tao::window::Window) {
             let mut q = COMMANDS.lock().unwrap();
             if !q.is_empty() {
                 if let Some((mpv, _)) = s.borrow_mut().as_mut() {
+                    // #179: a command that cannot apply yet (track list not
+                    // loaded) comes back as a deferred retry, requeued after
+                    // the drain so it runs next tick rather than spinning.
+                    let mut deferred = Vec::new();
                     while let Some(cmd) = q.pop_front() {
-                        apply(mpv, cmd);
+                        if let Some(retry) = apply(mpv, cmd) {
+                            deferred.push(retry);
+                        }
                     }
+                    q.extend(deferred);
                 }
             }
         }
@@ -668,7 +687,9 @@ fn init_mpv() -> Result<(libmpv2::Mpv, RenderCtx), Box<dyn std::error::Error>> {
     Ok((mpv, rc))
 }
 
-fn apply(mpv: &mut libmpv2::Mpv, cmd: Cmd) {
+/// Apply one command; Some(retry) defers a not-yet-applicable command to
+/// the next tick (#179: track selection before mpv has loaded the file).
+fn apply(mpv: &mut libmpv2::Mpv, cmd: Cmd) -> Option<Cmd> {
     match cmd {
         Cmd::Play {
             url,
@@ -705,10 +726,15 @@ fn apply(mpv: &mut libmpv2::Mpv, cmd: Cmd) {
         Cmd::Scroll { up } => {
             let _ = mpv.command("keypress", &[if up { "WHEEL_UP" } else { "WHEEL_DOWN" }]);
         }
-        Cmd::Audio { ff } => match ff {
+        Cmd::Audio { ff, tries } => match ff {
             Some(i) => {
                 if let Some(id) = mpv_track_id(mpv, "audio", i) {
                     let _ = mpv.set_property("aid", id);
+                } else if tries > 0 && track_list_empty(mpv) {
+                    return Some(Cmd::Audio {
+                        ff,
+                        tries: tries - 1,
+                    });
                 }
             }
             None => {
@@ -718,7 +744,7 @@ fn apply(mpv: &mut libmpv2::Mpv, cmd: Cmd) {
         Cmd::Key { name } => {
             let _ = mpv.command("keypress", &[&name]);
         }
-        Cmd::Subs { sel } => match sel {
+        Cmd::Subs { sel, tries } => match sel {
             None => {
                 let _ = mpv.set_property("sid", "auto");
             }
@@ -728,10 +754,25 @@ fn apply(mpv: &mut libmpv2::Mpv, cmd: Cmd) {
             Some(Some(i)) => {
                 if let Some(id) = mpv_track_id(mpv, "sub", i) {
                     let _ = mpv.set_property("sid", id);
+                } else if tries > 0 && track_list_empty(mpv) {
+                    return Some(Cmd::Subs {
+                        sel,
+                        tries: tries - 1,
+                    });
                 }
             }
         },
     }
+    None
+}
+
+/// #179: whether mpv's track list is still empty (file not loaded yet).
+fn track_list_empty(mpv: &libmpv2::Mpv) -> bool {
+    mpv.get_property::<String>("track-list")
+        .ok()
+        .and_then(|j| serde_json::from_str::<serde_json::Value>(&j).ok())
+        .and_then(|v| v.as_array().map(|a| a.is_empty()))
+        .unwrap_or(true)
 }
 
 /// Map an ffmpeg stream index (what the server's track API reports) to mpv's
