@@ -42,6 +42,13 @@ pub struct SharedAppState {
     /// Used by deploy tooling to avoid restarting mid-stream.
     pub active_streams: Arc<AtomicUsize>,
 
+    /// #186: native viewing leases (uid -> last heartbeat). A Direct Play
+    /// client's byte transfer completes long before playback does (the player
+    /// caches ahead), so in-flight requests cannot represent native viewers;
+    /// clients renew a lease while playing instead. Folded into
+    /// active_stream_count() so every "someone is watching" consumer sees them.
+    pub viewing_leases: Arc<std::sync::Mutex<HashMap<String, std::time::Instant>>>,
+
     /// Wakes the schedule executor to drop its cache and regenerate from a
     /// fresh DB read — lets a re-index apply live without a service restart.
     pub schedule_refresh: Arc<tokio::sync::Notify>,
@@ -97,6 +104,35 @@ fn schedule_fingerprint(config: &AppConfig, media: &[MediaItem]) -> u64 {
         m.duration.num_seconds().hash(&mut h);
     }
     h.finish()
+}
+
+/// #186: how long a viewing lease stays fresh without a heartbeat. Clients
+/// beat every ~5s, so expiry means three-plus missed beats (gone/crashed).
+pub const VIEWING_LEASE_TTL: std::time::Duration = std::time::Duration::from_secs(30);
+/// #186: bound on tracked leases, against garbage or misbehaving callers.
+const VIEWING_LEASE_CAP: usize = 1024;
+
+/// #186: renew (or create) a lease at `now`, pruning expired entries first.
+fn lease_renew(
+    leases: &std::sync::Mutex<HashMap<String, std::time::Instant>>,
+    uid: &str,
+    now: std::time::Instant,
+) {
+    let mut map = leases.lock().unwrap();
+    map.retain(|_, at| now.duration_since(*at) < VIEWING_LEASE_TTL);
+    if map.len() < VIEWING_LEASE_CAP || map.contains_key(uid) {
+        map.insert(uid.to_string(), now);
+    }
+}
+
+/// #186: fresh leases at `now` (prunes expired entries in passing).
+fn lease_count(
+    leases: &std::sync::Mutex<HashMap<String, std::time::Instant>>,
+    now: std::time::Instant,
+) -> usize {
+    let mut map = leases.lock().unwrap();
+    map.retain(|_, at| now.duration_since(*at) < VIEWING_LEASE_TTL);
+    map.len()
 }
 
 /// RAII guard: increments the active-stream count on creation and decrements
@@ -344,6 +380,7 @@ impl SharedAppState {
             playback_states: Arc::new(RwLock::new(HashMap::new())),
             queue: Arc::new(RwLock::new(PlaylistQueue::default())),
             active_streams: Arc::new(AtomicUsize::new(0)),
+            viewing_leases: Arc::new(std::sync::Mutex::new(HashMap::new())),
             schedule_refresh: Arc::new(tokio::sync::Notify::new()),
             schedule_cache: Arc::new(RwLock::new(HashMap::new())),
             media_cache: Arc::new(RwLock::new(None)),
@@ -353,9 +390,23 @@ impl SharedAppState {
         }
     }
 
-    /// Number of client stream sessions currently in flight
+    /// Number of clients that count as watching: in-flight stream transfers
+    /// plus fresh native viewing leases (#186 — Direct Play transfers finish
+    /// ahead of playback, so transfers alone undercount native viewers).
     pub fn active_stream_count(&self) -> usize {
         self.active_streams.load(Ordering::SeqCst)
+            + lease_count(&self.viewing_leases, std::time::Instant::now())
+    }
+
+    /// #186: renew a native viewing lease (heartbeat).
+    pub fn renew_viewing_lease(&self, uid: &str) {
+        lease_renew(&self.viewing_leases, uid, std::time::Instant::now());
+    }
+
+    /// #186: end a lease immediately (clean stop/suspend), so a parked client
+    /// reads idle without waiting out the TTL.
+    pub fn end_viewing_lease(&self, uid: &str) {
+        self.viewing_leases.lock().unwrap().remove(uid);
     }
 
     /// Ask the executor to regenerate schedules from a fresh DB read (e.g.
@@ -677,6 +728,26 @@ mod tests {
         assert_eq!(counter.load(Ordering::SeqCst), 1);
         drop(g2);
         assert_eq!(counter.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn test_viewing_leases_renew_expire_end() {
+        // #186: leases count while fresh, expire past the TTL, and an
+        // explicit end drops them immediately. Synthetic clock, no sleeps.
+        let map = std::sync::Mutex::new(HashMap::new());
+        let t0 = std::time::Instant::now();
+        lease_renew(&map, "a", t0);
+        lease_renew(&map, "b", t0);
+        assert_eq!(lease_count(&map, t0), 2);
+
+        // a heartbeats mid-TTL; b never does. Past b's TTL only a is fresh.
+        lease_renew(&map, "a", t0 + VIEWING_LEASE_TTL / 2);
+        let later = t0 + VIEWING_LEASE_TTL + std::time::Duration::from_secs(1);
+        assert_eq!(lease_count(&map, later), 1);
+
+        // Clean stop: the lease disappears without waiting out the TTL.
+        map.lock().unwrap().remove("a");
+        assert_eq!(lease_count(&map, later), 0);
     }
 
     #[test]

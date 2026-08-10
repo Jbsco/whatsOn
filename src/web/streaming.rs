@@ -1076,7 +1076,9 @@ pub async fn stream_channel(
 
     // Count this as an active client stream for the duration of the ffmpeg
     // process — deploy tooling reads this to avoid restarting mid-stream.
-    let stream_guard = crate::shared_state::StreamGuard::new(state.active_streams.clone());
+    let stream_guard = Some(crate::shared_state::StreamGuard::new(
+        state.active_streams.clone(),
+    ));
 
     // Reap the ffmpeg child process, release VAAPI slot, and clean up symlink.
     // For the queue channel, also watchdog the playlist head: when the viewer
@@ -1159,7 +1161,7 @@ pub async fn stream_channel(
 /// flight, the same way a transcode session does.
 struct GuardedStream<S> {
     inner: S,
-    _guard: crate::shared_state::StreamGuard,
+    _guard: Option<crate::shared_state::StreamGuard>,
 }
 
 impl<S: futures::Stream + Unpin> futures::Stream for GuardedStream<S> {
@@ -1200,9 +1202,12 @@ pub async fn serve_raw(
         .len();
     let content_type = mime_from_path(&path);
 
-    // Held for the whole response body (via GuardedStream) so the deploy
-    // viewer-guard sees Direct Play clients while bytes are moving.
-    let guard = crate::shared_state::StreamGuard::new(state.active_streams.clone());
+    // Held for the whole response body (via GuardedStream) so untagged
+    // consumers (curl, a bare mpv) register while bytes are moving. Native
+    // clients tag requests with their viewing-lease uid (#186) and are
+    // counted by the lease instead — guarding them here would double-count.
+    let guard = (!headers.contains_key("x-whatson-viewing"))
+        .then(|| crate::shared_state::StreamGuard::new(state.active_streams.clone()));
 
     let requested = headers
         .get(axum::http::header::RANGE)
