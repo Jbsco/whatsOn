@@ -101,6 +101,7 @@ png = { version = "0.17", optional = true }
 windows-sys = { version = "0.48", optional = true, features = [
     "Win32_Foundation",
     "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_HiDpi",
 ] }
 
 # Linux-only: embedded native player (libmpv render API into a GtkGLArea in

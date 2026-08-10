@@ -177,7 +177,20 @@ pub fn ShellPlayer() -> Element {
     function report(){
         var s=document.getElementById('player-slot');
         var v=null;
-        if(s){var r=s.getBoundingClientRect(); v=[r.x,r.y,r.width,r.height];}
+        if(s){
+            var r=s.getBoundingClientRect();
+            // #181: the native video surface is a layer over the webview, so
+            // clip the slot to the scroll viewport (main) or it draws over the
+            // fixed header when the slot scrolls under it. Report the
+            // intersection; null (hide) when nothing is visible.
+            var t=r.top, b=r.bottom, l=r.left, rt=r.right;
+            var m=document.querySelector('main');
+            if(m){var mr=m.getBoundingClientRect();
+                t=Math.max(t,mr.top); b=Math.min(b,mr.bottom);
+                l=Math.max(l,mr.left); rt=Math.min(rt,mr.right);}
+            var w=rt-l, h=b-t;
+            if(w>0.5 && h>0.5){v=[l,t,w,h];}
+        }
         var k=JSON.stringify(v);
         if(k!==last){last=k;dioxus.send(v);}
     }
