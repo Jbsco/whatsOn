@@ -2259,7 +2259,7 @@ fn ChannelCard(index: usize, cfg: Signal<Option<crate::core::config::AppConfig>>
                         label { "Audio lang" }
                         input {
                             value: snapshot.audio_language.clone().unwrap_or_default(),
-                            placeholder: "jpn",
+                            placeholder: "jpn (blank = first track)",
                             oninput: move |e| {
                                 if let Some(c) = cfg.write().as_mut() {
                                     if let Some(ch) = c.channels.get_mut(index) {
@@ -2272,7 +2272,7 @@ fn ChannelCard(index: usize, cfg: Signal<Option<crate::core::config::AppConfig>>
                         label { "Sub lang" }
                         input {
                             value: snapshot.subtitle_language.clone().unwrap_or_default(),
-                            placeholder: "eng",
+                            placeholder: "eng (blank = none)",
                             oninput: move |e| {
                                 if let Some(c) = cfg.write().as_mut() {
                                     if let Some(ch) = c.channels.get_mut(index) {
