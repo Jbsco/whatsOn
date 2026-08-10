@@ -168,12 +168,118 @@ fn resolve_gl(name: &str) -> *mut std::ffi::c_void {
         .unwrap_or(std::ptr::null_mut())
 }
 
-fn get_proc_address(_ctx: &(), name: &str) -> *mut std::ffi::c_void {
-    resolve_gl(name)
+type MpvState = Rc<RefCell<Option<(libmpv2::Mpv, RenderCtx)>>>;
+type SlotRect = Option<(i32, i32, i32, i32)>;
+
+/// Owned mpv render context (raw libmpv), so the render call can pass
+/// `MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME = 0`. The safe crate's `render()`
+/// hardcodes only FBO + FlipY and leaves target-time blocking on (the
+/// default), which blocks the GTK main thread up to a frame per draw. That is
+/// invisible at the frame-clock cadence but stalls event dispatch when GTK
+/// fires a storm of synchronous draws during a resize/maximize (core: the
+/// main thread sat in mpv_render_context_render -> pthread_cond_wait inside
+/// gtk_main_do_event, so the maximize's configure could not be serviced, for
+/// up to minutes). Our update callback already drives redraws, so blocking
+/// for target time is unnecessary here.
+struct RenderCtx(*mut libmpv2_sys::mpv_render_context);
+
+/// libmpv resolves GL functions through this (reuses `resolve_gl`).
+unsafe extern "C" fn mpv_get_proc_address(
+    _ctx: *mut std::os::raw::c_void,
+    name: *const std::os::raw::c_char,
+) -> *mut std::os::raw::c_void {
+    match std::ffi::CStr::from_ptr(name).to_str() {
+        Ok(n) => resolve_gl(n),
+        Err(_) => std::ptr::null_mut(),
+    }
 }
 
-type MpvState = Rc<RefCell<Option<(libmpv2::Mpv, libmpv2::render::RenderContext)>>>;
-type SlotRect = Option<(i32, i32, i32, i32)>;
+/// mpv signals a new frame (or a needed redraw) here; the tick repaints.
+unsafe extern "C" fn mpv_on_update(_ctx: *mut std::os::raw::c_void) {
+    NEEDS_REDRAW.store(true, Ordering::Release);
+}
+
+impl RenderCtx {
+    /// Create the render context on the current GL surface for `mpv`.
+    unsafe fn new(mpv: *mut libmpv2_sys::mpv_handle) -> Result<Self, String> {
+        use std::os::raw::c_void;
+        let mut init = libmpv2_sys::mpv_opengl_init_params {
+            get_proc_address: Some(mpv_get_proc_address),
+            get_proc_address_ctx: std::ptr::null_mut(),
+        };
+        let mut params = [
+            libmpv2_sys::mpv_render_param {
+                type_: libmpv2_sys::mpv_render_param_type_MPV_RENDER_PARAM_API_TYPE,
+                data: libmpv2_sys::MPV_RENDER_API_TYPE_OPENGL.as_ptr() as *mut c_void,
+            },
+            libmpv2_sys::mpv_render_param {
+                type_: libmpv2_sys::mpv_render_param_type_MPV_RENDER_PARAM_OPENGL_INIT_PARAMS,
+                data: &mut init as *mut _ as *mut c_void,
+            },
+            libmpv2_sys::mpv_render_param {
+                type_: 0,
+                data: std::ptr::null_mut(),
+            },
+        ];
+        let mut ctx: *mut libmpv2_sys::mpv_render_context = std::ptr::null_mut();
+        let err = libmpv2_sys::mpv_render_context_create(&mut ctx, mpv, params.as_mut_ptr());
+        if err < 0 || ctx.is_null() {
+            return Err(format!("mpv_render_context_create failed: {err}"));
+        }
+        libmpv2_sys::mpv_render_context_set_update_callback(
+            ctx,
+            Some(mpv_on_update),
+            std::ptr::null_mut(),
+        );
+        Ok(RenderCtx(ctx))
+    }
+
+    /// Render one frame into `fbo` at the given size, WITHOUT blocking for the
+    /// frame's target presentation time (the fix; see the struct doc).
+    fn render(&self, fbo: i32, w: i32, h: i32) {
+        use std::os::raw::{c_int, c_void};
+        // FBO param type = 3 (bindgen omits the named constant; FLIP_Y=4,
+        // DEPTH=5 bracket it, matching mpv's render.h).
+        const MPV_RENDER_PARAM_FBO: libmpv2_sys::mpv_render_param_type = 3;
+        let mut fbo_p = libmpv2_sys::mpv_opengl_fbo {
+            fbo,
+            w,
+            h,
+            internal_format: 0,
+        };
+        let mut flip: c_int = 1;
+        let mut block: c_int = 0;
+        let mut params = [
+            libmpv2_sys::mpv_render_param {
+                type_: MPV_RENDER_PARAM_FBO,
+                data: &mut fbo_p as *mut _ as *mut c_void,
+            },
+            libmpv2_sys::mpv_render_param {
+                type_: libmpv2_sys::mpv_render_param_type_MPV_RENDER_PARAM_FLIP_Y,
+                data: &mut flip as *mut _ as *mut c_void,
+            },
+            libmpv2_sys::mpv_render_param {
+                type_: libmpv2_sys::mpv_render_param_type_MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME,
+                data: &mut block as *mut _ as *mut c_void,
+            },
+            libmpv2_sys::mpv_render_param {
+                type_: 0,
+                data: std::ptr::null_mut(),
+            },
+        ];
+        unsafe {
+            libmpv2_sys::mpv_render_context_render(self.0, params.as_mut_ptr());
+        }
+    }
+}
+
+impl Drop for RenderCtx {
+    fn drop(&mut self) {
+        // Freed with the GL context current and BEFORE the mpv core (the
+        // teardown order the connect_unrealize handler enforces).
+        unsafe { libmpv2_sys::mpv_render_context_free(self.0) };
+    }
+}
 /// A reported slot rect plus the overlay size at report time (scaling base).
 type SlotReport = Option<((i32, i32, i32, i32), (i32, i32))>;
 
@@ -319,9 +425,7 @@ pub fn attach(window: &dioxus::desktop::tao::window::Window) {
             let scale = area.scale_factor();
             let w = area.allocated_width() * scale;
             let h = area.allocated_height() * scale;
-            if let Err(e) = rc.render::<()>(fbo, w, h, true) {
-                tracing::warn!("embed: render failed: {e}");
-            }
+            rc.render(fbo, w, h);
         }
         gtk::glib::Propagation::Proceed
     });
@@ -459,9 +563,7 @@ pub fn attach(window: &dioxus::desktop::tao::window::Window) {
     area.show();
 }
 
-fn init_mpv() -> Result<(libmpv2::Mpv, libmpv2::render::RenderContext), Box<dyn std::error::Error>>
-{
-    use libmpv2::render::{OpenGLInitParams, RenderContext, RenderParam, RenderParamApiType};
+fn init_mpv() -> Result<(libmpv2::Mpv, RenderCtx), Box<dyn std::error::Error>> {
     // mpv_create refuses to run under a non-C numeric locale, and GTK's init
     // sets the process locale from the environment — force it back.
     extern "C" {
@@ -472,7 +574,7 @@ fn init_mpv() -> Result<(libmpv2::Mpv, libmpv2::render::RenderContext), Box<dyn 
     }
     const LC_NUMERIC: i32 = 1; // glibc
     unsafe { setlocale(LC_NUMERIC, c"C".as_ptr()) };
-    let mut mpv = libmpv2::Mpv::with_initializer(|init| {
+    let mpv = libmpv2::Mpv::with_initializer(|init| {
         // The render API requires the libmpv video output.
         init.set_property("vo", "libmpv")?;
         // On-screen controller: mpv renders it into the frame; it appears on
@@ -489,17 +591,9 @@ fn init_mpv() -> Result<(libmpv2::Mpv, libmpv2::render::RenderContext), Box<dyn 
         init.set_property("input-default-bindings", true)?;
         Ok(())
     })?;
-    let mut rc = RenderContext::new(
-        unsafe { mpv.ctx.as_mut() },
-        vec![
-            RenderParam::ApiType(RenderParamApiType::OpenGl),
-            RenderParam::InitParams(OpenGLInitParams {
-                get_proc_address,
-                ctx: (),
-            }),
-        ],
-    )?;
-    rc.set_update_callback(|| NEEDS_REDRAW.store(true, Ordering::Release));
+    // Own the render context (raw libmpv) so the per-frame render can disable
+    // target-time blocking; see RenderCtx. The update callback drives redraws.
+    let rc = unsafe { RenderCtx::new(mpv.ctx.as_ptr())? };
     // Click-to-pause is bound via input-conf at init (the canonical
     // mechanism; runtime keybind/define-section did not take effect here).
     Ok((mpv, rc))
