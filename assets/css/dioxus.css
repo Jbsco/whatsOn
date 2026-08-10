@@ -137,6 +137,33 @@ main {
     min-height: 0;
 }
 
+/* #180: the system webviews (WebView2 on Windows, WebKitGTK on Linux) render
+   stock OS scrollbars in overflow panels, which read as host chrome and, on
+   a fractionally-scaled display, appear on containers that only overflow by
+   a sub-pixel. Theme them thin and app-colored so they are unobtrusive and
+   consistent across platforms. */
+html {
+    scrollbar-width: thin;
+    scrollbar-color: var(--border) transparent;
+}
+::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+}
+::-webkit-scrollbar-track {
+    background: transparent;
+}
+::-webkit-scrollbar-thumb {
+    background: var(--border);
+    border-radius: 5px;
+}
+::-webkit-scrollbar-thumb:hover {
+    background: var(--text-muted);
+}
+::-webkit-scrollbar-corner {
+    background: transparent;
+}
+
 footer {
     background-color: var(--bg-card);
     padding: 1rem;
