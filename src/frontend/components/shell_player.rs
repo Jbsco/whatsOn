@@ -262,6 +262,18 @@ pub fn ShellPlayer() -> Element {
         e.preventDefault(); e.stopPropagation();
         dioxus.send(["f"]);
     }, true);
+    // #191: hide the idle cursor in fullscreen (the cursor over the video
+    // belongs to this window, not mpv); motion restores it.
+    var curT=null;
+    function curWake(){
+        if(curT){ clearTimeout(curT); curT=null; }
+        if(document.documentElement.style.cursor) document.documentElement.style.cursor='';
+        if(window.__whatsonFs){
+            curT=setTimeout(function(){ document.documentElement.style.cursor='none'; }, 2000);
+        }
+    }
+    window.__whatsonCurWake = curWake;
+    document.addEventListener('mousemove', curWake, true);
     document.addEventListener('keydown', function(e){
         var t=e.target&&e.target.tagName;
         if(t==='INPUT'||t==='TEXTAREA'||t==='SELECT') return;
@@ -828,7 +840,9 @@ fn apply_app_fullscreen(p: &crate::player::controller::PlayerController, fs: boo
     }
     // The input-forwarding script gates on this: in fullscreen every point
     // is inside the video, and DOM interaction underneath must be blocked.
-    document::eval(&format!("window.__whatsonFs={fs};"));
+    document::eval(&format!(
+        "window.__whatsonFs={fs}; window.__whatsonCurWake && window.__whatsonCurWake();"
+    ));
     p.set_fs_prop(fs);
 }
 

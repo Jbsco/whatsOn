@@ -364,7 +364,22 @@ pub fn attach(window: &dioxus::desktop::tao::window::Window) {
         }
         gtk::glib::Propagation::Stop
     });
-    area.connect_motion_notify_event(|area, ev| {
+    // #191: idle-cursor state for fullscreen: when the pointer last moved,
+    // and whether the widget cursor is currently blanked.
+    let cursor_moved: Rc<std::cell::Cell<std::time::Instant>> =
+        Rc::new(std::cell::Cell::new(std::time::Instant::now()));
+    let cursor_hidden: Rc<std::cell::Cell<bool>> = Rc::new(std::cell::Cell::new(false));
+    let cm = cursor_moved.clone();
+    let ch = cursor_hidden.clone();
+    area.connect_motion_notify_event(move |area, ev| {
+        // #191: any motion restores the cursor and re-arms the idle window.
+        cm.set(std::time::Instant::now());
+        if ch.get() {
+            if let Some(win) = area.window() {
+                win.set_cursor(None);
+            }
+            ch.set(false);
+        }
         let (x, y) = ev.position();
         let sc = area.scale_factor() as f64;
         COMMANDS.lock().unwrap().push_back(Cmd::Mouse {
@@ -444,6 +459,8 @@ pub fn attach(window: &dioxus::desktop::tao::window::Window) {
 
     // Per-frame: drain queued commands, repaint when mpv has a new frame.
     let s = state.clone();
+    let cm = cursor_moved.clone();
+    let ch = cursor_hidden.clone();
     let last_applied: Rc<std::cell::Cell<SlotRect>> = Rc::new(std::cell::Cell::new(None));
     let fs_tick = Rc::new(std::cell::Cell::new(0u32));
     let last_eof = Rc::new(std::cell::Cell::new(false));
@@ -484,6 +501,24 @@ pub fn attach(window: &dioxus::desktop::tao::window::Window) {
                         apply(mpv, cmd);
                     }
                 }
+            }
+        }
+        // #191: hide the idle cursor over fullscreen video. mpv's own
+        // cursor-autohide cannot act here (the host owns the surface, mpv
+        // has no window), so the widget blanks its cursor after the idle
+        // window; motion or leaving fullscreen restores it.
+        {
+            let fs = FS_ACTIVE.load(Ordering::Acquire);
+            if fs && !ch.get() && cm.get().elapsed() >= std::time::Duration::from_secs(2) {
+                if let Some(win) = area.window() {
+                    win.set_cursor(gtk::gdk::Cursor::from_name(&area.display(), "none").as_ref());
+                    ch.set(true);
+                }
+            } else if !fs && ch.get() {
+                if let Some(win) = area.window() {
+                    win.set_cursor(None);
+                }
+                ch.set(false);
             }
         }
         if NEEDS_REDRAW.swap(false, Ordering::AcqRel) {
