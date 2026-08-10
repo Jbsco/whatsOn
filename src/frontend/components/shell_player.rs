@@ -308,7 +308,7 @@ pub fn ShellPlayer() -> Element {
                                         // ESC leaves app fullscreen; other keys
                                         // forward to mpv.
                                         if name == "ESC" && crate::player::native::fs_active() {
-                                            apply_app_fullscreen(false);
+                                            apply_app_fullscreen(&p, false);
                                         } else {
                                             p.key(name);
                                         }
@@ -324,13 +324,38 @@ pub fn ShellPlayer() -> Element {
                                     if crate::player::win::pointer_inside()
                                         || crate::player::native::fs_active()
                                     {
-                                        apply_app_fullscreen(!crate::player::native::fs_active());
+                                        apply_app_fullscreen(
+                                            &p,
+                                            !crate::player::native::fs_active(),
+                                        );
                                     }
                                 }
                                 _ => {}
                             }
                         }
                         platform::sleep_millis(500).await;
+                    }
+                }
+            });
+
+            // #189: the OSC fullscreen button acts inside mpv — it cycles
+            // mpv's fullscreen property and nothing else (the child window
+            // cannot fullscreen the host). Consume genuine property flips
+            // and apply them app-side, the consumption the Linux watcher
+            // already does; respawn resets never surface as flips.
+            let np_fs = native_player.clone();
+            use_future(move || {
+                let np = np_fs.clone();
+                async move {
+                    loop {
+                        platform::sleep_millis(150).await;
+                        if let Some(want) = crate::player::mpv::take_fs_edge() {
+                            if want != crate::player::native::fs_active() {
+                                if let Some(p) = np.clone() {
+                                    apply_app_fullscreen(&p, want);
+                                }
+                            }
+                        }
                     }
                 }
             });
@@ -774,10 +799,12 @@ pub fn ShellPlayer() -> Element {
 /// #148: apply app-owned fullscreen on Windows through the toolkit's
 /// borderless fullscreen (it owns the frame/DPI/shell arcana that raw
 /// monitor-rect sizing got wrong in the field: work-area clamping while
-/// maximized, a frame-inset gap otherwise). mpv stays uninvolved. Called at
-/// the gesture, so the host window and the video child change together.
+/// maximized, a frame-inset gap otherwise). Called at the gesture and from
+/// the OSC property bridge (#189), so the host window and the video child
+/// change together; mpv's fullscreen property is mirrored afterwards so the
+/// OSC icon tracks the real window state whichever path drove the change.
 #[cfg(all(windows, feature = "native-player"))]
-fn apply_app_fullscreen(fs: bool) {
+fn apply_app_fullscreen(p: &crate::player::controller::PlayerController, fs: bool) {
     use std::sync::atomic::{AtomicBool, Ordering};
     // Entering fullscreen FROM a maximized window keeps the maximized style
     // through the transition, and the toolkit's non-client sizing then still
@@ -802,6 +829,7 @@ fn apply_app_fullscreen(fs: bool) {
     // The input-forwarding script gates on this: in fullscreen every point
     // is inside the video, and DOM interaction underneath must be blocked.
     document::eval(&format!("window.__whatsonFs={fs};"));
+    p.set_fs_prop(fs);
 }
 
 /// #165: whether native playback is suspended for a slotless page. Always
