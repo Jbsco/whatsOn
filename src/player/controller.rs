@@ -47,6 +47,13 @@ enum PlayerCommand {
     SetFsProp {
         fs: bool,
     },
+    // #179: track selection by ffmpeg stream index (subprocess path).
+    Audio {
+        ff: Option<i64>,
+    },
+    Subs {
+        sel: Option<Option<i64>>,
+    },
 }
 
 /// Clone-cheap handle to the native player. Send intents from anywhere (e.g. a
@@ -96,6 +103,8 @@ impl PlayerController {
                     PlayerCommand::Key { name } => backend.key(&name).await,
                     #[cfg(all(windows, feature = "native-player"))]
                     PlayerCommand::SetFsProp { fs } => backend.set_fullscreen_prop(fs).await,
+                    PlayerCommand::Audio { ff } => backend.set_audio_ff(ff).await,
+                    PlayerCommand::Subs { sel } => backend.set_subs_sel(sel).await,
                 }
             }
         });
@@ -120,21 +129,25 @@ impl PlayerController {
         }
     }
 
-    /// Select the audio track by ffmpeg stream index (embedded player only).
+    /// Select the audio track by ffmpeg stream index (None = default).
     pub fn set_audio(&self, ff: Option<i64>) {
         #[cfg(all(feature = "native-embed", target_os = "linux"))]
         crate::player::embed::set_audio(ff);
         #[cfg(not(all(feature = "native-embed", target_os = "linux")))]
-        let _ = ff;
+        {
+            let _ = self.tx.send(PlayerCommand::Audio { ff });
+        }
     }
 
-    /// Subtitle selection (embedded player only): None = default,
-    /// Some(None) = off, Some(Some(i)) = ffmpeg stream index i.
+    /// Subtitle selection: None = default, Some(None) = off,
+    /// Some(Some(i)) = ffmpeg stream index i.
     pub fn set_subs(&self, sel: Option<Option<i64>>) {
         #[cfg(all(feature = "native-embed", target_os = "linux"))]
         crate::player::embed::set_subs(sel);
         #[cfg(not(all(feature = "native-embed", target_os = "linux")))]
-        let _ = sel;
+        {
+            let _ = self.tx.send(PlayerCommand::Subs { sel });
+        }
     }
 
     /// Forward pointer motion in viewport CSS coords (Windows embed): mapped
