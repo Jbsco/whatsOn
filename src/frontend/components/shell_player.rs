@@ -478,17 +478,22 @@ pub fn ShellPlayer() -> Element {
             }
         });
 
-        // #186: viewing-lease heartbeat. While native playback is active (a
-        // channel or the queue tuned and not suspended for a slotless page)
-        // renew this run's lease every 5s so the server's status display and
-        // deploy guard see the viewer between Direct Play transfers. On the
-        // active-to-idle transition the lease ends immediately, keeping the
-        // #165 parked-client idle signal crisp.
+        // #186: viewing-lease heartbeat. Renew this run's lease every 5s
+        // while a video surface is actually on screen (a slot present, or
+        // fullscreen) and not suspended, so the status display and deploy
+        // guard see the viewer between Direct Play transfers. Gating on the
+        // surface, NOT a tuned channel (#195: the channel lingers for resume
+        // across a slotless page, so it held the lease alive on Home/Config),
+        // ends the lease the moment the slot goes away, independent of the
+        // suspend watcher's timing; the active-to-idle edge sends an explicit
+        // end so a parked client reads idle within a beat, not a TTL later.
         use_future(move || async move {
             let uid = crate::player::viewing_uid();
             let mut was_active = false;
             loop {
-                let active = shell.read().channel.is_some() && !crate::player::native::suspended();
+                let active = (crate::player::native::slot_present()
+                    || crate::player::native::fs_active())
+                    && !crate::player::native::suspended();
                 if active {
                     let _ = api::viewing_ping(uid).await;
                 } else if was_active {
