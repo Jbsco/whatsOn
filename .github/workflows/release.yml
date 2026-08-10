@@ -30,6 +30,13 @@ jobs:
         with:
           fetch-depth: 0 # git describe needs tag reach
 
+      # A self-hosted runner started via linger at boot inherits a minimal
+      # PATH without ~/.cargo/bin, so the directly-invoked dx (wasm build)
+      # is not found (cargo still resolves subcommands via $CARGO_HOME/bin).
+      - name: Put ~/.cargo/bin on PATH (self-hosted)
+        if: runner.environment != 'github-hosted'
+        run: echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
       - name: Install pinned toolchain
         run: |
           rustup show
