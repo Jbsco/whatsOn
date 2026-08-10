@@ -595,14 +595,19 @@ fn init_mpv() -> Result<(libmpv2::Mpv, RenderCtx), Box<dyn std::error::Error>> {
         // On-screen controller: load the vendored osc.lua in place of the
         // built-in so it can be adapted per content type (#139); it renders
         // into the frame and appears on the pointer activity attach()
-        // forwards. Fall back to the built-in OSC if it could not be written.
-        match &osc_script {
-            Some(p) => {
-                init.set_property("osc", false)?;
-                init.set_property("scripts-append", p.to_string_lossy().to_string())?;
-            }
-            None => init.set_property("osc", true)?,
-        }
+        // forwards. The option is `scripts` (the suffixed CLI form
+        // `scripts-append` is not a pre-init property name; setting it fails
+        // with PROPERTY_NOT_FOUND, and an initializer error tears down the
+        // whole core, which shipped as no video at all). Any script-load
+        // failure falls back to the built-in OSC instead of propagating.
+        let vendored = osc_script.as_ref().and_then(|p| {
+            init.set_property("scripts", p.to_string_lossy().to_string())
+                .map_err(|e| {
+                    tracing::warn!("embed: vendored OSC load failed ({e}); using built-in")
+                })
+                .ok()
+        });
+        init.set_property("osc", vendored.is_none())?;
         // Hold the last frame at EOF (instead of unloading) so eof-reached is
         // observable and the video does not blank before the next item opens.
         init.set_property("keep-open", true)?;
