@@ -274,10 +274,19 @@ impl MpvBackend {
             // stutter on a 4K remux). auto-safe falls back to software when
             // the hardware path is unreliable.
             .arg("--hwdec=auto-safe")
-            // Explicit for the embedded case: the OSC and default bindings
-            // act on the input the UI forwards over IPC.
-            .arg("--osc=yes")
+            // Default bindings act on the input the UI forwards over IPC.
             .arg("--input-default-bindings=yes");
+        // On-screen controller: load the vendored osc.lua in place of mpv's
+        // built-in so it can be adapted per content type (#139). Fall back to
+        // the built-in OSC if the script could not be materialized.
+        match crate::player::write_vendored_osc() {
+            Some(p) => {
+                cmd.arg("--osc=no").arg(format!("--script={}", p.display()));
+            }
+            None => {
+                cmd.arg("--osc=yes");
+            }
+        }
         // Windows: render into the app's slot-tracked child window. Without a
         // surface (Unix subprocess fallback) mpv opens its own window.
         #[cfg(all(windows, feature = "native-player"))]
@@ -313,13 +322,30 @@ impl MpvBackend {
 
     /// Start playback of a URL or path source, seeking to the given offset.
     /// e.g. an `http://…/api/raw/…` Direct Play URL mpv decodes natively.
-    pub async fn play_url(&mut self, source: &str, offset_secs: f64) -> crate::Result<()> {
+    /// `live` marks broadcast (channel) content for the OSC (see #139).
+    pub async fn play_url(
+        &mut self,
+        source: &str,
+        offset_secs: f64,
+        live: bool,
+    ) -> crate::Result<()> {
         self.kill_existing().await;
-        info!("Starting mpv: {} at offset {:.1}s", source, offset_secs);
+        info!(
+            "Starting mpv: {} at offset {:.1}s (live={})",
+            source, offset_secs, live
+        );
         let child = self.spawn_mpv(source, offset_secs)?;
         self.process = Some(child);
         self.connect().await?;
         debug!("mpv IPC connected");
+        // Tell the vendored OSC whether this is broadcast (channel) content,
+        // so it subtracts the transport controls that would desync wall-clock
+        // playback (#139). VOD (queue) keeps the full controller.
+        let _ = self
+            .send_command_fire(serde_json::json!({
+                "command": ["script-message", "whatson-osc-live", if live { "yes" } else { "no" }]
+            }))
+            .await;
         Ok(())
     }
 
@@ -374,7 +400,7 @@ impl MpvBackend {
 impl PlayerBackend for MpvBackend {
     async fn play(&mut self, path: &Path, offset_secs: f64) -> crate::Result<()> {
         let source = path.to_string_lossy().to_string();
-        self.play_url(&source, offset_secs).await
+        self.play_url(&source, offset_secs, false).await
     }
 
     async fn stop(&mut self) -> crate::Result<()> {

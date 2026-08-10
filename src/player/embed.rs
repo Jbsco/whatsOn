@@ -586,12 +586,28 @@ fn init_mpv() -> Result<(libmpv2::Mpv, RenderCtx), Box<dyn std::error::Error>> {
     }
     const LC_NUMERIC: i32 = 1; // glibc
     unsafe { setlocale(LC_NUMERIC, c"C".as_ptr()) };
+    // Materialize the vendored OSC (see write_vendored_osc); loaded below in
+    // place of mpv's built-in so it can be adapted per content type (#139).
+    let osc_script = crate::player::write_vendored_osc();
     let mpv = libmpv2::Mpv::with_initializer(|init| {
         // The render API requires the libmpv video output.
         init.set_property("vo", "libmpv")?;
-        // On-screen controller: mpv renders it into the frame; it appears on
-        // pointer activity, which attach() forwards from the widget.
-        init.set_property("osc", true)?;
+        // On-screen controller: load the vendored osc.lua in place of the
+        // built-in so it can be adapted per content type (#139); it renders
+        // into the frame and appears on the pointer activity attach()
+        // forwards. The option is `scripts` (the suffixed CLI form
+        // `scripts-append` is not a pre-init property name; setting it fails
+        // with PROPERTY_NOT_FOUND, and an initializer error tears down the
+        // whole core, which shipped as no video at all). Any script-load
+        // failure falls back to the built-in OSC instead of propagating.
+        let vendored = osc_script.as_ref().and_then(|p| {
+            init.set_property("scripts", p.to_string_lossy().to_string())
+                .map_err(|e| {
+                    tracing::warn!("embed: vendored OSC load failed ({e}); using built-in")
+                })
+                .ok()
+        });
+        init.set_property("osc", vendored.is_none())?;
         // Hold the last frame at EOF (instead of unloading) so eof-reached is
         // observable and the video does not blank before the next item opens.
         init.set_property("keep-open", true)?;
@@ -618,21 +634,23 @@ fn apply(mpv: &mut libmpv2::Mpv, cmd: Cmd) {
             offset_secs,
             live,
         } => {
-            // `start` applies to the next load — avoids loadfile's
+            // `start` applies to the next load, avoiding loadfile's
             // version-sensitive positional-options argument.
             let _ = mpv.set_property("start", format!("{:.3}", offset_secs));
             // keep-open pauses at EOF; without this the NEXT item inherits
             // that pause and auto-advance opens frozen.
             let _ = mpv.set_property("pause", false);
-            // The OSC shows for both content types for now. Channels want
-            // pause/seek suppressed ELEMENT-wise, which the stock OSC cannot
-            // do (#139); prev/next are already inert there (single-entry
-            // playlist). The live flag stays threaded for that follow-up.
-            let _ = live;
             match mpv.command("loadfile", &[&url, "replace"]) {
                 Ok(()) => tracing::info!("embed: playing {url} @ {offset_secs:.1}s (live={live})"),
                 Err(e) => tracing::warn!("embed: loadfile failed: {e}"),
             }
+            // Tell the vendored OSC whether this is broadcast (channel)
+            // content: it then subtracts the transport controls that would
+            // desync wall-clock playback (#139). VOD (queue) keeps them all.
+            let _ = mpv.command(
+                "script-message",
+                &["whatson-osc-live", if live { "yes" } else { "no" }],
+            );
         }
         Cmd::Stop => {
             let _ = mpv.command("stop", &[]);

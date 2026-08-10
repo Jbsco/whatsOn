@@ -19,6 +19,7 @@ enum PlayerCommand {
     Play {
         source: String,
         offset_secs: f64,
+        live: bool,
     },
     Stop,
     // #148: forwarded input for the Windows child-window embed (the video
@@ -62,8 +63,9 @@ impl PlayerController {
                     PlayerCommand::Play {
                         source,
                         offset_secs,
+                        live,
                     } => {
-                        if let Err(e) = backend.play_url(&source, offset_secs).await {
+                        if let Err(e) = backend.play_url(&source, offset_secs, live).await {
                             tracing::warn!("mpv play failed: {}", e);
                         }
                     }
@@ -93,12 +95,11 @@ impl PlayerController {
             crate::player::embed::play(source, offset_secs, live);
         }
         #[cfg(not(all(feature = "native-embed", target_os = "linux")))]
-        let _ = live;
-        #[cfg(not(all(feature = "native-embed", target_os = "linux")))]
         {
             let _ = self.tx.send(PlayerCommand::Play {
                 source,
                 offset_secs,
+                live,
             });
         }
     }
