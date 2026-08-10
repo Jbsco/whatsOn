@@ -586,12 +586,23 @@ fn init_mpv() -> Result<(libmpv2::Mpv, RenderCtx), Box<dyn std::error::Error>> {
     }
     const LC_NUMERIC: i32 = 1; // glibc
     unsafe { setlocale(LC_NUMERIC, c"C".as_ptr()) };
+    // Materialize the vendored OSC (see write_vendored_osc); loaded below in
+    // place of mpv's built-in so it can be adapted per content type (#139).
+    let osc_script = crate::player::write_vendored_osc();
     let mpv = libmpv2::Mpv::with_initializer(|init| {
         // The render API requires the libmpv video output.
         init.set_property("vo", "libmpv")?;
-        // On-screen controller: mpv renders it into the frame; it appears on
-        // pointer activity, which attach() forwards from the widget.
-        init.set_property("osc", true)?;
+        // On-screen controller: load the vendored osc.lua in place of the
+        // built-in so it can be adapted per content type (#139); it renders
+        // into the frame and appears on the pointer activity attach()
+        // forwards. Fall back to the built-in OSC if it could not be written.
+        match &osc_script {
+            Some(p) => {
+                init.set_property("osc", false)?;
+                init.set_property("scripts-append", p.to_string_lossy().to_string())?;
+            }
+            None => init.set_property("osc", true)?,
+        }
         // Hold the last frame at EOF (instead of unloading) so eof-reached is
         // observable and the video does not blank before the next item opens.
         init.set_property("keep-open", true)?;
