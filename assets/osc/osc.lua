@@ -645,6 +645,11 @@ end
 
 local elements = {}
 
+-- whatsOn: broadcast (channel) content sets this via the whatson-osc-live
+-- script message; osc_init() then omits the transport controls that would
+-- break wall-clock playback (see the gate before prepare_elements).
+local whatson_live = false
+
 local function prepare_elements()
 
     -- remove elements without layout or invisible
@@ -2188,6 +2193,21 @@ local function osc_init()
         window_controls(user_opts.layout == "topbar")
     end
 
+    -- whatsOn: on broadcast (channel) content, drop the transport controls
+    -- that would desync wall-clock playback. prepare_elements() below keeps
+    -- only laid-out, visible elements, so hiding these removes them from the
+    -- render and event set. Kept: volume, audio/subtitle tracks, fullscreen,
+    -- title, cache, and the timecodes.
+    if whatson_live then
+        for _, name in ipairs({"play_pause", "seekbar", "bgbar1",
+                               "skip_backward", "skip_forward",
+                               "chapter_prev", "chapter_next",
+                               "playlist_prev", "playlist_next"}) do
+            if elements[name] then elements[name].visible = false end
+        end
+        state.slider_element = nil
+    end
+
     --do something with the elements
     prepare_elements()
 
@@ -2882,6 +2902,14 @@ end)
 mp.add_key_binding(nil, "visibility", function() visibility_mode("cycle") end)
 
 mp.register_script_message("osc-idlescreen", idlescreen_visibility)
+
+-- whatsOn: the host marks broadcast (channel) content so the OSC subtracts
+-- the transport controls (see osc_init). "yes" = broadcast, anything else =
+-- VOD (full controller).
+mp.register_script_message("whatson-osc-live", function(v)
+    whatson_live = (v == "yes")
+    request_init()
+end)
 
 -- Validate string type user options
 local function validate_user_opts()

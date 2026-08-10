@@ -27,4 +27,14 @@ OSC exactly, so the baseline is preserved by construction.
 The script uses mpv internals that change between releases, so it is pinned to
 the mpv minor the client targets (the installer resolves the runtime mpv). On
 an mpv version bump, re-vendor `player/lua/osc.lua` from the matching tag and
-re-apply the local modifications.
+re-apply the local modifications below.
+
+## Local modifications (whatsOn)
+
+Marked with `whatsOn:` comments; grep the file to find them. Broadcast
+(channel) content sends `script-message whatson-osc-live yes`, and `osc_init`
+then hides the transport controls that would break wall-clock playback (play
+and pause, the seek bar, chapter and playlist skip) before `prepare_elements`
+drops them from the render and event set. VOD (queue) content sends `no` and
+keeps the full controller. Kept in both: volume, audio and subtitle track
+cycling, fullscreen, title, cache, and the timecodes.
