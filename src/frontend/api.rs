@@ -673,6 +673,39 @@ pub async fn advance_queue(uid: u64) -> Result<(), ApiError> {
     Ok(())
 }
 
+/// #186: renew this client's viewing lease. The native client heartbeats this
+/// while playback is active so the server counts it as watching even when no
+/// Direct Play transfer is in flight (the player caches ahead of playback).
+pub async fn viewing_ping(uid: &str) -> Result<(), ApiError> {
+    let client = reqwest::Client::new();
+    let url = format!("{}/api/viewing/{}", api_base_url(), uid);
+    let response = client
+        .post(&url)
+        .send()
+        .await
+        .map_err(|e| ApiError::Request(e.to_string()))?;
+    if !response.status().is_success() {
+        return Err(ApiError::Request(format!("status: {}", response.status())));
+    }
+    Ok(())
+}
+
+/// #186: end this client's viewing lease immediately (stop or the slotless
+/// suspend), so a parked client reads idle without waiting out the TTL.
+pub async fn viewing_end(uid: &str) -> Result<(), ApiError> {
+    let client = reqwest::Client::new();
+    let url = format!("{}/api/viewing/{}", api_base_url(), uid);
+    let response = client
+        .delete(&url)
+        .send()
+        .await
+        .map_err(|e| ApiError::Request(e.to_string()))?;
+    if !response.status().is_success() {
+        return Err(ApiError::Request(format!("status: {}", response.status())));
+    }
+    Ok(())
+}
+
 /// A downloadable native-client artifact the server offers.
 #[derive(Debug, Clone, serde::Deserialize)]
 pub struct ClientDownload {

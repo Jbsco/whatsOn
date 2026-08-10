@@ -108,6 +108,32 @@ pub async fn refresh_schedule(State(state): State<AppState>) -> axum::http::Stat
     axum::http::StatusCode::NO_CONTENT
 }
 
+/// POST /api/viewing/:uid — renew a native viewing lease (#186). Direct Play
+/// clients heartbeat this while playing: their byte transfers complete ahead
+/// of playback, so the lease is what keeps them visible to the status display
+/// and the deploy viewer-guard between (and after) transfers. Watch surface,
+/// ungated.
+pub async fn viewing_ping(
+    State(state): State<AppState>,
+    axum::extract::Path(uid): axum::extract::Path<String>,
+) -> axum::http::StatusCode {
+    if uid.is_empty() || uid.len() > 64 {
+        return axum::http::StatusCode::BAD_REQUEST;
+    }
+    state.renew_viewing_lease(&uid);
+    axum::http::StatusCode::NO_CONTENT
+}
+
+/// DELETE /api/viewing/:uid — end a lease immediately (stop, or the slotless
+/// suspend), so a parked client reads idle without waiting out the TTL.
+pub async fn viewing_end(
+    State(state): State<AppState>,
+    axum::extract::Path(uid): axum::extract::Path<String>,
+) -> axum::http::StatusCode {
+    state.end_viewing_lease(&uid);
+    axum::http::StatusCode::NO_CONTENT
+}
+
 /// List all channels API
 pub async fn list_channels(State(state): State<AppState>) -> Json<ChannelListResponse> {
     let channels: Vec<ChannelApiInfo> = state
