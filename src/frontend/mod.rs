@@ -160,10 +160,12 @@ pub fn App() -> Element {
         }
     });
 
-    // #166: update availability, polled slowly and visible from any screen
-    // (brand asterisk). Native compares the server's offered client artifact
-    // to the running build; web compares the server's version to the
-    // bundle's baked identity (stale tab after a deploy, #119).
+    // #166: update availability, visible from any screen (brand asterisk).
+    // Native compares the server's offered client artifact to the running
+    // build; web compares the server's version to the bundle's baked
+    // identity (stale tab after a deploy, #119). Polled at the home status
+    // cadence (#187) so a fresh deploy surfaces within seconds; the check is
+    // one /health or /api/clients request, millisecond-cheap server-side.
     let mut update_boot = use_context_provider(|| Signal::new(UpdateAvailable(false)));
     use_future(move || async move {
         loop {
@@ -183,7 +185,7 @@ pub fn App() -> Element {
             if update_boot.peek().0 != behind {
                 update_boot.set(UpdateAvailable(behind));
             }
-            platform::sleep_secs(60).await;
+            platform::sleep_secs(5).await;
         }
     });
 
