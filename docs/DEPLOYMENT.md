@@ -15,7 +15,7 @@ package.
   going live is a single atomic symlink flip. Rollback is the same flip in
   reverse.
 - **Build where it's fast, run where it's steady.** The optimized build
-  (Rust + `dx`) happens on a build machine; the server needs no toolchain —
+  (Rust + `dx`) happens on a build machine; the server needs no toolchain -
   only the binary and the WASM dist are shipped.
 
 ## Layout
@@ -28,8 +28,8 @@ package.
       web/                # WASM frontend (index.html, assets/, wasm/)
   current -> releases/<version>   # atomic symlink; what the service runs
 
-/etc/whatson/channels.yaml        # config — never touched by deploy/rollback
-/var/lib/whatson/whatson.db       # database — never touched by deploy/rollback
+/etc/whatson/channels.yaml        # config, never touched by deploy/rollback
+/var/lib/whatson/whatson.db       # database, never touched by deploy/rollback
 /etc/systemd/system/whatson.service
 ```
 
@@ -66,10 +66,10 @@ packaging/deploy.sh --force    # ... overriding the viewer guard (step 3)
 1. Builds the optimized binary and the WASM frontend locally, shipping exactly
    one asset generation (the dist is cleaned first, so a stale `index.html` can
    never resolve against obsolete WASM).
-2. Pushes them to a fresh `releases/<version>` directory over SSH — no root.
+2. Pushes them to a fresh `releases/<version>` directory over SSH, no root.
 3. **Viewer guard.** It reads the running service's `/health` over the server's
    loopback and, if any client stream is in flight, **aborts before the symlink
-   flip** — the staged release simply sits unreferenced, and the running release
+   flip**, the staged release simply sits unreferenced, and the running release
    is untouched. So an upgrade never interrupts playback. `--force` overrides.
 4. Flips the `current` symlink atomically.
 5. **Restarts without root.** It POSTs `/api/config/apply?force=true`; the
@@ -122,12 +122,12 @@ sudo systemctl enable --now whatson-index.timer
 - The timer runs `whatson-index.service` daily (04:30) and ~2 min after boot;
   `Persistent=true` catches runs missed while powered off.
 - The indexer is **incremental**: only files not already in the database are
-  probed with `ffprobe`, and rows for files that have vanished are pruned — a
+  probed with `ffprobe`, and rows for files that have vanished are pruned, a
   routine run reads directory listings only. The first run over a large library
   probes everything (~25 files/s observed; the unit allows up to 4 h for it);
   later runs finish in seconds.
 - On completion it POSTs `/api/schedule/refresh`, so a running server drops its
-  schedule cache and re-reads the database **live — no restart, viewers
+  schedule cache and re-reads the database **live, no restart, viewers
   uninterrupted**. New media shows up in the guide within a day, or immediately
   if the service is triggered by hand (`systemctl start whatson-index.service`).
 - To force a full re-probe (e.g. files replaced in place):
@@ -149,7 +149,7 @@ sudo systemctl enable --now whatson-index.timer
 - **What's deployed:** `readlink /opt/whatson/current`, cross-checked against the
   `/health` `version`.
 - **Config changes:** edit `/etc/whatson/channels.yaml` and validate with
-  `--check-config`, or use the in-GUI channel builder (Config tab) — Save writes
+  `--check-config`, or use the in-GUI channel builder (Config tab), Save writes
   the config (backed up and atomically replaced), Apply triggers the same
   viewer-guarded self-restart to load it. Config and the database live outside
   the release tree, so deploys and rollbacks never touch them.
@@ -159,20 +159,21 @@ sudo systemctl enable --now whatson-index.timer
 The server distributes the native desktop client the way it serves the web
 client. Artifacts staged under `clients/` in the release directory
 (`whatson-desktop-<version>-<os>-<arch>.tar.gz|.zip`) are listed at
-`/api/clients` and offered as download buttons on the web GUI's home page;
+`/api/clients` and distributed through the install one-liners on the web
+GUI's home page;
 `packaging/build-clients.sh` is the single source for building both client
 artifacts (Linux needs system libmpv; Windows cross-builds via `cargo-xwin`;
 each auto-skips without its toolchain). `deploy.sh` calls it
 (`SKIP_NATIVE_CLIENT=1` skips), CI runs it as a required PR check, and every
-merge to main publishes a rolling GitHub release (`build-<version>`) carrying
+merge to main publishes a rolling GitHub release (tagged `vX.Y.Z`) carrying
 both client artifacts plus the server payload. Versions are per-merge
 patch tags: the release action tags each merge to main as the next
 `vX.Y.Z` on the current major.minor line before building, so releases,
 artifact names, and `/health` are the same clean tag. Milestone bumps are
-manual — pushing an annotated `vX.(Y+1).0` resets the patch line. Between
+manual, pushing an annotated `vX.(Y+1).0` resets the patch line. Between
 merges, working builds describe as `vX.Y.Z-<n>-g<sha>`. Artifacts built elsewhere can also be dropped into the same
-directory — they are served only if their version matches the server. Re-downloading after a server upgrade is the
-client update pathway — the server only ever offers client builds whose
+directory, they are served only if their version matches the server. Re-downloading after a server upgrade is the
+client update pathway, the server only ever offers client builds whose
 version matches its own (mismatched files are ignored and swept at startup),
 so a drop-in artifact must be built from the same commit as the deployed
 server and named with that version. `WHATSON_CLIENTS_DIR` overrides the directory. The Linux client
@@ -195,12 +196,12 @@ notice.
 
 ## Host-specific operator notes
 
-This document is intentionally generic. Specifics for a given deployment — the
-exact host, media mounts, channel lineup, and change history — belong in a local
+This document is intentionally generic. Specifics for a given deployment, the
+exact host, media mounts, channel lineup, and change history, belong in a local
 operator note kept with the checkout rather than in the repository, so this file
 stays portable.
 
-## Toward an AUR package (future — not yet published)
+## Toward an AUR package (future, not yet published)
 
 The layout is chosen to map cleanly onto a distro package when whatsOn reaches
 feature-completeness. A `packaging/PKGBUILD` skeleton captures the intended
@@ -216,7 +217,7 @@ mapping (not yet functional):
 
 Under the package model, `--web-root /usr/share/whatson/web` replaces the
 `/opt/whatson/current/web` path, and upgrades are handled by pacman (config
-protected via the PKGBUILD `backup=()` array — pacman's `.pacnew` mechanism —
+protected via the PKGBUILD `backup=()` array, pacman's `.pacnew` mechanism -
 which is the packaged equivalent of "never clobber the config"). The build
 would use a `cargo`+`trunk`/`dx` build in `build()` and stage into `$pkgdir`
 in `package()`.

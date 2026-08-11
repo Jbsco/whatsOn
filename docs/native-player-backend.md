@@ -1,4 +1,4 @@
-# whatsOn Native Player — Backend & Embedding Selection
+# whatsOn Native Player, Backend & Embedding Selection
 
 This records the outcome of the video-backend and embedding investigation for
 the native desktop client: how it decodes and displays video, behind the
@@ -10,7 +10,7 @@ backend-agnostic player seam. The as-built architecture is described in
 - **Backend: libmpv, via the `libmpv2` crate's render API.** libmpv decodes the
   original file (HEVC / 10-bit / HDR / 4K60) in-process and renders into an
   OpenGL context the application owns. Load/seek/pause/track control and events
-  (end-of-file, property changes) use libmpv's client API directly — no
+  (end-of-file, property changes) use libmpv's client API directly, no
   subprocess, no socket.
 - **Embedding: an application-owned GL surface layered with the Dioxus webview**,
   positioned onto the page's `#player-slot` and tracked like the web slot
@@ -19,7 +19,7 @@ backend-agnostic player seam. The as-built architecture is described in
   placing the surface alongside the webview UI.
 - **Bring-up / fallback: the mpv subprocess (`--wid`).** The existing
   `MpvBackend` stub (subprocess + IPC) is kept as a quick bring-up and debugging
-  path on X11 and Windows. It is not the cross-platform target — mpv's `--wid`
+  path on X11 and Windows. It is not the cross-platform target, mpv's `--wid`
   embedding is not implemented on Wayland.
 - **Alternative of record: GStreamer (`gstreamer-rs`).** Equivalent capability
   via `appsink` → texture or `gtk4paintablesink`; heavier to assemble and less
@@ -39,7 +39,7 @@ The player seam is unchanged by the choice: `PlayerController` speaks intents
   (`/api/raw/{channel}`); no client-side media mounts.
 - An embedded, persistent player matching the web client (overlay controls; VOD
   seek for the queue, none for channels).
-- Targets Linux (Manjaro/Arch — X11 and Wayland — and Ubuntu) and Windows 10.
+- Targets Linux (Manjaro/Arch, X11 and Wayland, and Ubuntu) and Windows 10.
 - Performance and quality first: 4K60, HDR, 10-bit, HEVC, at full source quality.
 
 ## Why libmpv's render API over the mpv subprocess
@@ -51,15 +51,15 @@ The player seam is unchanged by the choice: `PlayerController` speaks intents
   is uniform across Wayland, X11, and Windows because rendering happens in a
   surface the app owns.
 - **In-process control and events.** The client API gives real
-  command/property/event access — e.g. observing end-of-file to drive queue
-  advance — in-process. The subprocess stub reads a single reply line per command
+  command/property/event access, e.g. observing end-of-file to drive queue
+  advance, in-process. The subprocess stub reads a single reply line per command
   and has no event loop; the render-API path removes that limitation and the
   per-OS IPC transport (Unix socket vs named pipe) entirely.
 - **One persistent context.** A single render context lives for the app's
   lifetime and is drawn into the current slot, giving the persist-across-tabs
   behavior the web client has.
-- **Precedent.** Stremio — a web-UI streaming application close in shape to
-  whatsOn — is built on `libmpv2` with this render approach.
+- **Precedent.** Stremio, a web-UI streaming application close in shape to
+  whatsOn, is built on `libmpv2` with this render approach.
 - **Direct Play composes cleanly.** libmpv opens the `/api/raw/{channel}` URL and
   seeks by byte-range exactly as the mpv binary would; the byte-source design is
   unchanged.
@@ -68,21 +68,21 @@ The player seam is unchanged by the choice: `PlayerController` speaks intents
 
 | Backend | Decode capability | Embedding fit | Effort / deps | Notes |
 |---|---|---|---|---|
-| **libmpv render API** (`libmpv2`) | full (mpv engine) | GL surface the app owns — uniform on Wayland/X11/Windows | link libmpv; render loop | selected; Stremio precedent |
-| mpv subprocess (`--wid`) | full (mpv engine) | X11/Windows only — **no Wayland** | lowest (current stub) | bring-up/fallback |
+| **libmpv render API** (`libmpv2`) | full (mpv engine) | GL surface the app owns, uniform on Wayland/X11/Windows | link libmpv; render loop | selected; Stremio precedent |
+| mpv subprocess (`--wid`) | full (mpv engine) | X11/Windows only, **no Wayland** | lowest (current stub) | bring-up/fallback |
 | GStreamer (`gstreamer-rs`) | full (VAAPI etc.) | `appsink`→texture, or GTK sink (GTK-only) | assemble pipeline; heavier | alternative of record |
-| ffmpeg-direct (`ffmpeg-next`) | full (manual) | render your own frames | highest — build the player | rejected (reinvents mpv) |
+| ffmpeg-direct (`ffmpeg-next`) | full (manual) | render your own frames | highest, build the player | rejected (reinvents mpv) |
 
 | Embedding | How | Verdict |
 |---|---|---|
-| App-owned GL surface layered with the webview | libmpv render / GStreamer GL into a native surface tracked to `#player-slot` (Dioxus raw window handle) | selected — uniform, persistent |
-| mpv `--wid` child window | mpv draws into a child window id | fallback — no Wayland |
-| Composite into a wgpu/Blitz-native UI | libmpv/wgpu texture into the Dioxus scene | future — Blitz not production-ready |
+| App-owned GL surface layered with the webview | libmpv render / GStreamer GL into a native surface tracked to `#player-slot` (Dioxus raw window handle) | selected, uniform, persistent |
+| mpv `--wid` child window | mpv draws into a child window id | fallback, no Wayland |
+| Composite into a wgpu/Blitz-native UI | libmpv/wgpu texture into the Dioxus scene | future, Blitz not production-ready |
 
 ## Embedding: known caveats
 
 The GL surface is a native layer positioned over the webview's `#player-slot` and
-tracked through scroll/resize/layout. Known, accepted caveats — the same ones
+tracked through scroll/resize/layout. Known, accepted caveats, the same ones
 comparable apps live with:
 - HTML cannot draw over the video region (z-order); UI chrome sits around the
   slot, and mpv's on-screen controller draws the in-video controls.
@@ -126,7 +126,7 @@ A minimal spike to confirm the decision on real hardware:
 4. Verified on Linux X11, Linux Wayland, and Windows 10.
 5. The control overlay (mpv's OSC to start) fades when the cursor is idle, scales
    with the surface, and receives input under the webview layering (hover reveals
-   it; click/drag seeks) — the in-video overlay UX the web client provides.
+   it; click/drag seeks), the in-video overlay UX the web client provides.
 
 If (4) surfaces a blocking Wayland/driver issue, the GStreamer alternative or a
 per-platform fallback is reconsidered.
