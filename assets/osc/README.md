@@ -9,7 +9,8 @@ adapted per content type (#139).
 - sha256 as vendored, before local modifications:
   `f5de658a0248f88435ef838d17777bf71a7322b414ddc3bad9e8750bc12b88c2`
 - License: the file is part of mpv (GPLv2+; mpv builds LGPLv2.1+ with
-  `-Dgpl=false`) and is used under that license.
+  `-Dgpl=false`) and is used under that license. The GPL v2 text is vendored
+  alongside as `LICENSE`.
 
 ## How it is loaded
 

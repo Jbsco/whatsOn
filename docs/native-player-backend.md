@@ -92,15 +92,14 @@ comparable apps live with:
 ## Licensing
 
 mpv/libmpv is GPLv2+ by default and can be built LGPLv2.1+ (`-Dgpl=false`).
-Dynamically linking the system libmpv makes whatsOn a "work that uses the
-library", so whatsOn's own source stays MIT; distributing a bundle that includes
-libmpv must comply with libmpv's license (prefer an LGPL build for a bundle, or
-declare libmpv a runtime dependency and not bundle it). The subprocess approach
-links nothing — mpv is a separate program the user installs — which is the
-cleanest licensing position and another reason to keep it available. The
-project's own license can also be adjusted if a build ever requires it, so the
-GPL/LGPL question is a packaging detail to settle then, not a constraint on the
-backend choice.
+whatsOn's own source is MIT, which is GPL-compatible, so the combination is
+distributable either way. As shipped: the Linux client dynamically links the
+system libmpv (a runtime dependency, not bundled), the Windows artifact
+bundles an upstream GPL mpv build as a separate program, and both binaries
+embed mpv's on-screen-controller script (`assets/osc/`). The release
+artifacts therefore carry a third-party notice with the GPL text and source
+pointers (written by `packaging/build-clients.sh`), and the vendored script
+keeps the GPL text beside it in the repository.
 
 ## Impact on the plan
 
