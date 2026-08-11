@@ -26,7 +26,7 @@ built and the standing directions.
   persistence, viewing leases, and one-click self-update.
 - Operations: release-directory deploys with atomic flip and rollback,
   per-merge rolling releases, version-matched client artifacts with
-  pair-bound installers, health and viewer reporting, CI gating every
+  generated install scripts, health and viewer reporting, CI gating every
   change with the same script developers run locally.
 
 ## Directions

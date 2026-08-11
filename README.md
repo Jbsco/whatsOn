@@ -1,8 +1,17 @@
 # whatsOn
 
-A television broadcast station emulator: point it at a local media library and
-it runs scheduled channels the way a TV station would, with a program guide, a
-browser client, and native desktop clients that play the original files.
+A television broadcast station emulator: point it at a local media library
+and it runs channels you program yourself, the way a TV station would, with a
+program guide, a browser client, and native desktop clients that play the
+original files.
+
+whatsOn turns a carefully kept library into a broadcast-style experience
+without getting in the library's way: files are never renamed, moved, or
+re-encoded, and everything serves over the local network to any device with
+a browser. Program serialized shows into weekly timeslots, run movie
+marathons and re-runs, anchor a broadcast day the way classic television
+did, or skip the schedule and queue anything from the library for immediate
+VOD watching.
 
 [TODO: Screenshot of the TV guide]
 
@@ -84,7 +93,7 @@ Operations:
 - `/health` reports build identity, active viewers (stream sessions plus
   native viewing leases), channel count, and library freshness; deploy
   tooling refuses to restart the service while anyone is watching.
-- The server offers version-matched native client artifacts with pair-bound
+- The server offers version-matched native client artifacts with copy-able
   install one-liners, and clients surface available updates within seconds.
 - Release-directory deployment with an atomic symlink flip and rollback;
   every merge to main publishes a rolling release.
@@ -129,7 +138,8 @@ channels:
       - path: "/media/shows"
         recursive: true
     commercials:
-      strategy: "random"
+      strategy:
+        type: random
       pools:
         - path: "/media/bumps"
 ```
@@ -140,8 +150,8 @@ the Config page's slug preview shows exactly what each name matches. See
 
 ## Native desktop client
 
-The easiest install is from a running server: the home page shows a
-pair-bound one-liner for each platform.
+The easiest install is from a running server: the home page provides a
+copy-able one-liner for each platform, bound to that server.
 
 ```sh
 # Linux (needs mpv/libmpv from the system package manager)

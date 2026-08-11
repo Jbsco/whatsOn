@@ -32,10 +32,13 @@ same Dioxus component tree and drive the same HTTP API.
 
 ## The broadcast model
 
-Channels behave like broadcast television: they are always running, whether
-or not anyone is watching. The current program for a channel is a pure
-function of the configuration and the wall clock, computed by the schedule
-executor. There are no per-viewer channel sessions; every viewer of a
+Channels behave like broadcast television: they are always progressing in
+time, whether or not anyone is watching. Progression is purely
+computational; an idle channel reads no media, streams nothing, and
+transcodes nothing, so idle channels cost no disk activity or encoder work.
+ffmpeg processes and file reads exist only while a viewer is connected. The
+current program for a channel is a pure function of the configuration and
+the wall clock, computed by the schedule executor. There are no per-viewer channel sessions; every viewer of a
 channel sees the same content at the same offset, and restarting the server
 resumes mid-program with no state file.
 
@@ -107,9 +110,9 @@ mechanism beyond it.
 - `config_api.rs`: the configuration pipeline: typed GET, validate, save
   (atomic, re-parsed before replacing, timestamped snapshots kept), and a
   viewer-guarded apply that restarts the service.
-- `clients.rs`: version-matched native client artifacts, pair-bound
-  `/install.sh` and `/install.ps1` generation, and outdated-artifact
-  cleanup. The server only ever offers clients matching its own build.
+- `clients.rs`: version-matched native client artifacts, generated
+  `/install.sh` and `/install.ps1` scripts bound to the serving host, and
+  outdated-artifact cleanup. The server only ever offers clients matching its own build.
 - `streaming.rs`: both video paths (below).
 - `websocket.rs`: a `/ws` endpoint over the internal `StateUpdate`
   broadcast. Clients currently poll the REST API on short intervals

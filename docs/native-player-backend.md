@@ -58,8 +58,8 @@ The player seam is unchanged by the choice: `PlayerController` speaks intents
 - **One persistent context.** A single render context lives for the app's
   lifetime and is drawn into the current slot, giving the persist-across-tabs
   behavior the web client has.
-- **Precedent.** Stremio, a web-UI streaming application close in shape to
-  whatsOn, is built on `libmpv2` with this render approach.
+- **Precedent.** A production web-UI streaming application ships on
+  `libmpv2` with this render approach; the pattern is proven in the field.
 - **Direct Play composes cleanly.** libmpv opens the `/api/raw/{channel}` URL and
   seeks by byte-range exactly as the mpv binary would; the byte-source design is
   unchanged.
@@ -68,7 +68,7 @@ The player seam is unchanged by the choice: `PlayerController` speaks intents
 
 | Backend | Decode capability | Embedding fit | Effort / deps | Notes |
 |---|---|---|---|---|
-| **libmpv render API** (`libmpv2`) | full (mpv engine) | GL surface the app owns, uniform on Wayland/X11/Windows | link libmpv; render loop | selected; Stremio precedent |
+| **libmpv render API** (`libmpv2`) | full (mpv engine) | GL surface the app owns, uniform on Wayland/X11/Windows | link libmpv; render loop | selected; shipping precedent |
 | mpv subprocess (`--wid`) | full (mpv engine) | X11/Windows only, **no Wayland** | lowest (current stub) | bring-up/fallback |
 | GStreamer (`gstreamer-rs`) | full (VAAPI etc.) | `appsink`→texture, or GTK sink (GTK-only) | assemble pipeline; heavier | alternative of record |
 | ffmpeg-direct (`ffmpeg-next`) | full (manual) | render your own frames | highest, build the player | rejected (reinvents mpv) |
@@ -138,8 +138,8 @@ per-platform fallback is reconsidered.
   <https://github.com/mpv-player/mpv/issues/9654>
 - mpv render API (render.h / OpenGL):
   <https://github.com/mpv-player/mpv-examples/blob/master/libmpv/README.md>
-- `libmpv2` crate (render API + events; used by Stremio):
-  <https://github.com/Stremio/libmpv2-rs>, <https://crates.io/crates/libmpv2>
+- `libmpv2` crate (render API + events):
+  <https://crates.io/crates/libmpv2>
 - Dioxus desktop child-window / wgpu layering:
   <https://github.com/DioxusLabs/dioxus/issues/892>,
   <https://github.com/DioxusLabs/dioxus/issues/3086>

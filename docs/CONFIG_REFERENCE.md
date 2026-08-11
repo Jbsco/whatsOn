@@ -468,19 +468,19 @@ app:
   check_interval: 60
 ```
 
-## Complete Example: Single-Feature Channel
+## Complete Example: Goncharov (1973) Channel
 
 One film on repeat, with themed interstitials between showings:
 
 ```yaml
 channels:
-  - id: "midnight-feature"
-    name: "Midnight Feature"
+  - id: "goncharov-channel"
+    name: "Goncharov 24/7"
     template:
       type: marathon
       block_duration: "145m"  # Exact runtime
     media_sources:
-      - path: "/media/movies/midnight-feature"
+      - path: "/media/movies/goncharov-1973"
         patterns: ["*.mkv", "*.mp4"]
     commercials:
       strategy:
@@ -493,9 +493,9 @@ channels:
         window: "24h"
         max_repeats: 0
       trimming:
-        enabled: false
+        enabled: false  # Never trim Goncharov
     timing:
-      strictness: "strict"
+      strictness: "strict"  # Exact timing for this masterpiece
       allow_clip: false
 ```
 
@@ -546,7 +546,7 @@ For best results, organize your media like this:
 │   └── ovas/
 ├── movies/
 │   ├── cult/
-│   ├── midnight-feature/
+│   ├── goncharov-1973/
 │   └── classics/
 ├── tv/
 │   ├── british/
