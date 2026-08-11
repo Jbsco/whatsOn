@@ -105,7 +105,7 @@ pub fn show_keys(name: &str, aliases: &[String]) -> ShowKeys {
         if cand.len() >= MIN_KEY_LEN && !substrings.contains(&cand) {
             substrings.push(cand.clone());
         } else if cand.len() >= MIN_ACRONYM_LEN && !tokens.contains(&cand) {
-            // Short aliases (e.g. "athf") match as whole tokens only
+            // Short aliases (e.g. "bthf") match as whole tokens only
             tokens.push(cand.clone());
         }
     }
@@ -220,7 +220,7 @@ pub fn pick_affine_bump(
 
 /// Build the show-identity corpus for a channel: top-level directory names
 /// under each media source (the library's real shows — catches references to
-/// shows that aren't scheduled, e.g. a Boondocks bump), plus configured
+/// shows that aren't scheduled, e.g. a Backlot bump), plus configured
 /// aliases keyed by normalized show name.
 pub fn build_show_corpus(
     library: &[&MediaItem],

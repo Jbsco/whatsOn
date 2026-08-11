@@ -119,7 +119,7 @@ movie doesn't play at the same time every day.
 
 Music channels play audio files with visual accompaniment. There are several approaches:
 
-#### Animal Crossing Style (Scheduled Music)
+#### Time-of-Day Music Rotation
 
 Updates every 30 minutes with different hourly themes:
 
@@ -140,7 +140,7 @@ channels:
           - "ww-06am"    # Wild World 6am theme
           # ... continues
     media_sources:
-      - path: "/media/music/animal-crossing"
+      - path: "/media/music/hourly-themes"
         patterns: ["*.mp3", "*.flac", "*.ogg"]
     commercials:
       strategy: "random"
@@ -223,7 +223,7 @@ channels:
 **Weather Channel Elements**:
 - Background music: VCR Classique, smooth jazz, ambient, vaporwave
 - Weather clips: Local forecasts, radar loops, international weather
-- Interstitials: "Local on the 8s" style updates
+- Interstitials: periodic forecast-update clips
 - Visuals: Could include cityscapes, nature scenes, or generated graphics
 
 ### Audio-Only Channels with Static Visuals
@@ -537,24 +537,24 @@ For best results, organize your media like this:
 /media/
 ├── anime/
 │   ├── 80s-classics/
-│   │   ├── urusei-yatsura/
-│   │   ├── lupin-iii/
+│   │   ├── space-opera/
+│   │   ├── detective-drama/
 │   │   └── ranma-1-2/
 │   ├── 90s-classics/
 │   │   ├── some-show/
-│   │   └── evangelion/
+│   │   └── mecha-serial/
 │   └── ovas/
 ├── movies/
 │   ├── cult/
-│   ├── goncharov-1973/
+│   ├── midnight-feature/
 │   └── classics/
 ├── tv/
 │   ├── british/
-│   │   ├── it-crowd/
-│   │   └── mighty-boosh/
+│   │   ├── sitcom-a/
+│   │   └── sketch-comedy/
 │   └── american/
 ├── music/
-│   ├── animal-crossing/
+│   ├── hourly-themes/
 │   ├── vcr-classique/
 │   └── smooth-jazz/
 ├── commercials/
