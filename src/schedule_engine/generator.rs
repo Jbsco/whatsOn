@@ -1183,7 +1183,7 @@ mod tests {
     fn test_normalize_show_name() {
         assert_eq!(normalize_show_name("Some Show"), "some-show");
         assert_eq!(normalize_show_name("some-show"), "some-show");
-        assert_eq!(normalize_show_name("Lupin III (2)"), "lupin-iii-2");
+        assert_eq!(normalize_show_name("Detective IX (2)"), "detective-ix-2");
         assert_eq!(
             normalize_show_name("Miss Kobayashi's Dragon Maid"),
             "miss-kobayashi-s-dragon-maid"
@@ -1345,7 +1345,7 @@ mod tests {
 
     #[test]
     fn test_auto_chain_bumps_are_show_affine() {
-        // Pool: a bump for a show NOT at any junction (dirty pair), one for
+        // Pool: a bump for a show NOT at any junction (panel show), one for
         // the next show, and a generic. The wrong-show bump must never air.
         let mut channel =
             make_auto_serialized(vec![(Weekday::Sunday, vec!["show-a", "show-b"])], true);
@@ -1353,8 +1353,8 @@ mod tests {
         let media = vec![
             make_episode_at("/test/media/Show A/a1.mkv", 1400),
             make_episode_at("/test/media/Show B/b1.mkv", 1700),
-            make_episode_at("/test/media/Dirty Pair/d1.mkv", 1400), // library only
-            make_episode_at("/test/bumps/Dirty_Pair_Up_Next.mp4", 15),
+            make_episode_at("/test/media/Panel Show/d1.mkv", 1400), // library only
+            make_episode_at("/test/bumps/Panel_Show_Up_Next.mp4", 15),
             make_episode_at("/test/bumps/Show_B_Coming_Up.mp4", 12),
             make_episode_at("/test/bumps/Generic_Bump.mp4", 10),
         ];
@@ -1370,9 +1370,9 @@ mod tests {
             .map(|b| b.primary_media.path.to_string_lossy().to_string())
             .collect();
         assert!(!bump_names.is_empty(), "bumps should air");
-        // HARD RULE: the Dirty Pair bump references a show never adjacent
+        // HARD RULE: the Panel Show bump references a show never adjacent
         assert!(
-            bump_names.iter().all(|n| !n.contains("Dirty_Pair")),
+            bump_names.iter().all(|n| !n.contains("Panel_Show")),
             "wrong-show bump aired: {:?}",
             bump_names
         );
@@ -1396,11 +1396,11 @@ mod tests {
     fn test_source_exclude_narrows_channel_view() {
         // The franchise dir contains classic episodes AND a modern series;
         // the exclude keeps the modern one off this channel entirely.
-        let mut channel = make_serialized_channel(vec![(Weekday::Sunday, vec!["trigun"])]);
-        channel.media_sources[0].exclude = vec!["Trigun Stampede".to_string()];
+        let mut channel = make_serialized_channel(vec![(Weekday::Sunday, vec!["some-show"])]);
+        channel.media_sources[0].exclude = vec!["Some Show Reboot".to_string()];
         let media = vec![
-            make_episode_at("/test/media/trigun/trigun.01.avi", 1400),
-            make_episode_at("/test/media/trigun/Trigun Stampede/ep1.mkv", 1400),
+            make_episode_at("/test/media/some-show/some-show.01.avi", 1400),
+            make_episode_at("/test/media/some-show/Some Show Reboot/ep1.mkv", 1400),
         ];
         let generator = ScheduleGenerator::new(vec![channel], media);
         let start = Utc.with_ymd_and_hms(2026, 2, 8, 0, 0, 0).unwrap(); // Sunday
@@ -1408,11 +1408,9 @@ mod tests {
             .generate_day_schedule(&ChannelId::new("test-serialized"), start)
             .unwrap();
         assert!(!blocks.is_empty());
-        assert!(blocks.iter().all(|b| !b
-            .primary_media
-            .path
-            .to_string_lossy()
-            .contains("Stampede")));
+        assert!(blocks
+            .iter()
+            .all(|b| !b.primary_media.path.to_string_lossy().contains("Reboot")));
     }
 
     #[test]

@@ -212,7 +212,7 @@ mod tests {
         // inside a root (and the root itself)
         assert!(under_root(Path::new("/mnt/media1/shows"), &roots));
         assert!(under_root(
-            Path::new("/mnt/media1/shows/Cowboy Bebop/ep1.mkv"),
+            Path::new("/mnt/media1/shows/Some Show/ep1.mkv"),
             &roots
         ));
         assert!(under_root(Path::new("/mnt/media2/movies/a.mkv"), &roots));

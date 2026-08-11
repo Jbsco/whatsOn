@@ -1,460 +1,219 @@
-# whatsOn v2.0
+# whatsOn
 
-TV Scheduler - Television broadcast station emulator
+A television broadcast station emulator: point it at a local media library
+and it runs channels you program yourself, the way a TV station would, with a
+program guide, a browser client, and native desktop clients that play at
+original quality.
 
-## Overview
+whatsOn turns a carefully kept library into a broadcast-style experience
+without getting in the library's way: files are never renamed, moved, or
+re-encoded, and everything serves over the local network to any device with
+a browser. Program serialized shows into weekly timeslots, run movie
+marathons and re-runs, anchor a broadcast day the way classic television
+did, or skip the schedule and queue anything from the library for immediate
+VOD watching.
 
-whatsOn is a TV scheduler application that emulates the classic TV guide channel experience. It creates scheduled "channels" from your local media library, filling gaps with commercials and interstitial media that you control and configure. Think of it as having your own private TV station that serves up your favorite shows, configurable to match your schedule.
+[TODO: Screenshot of the TV guide]
+
+## How it works
+
+Channels are defined in YAML (or built in the web UI). The schedule engine
+derives the current program for every channel from the configuration and the
+wall clock alone, so playback is deterministic: all viewers of a channel see
+the same content, restarts resume mid-program, and generated schedules persist
+across restarts. Between programs, channels can insert bumps and commercials
+from configurable pools.
+
+The server indexes media with ffprobe into SQLite, serves the guide and APIs,
+and streams video two ways: transmux or transcode to fragmented MP4 for
+browsers, and byte-range Direct Play of the original file for the native
+clients.
 
 ## Features
 
-- **Multiple Channel Types**: Serialized shows, marathons, and movies with configurable time blocks (fixed duration or `"auto"` for gap-free playback)
-- **Smart Scheduling**: Time-based blocks with intelligent gap filling and commercial insertion
-- **Seamless Episode Transitions**: With `block_duration: "auto"`, episodes transition automatically — no dead gaps, no manual intervention
-- **Commercial Management**: Configurable strategies (random, weighted, themed, sequential)
-- **Flexible Configuration**: Any channel type can be used for music, weather, or specialty content via standard templates. Media sources can be directories or individual file paths.
-- **Dioxus Frontend**: Single Rust codebase for web (WASM) and desktop (native) — no JavaScript. Live progress bar with real-time position tracking.
-- **Smart Streaming**: Automatic codec detection — transmux for compatible media, transcode only when needed. MSE-based player for universal browser support (including Firefox Android)
-- **Cross-Platform**: Built with Rust (tested on Linux; cross-platform in-progress)
-- **Modern Architecture**: Async runtime, type-safe domain models, SQLite persistence
+Channels and scheduling:
 
-## Quick Start
+- Three channel templates: `serialized` (weekly lineup with per-day show
+  lists and an optional broadcast-day anchor time), `marathon` (sequential
+  episodes, in listed or rotated order), and `movies` (variable-length
+  features with duration bounds).
+- Fixed block durations or `"auto"`, which sizes each block to its file for
+  gap-free playback.
+- Commercial and bump insertion with `random`, `weighted`, `themed`, or
+  `sequential` pool strategies, deduplication windows, and show-affinity
+  selection: a bump that references the upcoming show is preferred at that
+  junction, and bumps for unrelated shows are excluded.
+- Media sources are directories (with patterns and excludes), individual
+  files, or `.m3u`/`.mpcpl` playlists that scope a source to a curated set.
+- Per-channel default audio and subtitle languages, a mature flag with a
+  client-side kid mode, and optional per-channel transcode resolution.
 
-1. **Install dependencies**:
-   ```bash
-   # macOS
-   brew install ffmpeg
+Library:
 
-   # Ubuntu/Debian
-   sudo apt-get install ffmpeg libsqlite3-dev
+- Incremental indexing: new files are probed, vanished files pruned, and a
+  daily timer plus a startup backfill keep the index current. Re-indexing
+  applies to schedules live, without a restart.
 
-   # Arch/Manjaro
-   sudo pacman -S ffmpeg
+Watching in a browser:
 
-   # Also needed for WASM build:
-   rustup target add wasm32-unknown-unknown
-   cargo install dioxus-cli
-   ```
+- MSE-based player with automatic codec handling per file: compatible media
+  is transmuxed (no re-encode), everything else is transcoded, VAAPI-
+  accelerated with CPU fallback, including subtitle burn-in.
+- Audio and subtitle track selection, with the channel's configured languages
+  applied by default.
+- An ad-hoc queue: browse or search the library, queue anything, and watch it
+  as VOD with a native seek bar, skip, reorder, and remove. Queue playback
+  self-heals from stalls and decode errors.
 
-2. **Build the project**:
-   ```bash
-   cargo build --release
-   ```
+[TODO: Screenshot of the queue page with items queued and playing]
 
-3. **Build the web frontend** (WASM):
-   ```bash
-   dx build --platform web --bin whatson-web
-   ```
+Watching with the native desktop client (Linux and Windows):
 
-4. **Configure channels**:
-   Edit `config/channels.yaml` to define your channels.
+- A client of the central server: `whatson-desktop --server-url <server>`
+  drives the same channels, guide, queue, and configuration as the browser.
+- Direct Play: the server range-serves the original file bytes and mpv
+  decodes them locally, so HEVC, 10-bit, HDR, and high-bitrate 4K play at
+  full quality with no server transcode.
+- Linux embeds libmpv through its render API into a GL surface inside the
+  app window; Windows embeds a bundled mpv in a child window. Both use
+  hardware decode where safe.
+- mpv's on-screen controller, adapted per content type: broadcast channels
+  drop the transport controls (pause, seek, skip) that would break
+  wall-clock playback; the queue keeps the full set.
+- App-owned fullscreen, persistent window geometry, an idle-hiding cursor,
+  and one-click self-update from the server with an automatic restart.
 
-5. **Run the scheduler**:
-   ```bash
-   ./target/release/whatson --config config/channels.yaml
-   ```
+[TODO: Screenshot of the native client playing a channel, on-screen controller visible]
 
-6. **Open in browser**: http://localhost:3000
+Operations:
 
-## Project Status
+- A configuration GUI: channel builder with validation, slug-resolution
+  preview against the indexed library, config snapshots and export, and a
+  viewer-guarded apply.
+- `/health` reports build identity, active viewers (stream sessions plus
+  native viewing leases), channel count, and library freshness; deploy
+  tooling refuses to restart the service while anyone is watching.
+- The server offers version-matched native client artifacts with copy-able
+  install one-liners, and clients surface available updates within seconds.
+- Release-directory deployment with an atomic symlink flip and rollback;
+  every merge to main publishes a rolling release.
 
-**Phase 4: Extended Features** — IN PROGRESS
+[TODO: Screenshot of the home page status panel and install lines]
 
-See [ROADMAP.md](ROADMAP.md) for the full development plan.
+## Quick start (server)
 
-### What's Working
+Requirements: the Rust toolchain (`rust-toolchain.toml` pins the version),
+`ffmpeg`/`ffprobe` on PATH, and the [Dioxus CLI](https://dioxuslabs.com)
+(`cargo install dioxus-cli`) for the web frontend.
 
-- Schedule executor runs all channels deterministically (config + wall clock = current block)
-- Auto block duration (`block_duration: "auto"`) for gap-free commercial-free scheduling
-- Seamless episode transitions — stream auto-reloads on episode end (both direct and MSE paths)
-- Dioxus web app (WASM) with TV guide, channel viewer, and player pages
-- Dioxus desktop app with same component tree
-- Live progress bar — real-time position and duration tracking in guide and player views
-- Web media streaming via ffmpeg with automatic codec detection:
-  - **Copy mode**: 8-bit H.264 + AAC/MP3/Opus → fast transmux, no re-encoding
-  - **Transcode mode**: 10-bit video → H.264; non-AAC audio → AAC
-- MSE (Media Source Extensions) video player for universal browser compatibility
-- Mobile browser support (Firefox Android, etc.) via chunked MSE streaming
-- Video error retry with "Please stand by" overlay and automatic stream reload
-- Individual file paths in `media_sources` (point at specific files, not just directories)
-- Graceful shutdown with CancellationToken (no zombie processes)
-- Per-channel `audio_language` / `subtitle_language` config (native player only for now)
-- Native player backend: `PlayerBackend` trait + MPV IPC (feature-gated)
+```sh
+# Build the server and the web frontend
+cargo build --release --bin whatson
+dx build --release --platform web --bin whatson-web
 
-### Up Next (Phase 4)
-
-- Full 24-hour schedule population (currently generates ~4 hours ahead)
-- EPG data import (XMLTV)
-- Dynamic schedule updates (config hot-reload)
-- Frame-accurate stream seeking
-
-## Web Interface
-
-whatsOn includes a built-in web interface for accessing your TV scheduler from any device on your local network. Perfect for NAS deployments!
-
-### Starting the Server
-
-```bash
-# Start with config file (required)
+# Define channels (see docs/CONFIG_REFERENCE.md), validate, run
+./target/release/whatson --config config/channels.yaml --check-config
 ./target/release/whatson --config config/channels.yaml
-
-# Start on a custom port
-./target/release/whatson --config config/channels.yaml --web-port 8080
 ```
 
-### Desktop App
+Open `http://localhost:3000` (or `--web-port` to change it). Media indexes
+automatically at startup; `--index-only` runs an index pass by hand.
 
-```bash
-# Run the native desktop app (also starts web server in background)
-cargo run --bin whatson-desktop --features desktop --release -- --config config/channels.yaml --web-port 3000
-```
+A minimal channel:
 
-### Accessing the Interface
-
-Once running, open your web browser and navigate to:
-- **Local**: http://localhost:3000
-- **Network**: http://<your-ip>:3000 (e.g., http://192.168.1.100:3000)
-
-### Web Interface Features
-
-- **TV Guide** (`/guide`): Full-viewport grid-style TV guide with proportional schedule blocks, PIP preview, timeline scale toggle (T key: 4h/8h/24h)
-- **Channel Viewer** (`/channel/<id>`): Watch individual channels with video streaming
-- **Player** (`/player`): Full-screen player with channel selection and controls
-- **Real-time Updates**: WebSocket with channel subscriptions and exponential backoff reconnect
-- **Media Streaming**: `GET /api/stream/:channel_id` — ffmpeg transmux/transcode to fragmented MP4 with live offset seeking
-- **Diagnostics**: `/test/signal` — fMP4 test pattern; `/test/:channel_id` — video diagnostic page
-
-### NAS Deployment
-
-Deploy on your NAS or media server:
-
-```bash
-# Example systemd service for Linux/NAS
-[Unit]
-Description=whatsOn TV Scheduler
-After=network.target
-
-[Service]
-Type=simple
-User=media
-WorkingDirectory=/opt/whatson
-ExecStart=/opt/whatson/whatson --config /opt/whatson/config/channels.yaml --web-port 3000
-Restart=always
-
-[Install]
-WantedBy=multi-user.target
-```
-
-**Docker support coming soon!**
-
-### Network Storage
-
-Media can be stored on network drives or external storage:
-
-```yaml
-# config/channels.yaml
-channels:
-  - id: "nas-anime"
-    name: "NAS Anime"
-    media_sources:
-      - path: "/mnt/nas/media/anime"  # Network mount
-        recursive: true
-      - path: "/media/external/anime"  # External drive
-        recursive: true
-```
-
-Supported storage:
-- Local drives (HDD, SSD, external USB)
-- Network mounts (NFS, SMB/CIFS, SSHFS)
-- NAS devices (Synology, QNAP, TrueNAS, etc.)
-- Cloud storage mounts (rclone, etc.)
-
-## Channel Examples
-
-### Classic Anime (80s)
-Serialized channel with classic anime in 30-minute blocks:
 ```yaml
 channels:
-  - id: "80s-anime"
-    name: "Classic Anime Hour"
-    template:
-      serialized:
-        block_duration: "30m"
-        schedule:
-          monday: ["urusei-yatsura", "lupin-iii"]
-          tuesday: ["ranma-1-2", "maison-ikkoku"]
-          wednesday: ["city-hunter", "fist-of-north-star"]
-          thursday: ["kimagure-orange-road", "touch"]
-          friday: ["bubblegum-crisis", "gunbuster"]
-          saturday: ["project-a-ko", "dirty-pair"]
-          sunday: ["macross", "patlabor"]
-    commercials:
-      strategy: "themed"
-      pools:
-        - path: "/media/commercials/anime-80s"
-          tags: ["anime", "vintage", "japanese"]
-```
-
-### 90s Anime Block
-```yaml
-  - id: "90s-anime"
-    name: "90s Anime Block"
-    template:
-      serialized:
-        block_duration: "30m"
-        schedule:
-          monday: ["some-show", "other-show"]
-          tuesday: ["neon-genesis-evangelion", "serial-experiments-lain"]
-          wednesday: ["cowboy-bebop", "trigun"]
-          thursday: ["third-show", "show-sequel"]
-          friday: ["slayers", "tenchi-muyo"]
-          saturday: ["ghost-in-shell-ova", "macross-plus"]
-          sunday: ["perfect-blue", "memories"]
-```
-
-### British Comedy
-Serialized channel with British comedy series:
-```yaml
-  - id: "brit-comedy"
-    name: "British Comedy Hour"
-    template:
-      serialized:
-        block_duration: "30m"
-        schedule:
-          monday: ["the-it-crowd", "peep-show"]
-          tuesday: ["black-books", "spaced"]
-          wednesday: ["garth-marenghi", "look-around-you"]
-          thursday: ["mighty-boosh", "nathan-barley"]
-          friday: ["brass-eye", "jam"]
-          saturday: ["blackadder", "fawlty-towers"]
-          sunday: ["monty-python", "the-young-ones"]
-```
-
-### Cult Cinema
-```yaml
-  - id: "cult-movies"
-    name: "Cult Cinema"
-    template:
-      movies:
-        min_duration: "85m"
-        max_duration: "120m"
-    media_sources:
-      - path: "/media/movies/cult"
-    commercials:
-      strategy: "random"
-      pools:
-        - path: "/media/commercials/horror-host"
-        - path: "/media/commercials/drive-in"
-```
-
-### Auto Block Duration (Gap-Free)
-Marathon with `"auto"` — each block matches the episode's actual duration, no dead gaps:
-```yaml
-  - id: "example-show"
-    name: "Example Show"
+  - id: "evening-block"
+    name: "Evening Block"
     audio_language: "jpn"
     subtitle_language: "eng"
     template:
-      marathon:
-        block_duration: "auto"
+      type: serialized
+      block_duration: "30m"
+      schedule_start: "18:00"
+      schedule:
+        monday: ["show-a", "show-b"]
+        tuesday: ["show-c", "show-d"]
     media_sources:
-      - path: "/media/anime/example-show"
-        recursive: true
-        patterns: ["*.mkv"]
-```
-
-### Curated Movie Playlist (Individual Files)
-Marathon with specific movies by file path — no directory scanning:
-```yaml
-  - id: "movie-night"
-    name: "Movie Night"
-    media_sources:
-      - path: "/mnt/movies/Gone in 60 Seconds/movie.mkv"
-      - path: "/mnt/movies/The Italian Job/movie.mkv"
-      - path: "/mnt/movies/Drive/drive.mkv"
-    template:
-      marathon:
-        block_duration: "auto"
-```
-
-### Goncharov (1973)
-The legendary lost Scorsese film:
-```yaml
-  - id: "goncharov-channel"
-    name: "Goncharov 24/7"
-    template:
-      marathon:
-        block_duration: "145m"  # Exact runtime of Goncharov
-    media_sources:
-      - path: "/media/movies/goncharov-1973"
-    commercials:
-      strategy: "themed"
-      pools:
-        - path: "/media/commercials/70s-italy"
-          tags: ["italian", "gangster", "vintage"]
-```
-
-## Configuration
-
-See [docs/CONFIG_REFERENCE.md](docs/CONFIG_REFERENCE.md) for full configuration options.
-
-Basic example:
-
-```yaml
-channels:
-  - id: "anime-classics"
-    name: "Anime Classics"
-    template:
-      serialized:
-        block_duration: "30m"
-        schedule:
-          monday: ["urusei-yatsura", "lupin-iii"]
-          tuesday: ["ranma-1-2", "maison-ikkoku"]
-    media_sources:
-      - path: "/path/to/anime"
+      - path: "/media/shows"
         recursive: true
     commercials:
-      strategy: "random"
+      strategy:
+        type: random
       pools:
-        - path: "/path/to/commercials"
-          weight: 1.0
+        - path: "/media/bumps"
 ```
+
+Show names resolve against the library by normalized directory matching;
+the Config page's slug preview shows exactly what each name matches. See
+[docs/CONFIG_REFERENCE.md](docs/CONFIG_REFERENCE.md) for every option.
+
+## Native desktop client
+
+The easiest install is from a running server: the home page provides a
+copy-able one-liner for each platform, bound to that server.
+
+```sh
+# Linux (needs mpv/libmpv from the system package manager)
+curl -fsSL http://<server>:3000/install.sh | sh
+```
+
+```powershell
+# Windows (mpv is bundled; needs the WebView2 runtime, present on
+# current Windows 10/11)
+irm http://<server>:3000/install.ps1 | iex
+```
+
+Both install a menu entry wired to the server and keep themselves current
+through the in-app update button. To run a client by hand:
+
+```sh
+whatson-desktop --server-url http://<server>:3000
+```
+
+Without `--server-url` the desktop binary runs a bundled server as a local
+standalone instance, which is useful for development.
 
 ## Architecture
 
-This project uses a modular architecture:
+- Core domain: typed channel, media, and schedule models (`src/core/`).
+- Indexer: ffprobe metadata into SQLite, incremental (`src/indexer/`).
+- Schedule engine: deterministic generation and execution; the current block
+  is a pure function of config and clock (`src/schedule_engine/`).
+- Web: axum APIs, MSE streaming pipeline, Direct Play range serving, client
+  artifact distribution (`src/web/`).
+- Frontend: one Dioxus codebase compiled for the browser (WASM) and the
+  desktop shell (`src/frontend/`).
+- Native player: libmpv render embed (Linux), mpv subprocess over JSON IPC
+  (Windows), behind a shared facade (`src/player/`).
 
-- **Core Domain**: Type-safe models for channels, media, and scheduling
-- **Indexer**: Media scanning and metadata extraction via FFmpeg
-- **Schedule Engine**: Time-based schedule generation and gap resolution
-- **Schedule Executor**: Deterministic background task tracking current block per channel
-- **Web Server**: Axum-based API + WASM static file serving
-- **Streaming**: ffmpeg transmux/transcode with automatic codec detection
-- **Shared State**: Broadcast-based state coordination for all interfaces
-- **Dioxus Frontend**: Web (WASM) + native desktop from single Rust codebase
-- **Native Player**: MPV backend via JSON IPC (feature-gated)
-
-See [.agents/ARCHITECTURE.md](.agents/ARCHITECTURE.md) for details.
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) covers the design in depth;
+[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) covers releases, deploys, and client
+distribution.
 
 ## Development
 
-**Current Phase**: Phase 4 — Extended Features (Phases 1-3.5 complete)
-
-### Project Structure
-
-```
-whatsOn/
-├── src/
-│   ├── core/                 # Domain models and logic
-│   ├── indexer/              # Media scanning and database
-│   ├── schedule_engine/
-│   │   ├── generator.rs      # 24-hour schedule generation
-│   │   ├── executor.rs       # Real-time schedule execution
-│   │   ├── player.rs         # Playback state management
-│   │   └── resolver.rs       # Gap resolution
-│   ├── web/
-│   │   ├── mod.rs            # Router + WASM dist serving
-│   │   ├── api.rs            # REST API endpoints
-│   │   ├── handlers.rs       # Fallback + diagnostic pages
-│   │   ├── streaming.rs      # ffmpeg transmux/transcode + test signal
-│   │   └── websocket.rs      # WebSocket with broadcast
-│   ├── frontend/
-│   │   ├── mod.rs            # Routes, App component
-│   │   ├── api.rs            # REST API client (reqwest)
-│   │   ├── platform.rs       # Cross-platform utilities
-│   │   ├── styles.rs         # CSS embedding
-│   │   └── components/       # Dioxus UI components
-│   ├── player/               # Native player (feature-gated)
-│   │   ├── backend.rs        # PlayerBackend trait
-│   │   └── mpv.rs            # MPV IPC implementation
-│   ├── bin/
-│   │   ├── web.rs            # WASM entry point
-│   │   └── desktop.rs        # Desktop entry point
-│   ├── shared_state.rs       # Shared state with broadcast
-│   ├── utils/                # Utilities
-│   ├── lib.rs                # Library root
-│   └── main.rs               # Server CLI entry point
-├── assets/css/dioxus.css     # Frontend styles
-├── Dioxus.toml               # dx CLI config
-├── config/                   # Configuration files
-├── docs/                     # Documentation
-├── .agents/                  # Development planning docs
-└── archive/legacy-v1/        # Original C++ implementation
+```sh
+bash ci/check.sh
 ```
 
-### Running Tests
-
-```bash
-cargo test                                    # 40 tests
-cargo clippy --tests                          # Zero warnings enforced
-cargo build --features native-player          # Build with MPV support
-cargo clippy --tests --features native-player # Verify feature-gated code
-```
-
-### Building the Web App
-
-```bash
-# Build WASM frontend (required for web interface)
-dx build --platform web --bin whatson-web
-
-# WASM dist output at: target/dx/whatson-web/debug/web/public/
-```
-
-### Development Mode
-
-```bash
-# Run with config file
-cargo run -- --config config/channels.yaml
-
-# Run with debug logging
-cargo run -- --config config/channels.yaml --log-level debug
-
-# Run desktop app
-cargo run --bin whatson-desktop --features desktop -- --config config/channels.yaml --web-port 3000
-
-# Index media only
-cargo run -- --config config/channels.yaml --index-only
-```
+The gate runs formatting, clippy with warnings denied, the test suite, and
+the WASM build; CI runs the identical script, plus release builds of both
+native clients. Native-player code paths build with
+`cargo clippy --bin whatson-desktop --features desktop,native-embed`
+(Linux embed) and cross-compile for Windows with `cargo xwin`.
 
 ## License
 
-MIT License - See LICENSE file for details.
+whatsOn is licensed under the [MIT License](LICENSE).
 
-## History
+Distributed artifacts include third-party components under their own
+licenses, with texts vendored in-tree and shipped alongside the binaries
+(`THIRD-PARTY-LICENSES.txt` in each release artifact):
 
-This is a complete rewrite of an original C++ implementation (v1.1) from 2022.
-The new version features:
-- Cross-platform support
-- SQLite persistence
-- YAML configuration
-- Async runtime
-- Type-safe domain models
-- Dioxus web + desktop frontend
-
-## Media Organization Tips
-
-Organize your media like this for best results:
-
-```
-/media/
-├── anime/
-│   ├── 80s-classics/
-│   │   ├── urusei-yatsura/
-│   │   ├── lupin-iii/
-│   │   └── ranma-1-2/
-│   ├── 90s-classics/
-│   │   ├── some-show/
-│   │   └── evangelion/
-│   └── ovas/
-├── movies/
-│   ├── cult/
-│   └── classics/
-├── tv/
-│   └── british/
-│       ├── it-crowd/
-│       └── mighty-boosh/
-├── commercials/
-│   ├── vintage/
-│   └── anime-80s/
-└── weather-clips/
-```
+| Component | License | Where |
+|---|---|---|
+| mpv on-screen controller (`osc.lua`) | GPL-2.0-or-later | vendored at [`assets/osc/`](assets/osc/), embedded in the desktop binaries |
+| mpv (bundled player build) | GPL | Windows artifact only, from [mpv-winbuild-cmake](https://github.com/shinchiro/mpv-winbuild-cmake) |
+| mpv/libmpv (system) | GPL-2.0-or-later | runtime dependency of the Linux client, not distributed |
+| Noto Emoji television icon | Apache-2.0 | vendored at [`assets/icon/`](assets/icon/) |

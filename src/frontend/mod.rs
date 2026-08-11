@@ -2030,7 +2030,7 @@ pub fn Config() -> Element {
                                 class: "builder-slugcheck",
                                 input {
                                     r#type: "text",
-                                    placeholder: "Test a slug (e.g. cowboy-bebop)…",
+                                    placeholder: "Test a slug (e.g. some-show)…",
                                     value: "{preview_slug}",
                                     oninput: move |e| preview_slug.set(e.value()),
                                 }

@@ -1,7 +1,7 @@
 /*******************************************************************************
  *  Bump affinity - show-affine bump classification and selection
  *
- *  Many bumps reference specific shows ("Boondocks is next"). Between show X
+ *  Many bumps reference specific shows ("Backlot is next"). Between show X
  *  and show Y, the bump must never reference some OTHER show — the classifier
  *  detects which show(s) a bump references and the selector enforces:
  *
@@ -13,7 +13,7 @@
  *  Classification is normalized token-boundary matching of show match-keys
  *  against bump filenames: the show's normalized name (leading articles
  *  stripped), configured aliases, and a best-effort acronym (`to` → `2`,
- *  e.g. space-ghost-coast-to-coast → sgc2c). A minimum length guards against
+ *  e.g. night-host-coast-to-coast → nhc2c). A minimum length guards against
  *  short-name false positives.
  ******************************************************************************/
 
@@ -64,7 +64,7 @@ pub fn normalize(name: &str) -> String {
     out
 }
 
-/// Strip leading articles from a normalized name ("the-boondocks" → "boondocks")
+/// Strip leading articles from a normalized name ("the-backlot" → "backlot")
 fn strip_article(name: &str) -> &str {
     for art in ["the-", "a-", "an-"] {
         if let Some(rest) = name.strip_prefix(art) {
@@ -78,7 +78,7 @@ fn strip_article(name: &str) -> &str {
 
 /// Best-effort acronym of a normalized name: first char of each token,
 /// with the token "to" contributing "2" (broadcast shorthand):
-/// space-ghost-coast-to-coast → sgc2c, aqua-teen-hunger-force → athf.
+/// night-host-coast-to-coast → nhc2c, beta-team-hero-force → bthf.
 fn acronym(normalized: &str) -> String {
     normalized
         .split('-')
@@ -105,7 +105,7 @@ pub fn show_keys(name: &str, aliases: &[String]) -> ShowKeys {
         if cand.len() >= MIN_KEY_LEN && !substrings.contains(&cand) {
             substrings.push(cand.clone());
         } else if cand.len() >= MIN_ACRONYM_LEN && !tokens.contains(&cand) {
-            // Short aliases (e.g. "athf") match as whole tokens only
+            // Short aliases (e.g. "bthf") match as whole tokens only
             tokens.push(cand.clone());
         }
     }
@@ -220,7 +220,7 @@ pub fn pick_affine_bump(
 
 /// Build the show-identity corpus for a channel: top-level directory names
 /// under each media source (the library's real shows — catches references to
-/// shows that aren't scheduled, e.g. a Boondocks bump), plus configured
+/// shows that aren't scheduled, e.g. a Backlot bump), plus configured
 /// aliases keyed by normalized show name.
 pub fn build_show_corpus(
     library: &[&MediaItem],
@@ -305,10 +305,10 @@ mod tests {
 
     fn corpus() -> Vec<ShowKeys> {
         vec![
-            show_keys("The Boondocks", &[]),
-            show_keys("Space Ghost - Coast to Coast", &[]),
-            show_keys("ATHF", &["aqua-teen-hunger-force".to_string()]),
-            show_keys("Aria The Animation", &[]),
+            show_keys("The Backlot", &[]),
+            show_keys("Night Host - Coast to Coast", &[]),
+            show_keys("BTHF", &["beta-team-hero-force".to_string()]),
+            show_keys("Nova The Animation", &[]),
         ]
     }
 
@@ -317,29 +317,29 @@ mod tests {
         let c = BumpClassifier::new(corpus());
 
         // Direct name reference (article stripped on the show side)
-        let b = bump("The_Boondocks_Granddad_Bump.mp4");
-        assert!(c.classify(&b).contains("boondocks"));
+        let b = bump("The_Backlot_Host_Bump.mp4");
+        assert!(c.classify(&b).contains("backlot"));
 
-        // Partial official name: "space-ghost" is NOT the full key —
-        // classified via the acronym? No: sgc2c absent, and "space-ghost"
-        // is a prefix of "space-ghost-coast-to-coast", not a key. This is
-        // what aliases are for; without one it stays unmatched:
-        let b = bump("Space_Ghost_Returns.mp4");
-        assert!(!c.classify(&b).contains("space-ghost-coast-to-coast"));
+        // Partial official name: "night-host" is NOT the full key,
+        // and nhc2c is absent from this bump; "night-host" is a prefix of
+        // "night-host-coast-to-coast", not a key. This is what aliases are
+        // for; without one it stays unmatched:
+        let b = bump("Night_Host_Returns.mp4");
+        assert!(!c.classify(&b).contains("night-host-coast-to-coast"));
 
         // Acronym with to→2
-        let b = bump("SGC2C_Tonight.mp4");
-        assert!(c.classify(&b).contains("space-ghost-coast-to-coast"));
+        let b = bump("NHC2C_Tonight.mp4");
+        assert!(c.classify(&b).contains("night-host-coast-to-coast"));
 
         // Short-name show via whole-token key
-        let b = bump("ATHF_Meatwad_Dance.mp4");
-        assert!(c.classify(&b).contains("athf"));
+        let b = bump("BTHF_Mascot_Dance.mp4");
+        assert!(c.classify(&b).contains("bthf"));
         // Alias substring
-        let b = bump("Aqua_Teen_Hunger_Force_Next.mp4");
-        assert!(c.classify(&b).contains("athf"));
+        let b = bump("Beta_Team_Hero_Force_Next.mp4");
+        assert!(c.classify(&b).contains("bthf"));
 
-        // Min-length guard: "aria" (4 chars) must NOT substring-match…
-        let b = bump("Variant_Stars_Bump.mp4");
+        // Min-length guard: "nova" (4 chars) must NOT substring-match…
+        let b = bump("Innovation_Stars_Bump.mp4");
         assert!(c.classify(&b).is_empty());
         // …and a generic bump is generic
         let b = bump("100_Best_First_Lines.mp4");
@@ -350,34 +350,34 @@ mod tests {
     fn test_adjacency_hard_rule_and_preference() {
         let c = BumpClassifier::new(corpus());
         let pool = [
-            bump("The_Boondocks_Up_Next.mp4"), // 0: boondocks-affine
-            bump("SGC2C_Coming_Up.mp4"),       // 1: space-ghost-affine
-            bump("ATHF_Later.mp4"),            // 2: athf-affine
-            bump("Generic_Viewer_Bump.mp4"),   // 3: generic
+            bump("The_Backlot_Up_Next.mp4"), // 0: backlot-affine
+            bump("NHC2C_Coming_Up.mp4"),     // 1: night-host-affine
+            bump("BTHF_Later.mp4"),          // 2: bthf-affine
+            bump("Generic_Viewer_Bump.mp4"), // 3: generic
         ];
         let refs: Vec<&MediaItem> = pool.iter().collect();
         let aff = c.classify_all(&refs);
 
-        // Between ATHF (prev) and Space Ghost (next):
-        // next-affine tier wins → the SGC2C bump
-        let picked = pick_affine_bump(&aff, Some("athf"), Some("space-ghost-coast-to-coast"), 0);
+        // Between BTHF (prev) and Night Host (next):
+        // next-affine tier wins → the NHC2C bump
+        let picked = pick_affine_bump(&aff, Some("bthf"), Some("night-host-coast-to-coast"), 0);
         assert_eq!(picked, Some(1));
 
-        // The Boondocks bump must NEVER appear at this junction, for any seed
+        // The Backlot bump must NEVER appear at this junction, for any seed
         for seed in 0..20 {
-            let p = pick_affine_bump(&aff, Some("athf"), Some("space-ghost-coast-to-coast"), seed)
+            let p = pick_affine_bump(&aff, Some("bthf"), Some("night-host-coast-to-coast"), seed)
                 .unwrap();
             assert_ne!(p, 0, "hard rule violated: wrong-show bump picked");
         }
 
         // No next-affine available → prev-affine tier
         let aff2 = c.classify_all(&[&pool[0], &pool[2], &pool[3]]);
-        let picked = pick_affine_bump(&aff2, Some("athf"), Some("boondocks"), 0);
-        // next tier: boondocks bump (idx 0). prev tier: athf (idx 1).
+        let picked = pick_affine_bump(&aff2, Some("bthf"), Some("backlot"), 0);
+        // next tier: backlot bump (idx 0). prev tier: bthf (idx 1).
         assert_eq!(picked, Some(0));
 
         // Only generic eligible when neither matches
-        let picked = pick_affine_bump(&aff, Some("aria-the-animation"), Some("cowboy-bebop"), 7);
+        let picked = pick_affine_bump(&aff, Some("show-a"), Some("show-b"), 7);
         assert_eq!(picked, Some(3));
     }
 
@@ -386,10 +386,10 @@ mod tests {
         let roots = vec![PathBuf::from("/mnt/media1/shows")];
         let item = MediaItem::new(
             MediaId::new("x"),
-            PathBuf::from("/mnt/media1/shows/The Venture Bros/S1/ep1.mkv"),
+            PathBuf::from("/mnt/media1/shows/The Fiction Bros/S1/ep1.mkv"),
             Duration::seconds(1),
             MediaType::Episode,
         );
-        assert_eq!(show_key_of(&item, &roots), Some("venture-bros".into()));
+        assert_eq!(show_key_of(&item, &roots), Some("fiction-bros".into()));
     }
 }

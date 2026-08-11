@@ -2,249 +2,210 @@
 
 ## Overview
 
-whatsOn v2.0 is built with a modular, layered architecture designed for reliability, performance, and maintainability. The codebase follows Rust best practices with strong type safety and clear separation of concerns.
-
-## Architecture Layers
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│                     Client Layer                            │
-│  Dioxus Web (WASM)           |  Dioxus Desktop (Native)     │
-│  (reqwest → REST API)        |  (reqwest → localhost API)   │
-├─────────────────────────────────────────────────────────────┤
-│                    Web / API Layer                          │
-│   (Axum routes, REST API, WebSocket, HTTP streaming)        │
-├─────────────────────────────────────────────────────────────┤
-│                   Schedule Engine Layer                     │
-│  (Generation, gap resolution, executor, playback state)     │
-├─────────────────────────────────────────────────────────────┤
-│                    Indexer Layer                            │
-│    (Media scanning, metadata extraction, persistence)       │
-├─────────────────────────────────────────────────────────────┤
-│                     Core Domain Layer                       │
-│    (Types, channels, media, scheduling logic)               │
-└─────────────────────────────────────────────────────────────┘
-```
-
-## Core Domain Layer
-
-### Type Safety
-
-The core layer uses newtypes and enums to ensure type safety at compile time:
-
-```rust
-pub struct ChannelId(String);
-pub struct MediaId(String);
-pub struct BlockId(String);
-```
-
-These prevent accidental mixing of different ID types and make the code self-documenting.
-
-### Key Components
-
-1. **Channel** (`channel.rs`)
-   - Defines channel configuration
-   - Schedule templates (serialized, marathon, movies)
-   - Commercial/filler configuration
-   - Timing tolerances
-
-2. **Media** (`media.rs`)
-   - MediaItem: Individual media file representation
-   - MediaMetadata: Extracted metadata (duration, resolution, etc.)
-   - MediaPool: Collection of media for specific purposes
-   - MediaSource: Filesystem scan configuration
-
-3. **Types** (`types.rs`)
-   - Weekday enumeration
-   - MediaType classification
-   - TimingStrictness levels
-
-4. **Commercial Strategy** (`commercial.rs`)
-   - CommercialSelector with pluggable strategies
-   - Random, weighted, themed, and sequential selection
-   - Deduplication logic
-
-5. **Gap Filling** (`filler.rs`)
-   - GapAnalysis for understanding timing differences
-   - GapFiller for selecting appropriate fillers
-   - BlockFiller for managing entire schedule blocks
-
-## Indexer Layer
-
-### Media Scanning
-
-The indexer discovers and catalogs media files:
-
-1. **Scanner** (`scanner.rs`)
-   - WalkDir-based filesystem traversal
-   - Pattern matching for file extensions
-   - Recursive and non-recursive modes
-
-2. **Metadata Extraction** (`metadata.rs`)
-   - FFmpeg/ffprobe integration
-   - Duration, codec, resolution extraction
-   - Tag reading
-
-3. **Database** (`database.rs`)
-   - SQLite persistence with sqlx
-   - Async operations
-   - Schema versioning
-
-## Schedule Engine Layer
-
-### Schedule Generation
-
-1. **Generator** (`generator.rs`)
-   - Creates 24-hour schedules from midnight
-   - Handles different channel types
-   - Episode progression tracking
-   - Channel media source path filtering
-
-2. **Resolver** (`resolver.rs`)
-   - Gap detection and analysis
-   - Timing adjustment calculations
-   - Conflict resolution
-
-3. **Player** (`player.rs`)
-   - Playback state management
-   - Position tracking
-   - Pause/resume handling
-
-4. **Executor** (`executor.rs`)
-   - Long-running tokio task, one per server
-   - Maintains "now playing" per channel deterministically
-   - Broadcasts StateUpdate on block transitions
-   - Day-keyed schedule caching (regenerates on date rollover)
-   - Foundation for streaming, WebSocket, and native player
-
-## Dioxus Frontend
-
-### Architecture
-
-Single Rust codebase compiling to WASM (web) and native desktop:
-
-- **No dioxus-fullstack** — frontend uses `reqwest` to call REST API
-- **CSS via `include_str!`** — styles embedded in binary
-- **Client-side routing** — Dioxus router handles all page navigation
-- **Cross-platform sleep** — `platform::sleep_secs()` (tokio vs gloo-timers)
-- **API base URL** — `web_sys::window().location().origin()` for WASM
-
-### Module Structure
+whatsOn is a single Rust crate that builds three binaries from shared code:
+`whatson` (the server), `whatson-web` (the browser frontend, compiled to
+WASM), and `whatson-desktop` (the native desktop client). The server owns
+scheduling, indexing, streaming, and configuration; both clients render the
+same Dioxus component tree and drive the same HTTP API.
 
 ```
-src/frontend/
-├── mod.rs          # Route enum, App component
-├── api.rs          # REST API client (reqwest)
-├── platform.rs     # Cross-platform utilities
-├── styles.rs       # CSS embedding
-└── components/
-    ├── layout.rs   # App shell (Header, content, Footer)
-    ├── guide.rs    # TV Guide page (PIP + status + grid)
-    ├── channel.rs  # Channel viewer page
-    ├── player.rs   # VideoPlayer + PipPlayer
-    ├── status.rs   # Status panels
-    └── ...
++------------------------------------------------------------------+
+|                        Clients                                   |
+|  Browser (Dioxus WASM)          |  Desktop (Dioxus + native mpv) |
+|  MSE player over /api/stream    |  Direct Play over /api/raw     |
++------------------------------------------------------------------+
+|                Web / API layer (axum)                            |
+|  guide, queue, config, health, streaming, Direct Play,           |
+|  client artifact distribution, install scripts                   |
++------------------------------------------------------------------+
+|                Schedule engine                                   |
+|  generation (templates, bumps), deterministic executor,          |
+|  warm-start schedule persistence                                 |
++------------------------------------------------------------------+
+|                Indexer                                           |
+|  ffprobe metadata -> SQLite, incremental scans, media cache      |
++------------------------------------------------------------------+
+|                Core domain                                       |
+|  channel/media/schedule types, commercial selection, timing      |
++------------------------------------------------------------------+
 ```
 
-### Build Targets
+## The broadcast model
 
-- `dx build --platform web --bin whatson-web` — WASM web app
-- `cargo run --bin whatson-desktop --features desktop` — native desktop
+Channels behave like broadcast television: they are always progressing in
+time, whether or not anyone is watching. Progression is purely
+computational; an idle channel reads no media, streams nothing, and
+transcodes nothing, so idle channels cost no disk activity or encoder work.
+ffmpeg processes and file reads exist only while a viewer is connected. The
+current program for a channel is a pure function of the configuration and
+the wall clock, computed by the schedule executor. There are no per-viewer channel sessions; every viewer of a
+channel sees the same content at the same offset, and restarting the server
+resumes mid-program with no state file.
 
-The desktop binary embeds an Axum server + ScheduleExecutor as background
-tokio tasks, then launches the Dioxus desktop window.
+The ad-hoc queue is the deliberate exception: a single shared VOD playlist
+(`shared_state.rs`, `PlaylistQueue`) where the playhead belongs to the
+client. Items advance only on a reported end or an explicit skip, never on
+the wall clock. The queue is ephemeral and clears on restart.
 
-### WASM Compatibility
+## Core domain (`src/core/`)
 
-Server-only modules guarded with `#[cfg(not(target_arch = "wasm32"))]`:
-- `indexer`, `schedule_engine`, `shared_state`, `utils`, `web`, `player`
+- `types.rs`: newtype IDs (`ChannelId`, `MediaId`, `BlockId`), weekdays,
+  media classification, timing strictness.
+- `channel.rs`: channel configuration. Templates are an internally tagged
+  enum: `serialized` (per-weekday show lists, optional `schedule_start`
+  broadcast-day anchor), `marathon` (sequential episodes, `listed` or
+  `rotate` order), `movies` (duration-bounded features). Channels carry
+  optional default `audio_language`/`subtitle_language`, a `mature` flag,
+  per-source `exclude` narrowing, and commercial configuration
+  (pool strategies, deduplication, `show_aliases` for bump affinity).
+- `media.rs`: media items and sources. A source is a directory (with
+  patterns and excludes), a single file, or an `.m3u`/`.mpcpl` playlist
+  that scopes the source to its entries by basename.
+- `config.rs`: the YAML root (`channels`, `app`, `media_paths`), strict
+  deserialization (unknown keys are rejected), and config-lint warnings
+  used by `--check-config` and the config API.
 
-## Configuration
+## Indexer (`src/indexer/`)
 
-Configuration is handled via YAML files with strong typing:
+ffprobe-backed metadata extraction into SQLite. Indexing is incremental:
+new paths are probed, vanished paths pruned, and `--index-full` re-probes
+everything for in-place file replacements. A startup backfill and a
+packaged daily timer keep the index current, and a completed index run
+nudges the executor to regenerate schedules live, so new media never
+requires a restart.
 
-```yaml
-channels:
-  - id: "anime-classics"
-    name: "Anime Classics"
-    template:
-      serialized:
-        block_duration: "30m"
-        schedule:
-          monday: ["some-show", "other-show"]
-```
+Request paths never scan the database: the indexed library is held in an
+in-memory media cache on shared state, loaded lazily and refreshed on the
+same signals that refresh schedules.
 
-The config parser uses serde for type-safe deserialization with custom deserializers for duration strings.
+## Schedule engine (`src/schedule_engine/`)
 
-## Error Handling
+- `generator.rs` turns a channel's template into a day of blocks. Show
+  slugs resolve against the library by normalized name matching (exact
+  beats prefix beats substring), and each airing of a show advances one
+  episode deterministically. With `block_duration: "auto"`, blocks chain
+  sized to each file, which makes dead air structurally impossible; bump
+  insertion places one pool item between programs on these chains.
+- `bumps.rs` classifies bump files by show affinity (direct name, configured
+  aliases, and a best-effort acronym) and selects at each junction with a
+  hard rule: a bump affine to a show that is not adjacent never airs there.
+- `executor.rs` is the single authority on "what is playing now": a
+  long-running task that derives the current block per channel from config
+  plus clock, caches generated schedules by day, persists them (with a
+  config-and-library fingerprint) so restarts warm-start instantly, and
+  broadcasts state transitions.
 
-All errors flow through `WhatsOnError`:
+## Web and API layer (`src/web/`)
 
-```rust
-pub enum WhatsOnError {
-    Config(String),
-    Indexing(String),
-    Scheduling(String),
-    Database(sqlx::Error),
-    Io(std::io::Error),
-    FFmpeg(String),
-    // ...
-}
-```
+axum routes split into an open watch surface (guide, schedule, queue reads,
+streaming, Direct Play, health, client downloads) and a mutation surface
+(config edits and apply, queue changes) that an optional
+`management_networks` fence can restrict; accounts are the planned
+mechanism beyond it.
 
-## Async Runtime
+- `api.rs`: channels, schedules, current-playback, health. `/health`
+  carries the build identity, active-viewer count, and library freshness.
+- `queue.rs`: the shared queue (list, enqueue by search or browse, reorder,
+  remove, start, advance) plus a client diagnostics sink.
+- `config_api.rs`: the configuration pipeline: typed GET, validate, save
+  (atomic, re-parsed before replacing, timestamped snapshots kept), and a
+  viewer-guarded apply that restarts the service.
+- `clients.rs`: version-matched native client artifacts, generated
+  `/install.sh` and `/install.ps1` scripts bound to the serving host, and
+  outdated-artifact cleanup. The server only ever offers clients matching its own build.
+- `streaming.rs`: both video paths (below).
+- `websocket.rs`: a `/ws` endpoint over the internal `StateUpdate`
+  broadcast. Clients currently poll the REST API on short intervals
+  instead; the socket remains available for push-based state.
 
-The application uses tokio for async operations:
-- Database I/O
-- File system operations
-- Web server and streaming
-- Schedule executor
+## Streaming
 
-## Testing Strategy
+Browser path (`/api/stream/{channel}`): ffmpeg per request, wrapped in a
+`StreamGuard` that counts toward `active_streams`. A probe picks the mode
+per file: 8-bit H.264 video with stereo AAC audio is copied (transmuxed to
+fragmented MP4); anything else transcodes, VAAPI-accelerated with a
+CPU fallback (bounded by semaphores: two VAAPI slots, three CPU slots).
+Subtitle burn-in routes to the CPU encoder. Channel streams are paced
+slightly above real time so browser buffers stay shallow and connections
+stay open across a block. Queue streams are seekable VOD sessions
+(`?start=T`) that always transcode; the web player manages them over MSE
+with client-side burst refill and self-healing watchdogs.
 
-1. **Unit Tests**: Inline `#[cfg(test)]` blocks in key modules (generator, executor, shared_state, core types, streaming, websocket)
-2. **Test count**: 36 tests, 0 warnings
-3. **Lint enforcement**: `unused_imports = "deny"` in `Cargo.toml`
+Direct Play path (`/api/raw/{channel}`): resolves the channel's current
+block (or the queue head) and range-serves the original file bytes, no
+transcode. The native player opens this URL and seeks by HTTP range.
+Because a Direct Play client's transfers finish long before playback does,
+native clients hold a viewing lease (`POST /api/viewing/{uid}`, renewed
+while playing) that folds into `active_streams`, keeping the status display
+and the deploy guard truthful; untagged consumers still count while bytes
+move.
 
-## Media Streaming
+## Frontend (`src/frontend/`)
 
-### Codec Detection
+One Dioxus component tree serves both clients: routing, the guide, queue,
+config editor, home status panel, and the persistent shell player that
+follows a `#player-slot` element across pages. Data flows over the REST API
+via `reqwest` on short polling intervals.
 
-At stream time, `probe_transcode_needs()` uses ffprobe to check:
-- **Video pixel format**: 10-bit (yuv420p10le) → needs re-encoding
-- **Audio codec**: non-AAC/MP3/Opus → needs transcoding
+The video seam is compile-time: on the web (and plain desktop) the shell
+player drives an HTML `<video>` element and its MSE machinery; under the
+`native_surface` cfg (Linux `native-embed`, Windows `native-player`) the
+`<video>` is not rendered and the same effects drive the native player
+through a platform facade. The desktop binary runs as a client of a central
+server (`--server-url`) or as a self-contained standalone instance for
+development.
 
-### Stream Modes
+## Native player (`src/player/`)
 
-- **Copy mode**: 8-bit H.264 + AAC → `-c copy` (fast, no re-encoding)
-- **Transcode mode**: 10-bit video → libx264 yuv420p; non-AAC → AAC 192k
-- **204 No Content**: returned when media has ended within a block
+- `native.rs` is the facade the UI calls; both platforms expose the same
+  surface (attach, slot tracking, fullscreen state, end-of-file edges,
+  playback position, suspend).
+- Linux (`embed.rs`): libmpv's render API draws into a `GtkGLArea` floated
+  over the webview in the app's own window, tracked to the reported slot
+  rectangle. Rendering never blocks for frame target time (the update
+  callback drives redraws, and frame swaps are reported back for timing).
+  Input over the surface forwards to mpv, which renders the on-screen
+  controller in-frame.
+- Windows (`win.rs`, `mpv.rs`): a bundled mpv subprocess embeds into an
+  input-transparent child window via `--wid`, positioned from the same slot
+  reports with a live DPI scale. One persistent JSON-IPC connection routes
+  commands and observed properties; the UI captures input over the video
+  rectangle and forwards it, and fullscreen is applied by the host window.
+- The on-screen controller is mpv's own `osc.lua`, vendored
+  (`assets/osc/`) and adapted per content type: broadcast channels drop the
+  transport controls that would break wall-clock playback; the queue keeps
+  the full set.
+- Slotless pages suspend playback entirely (the stream closes and the
+  viewing lease ends), and returning to a slot resumes: channels rejoin the
+  wall clock, the queue resumes its saved position.
+- Self-update runs the server's install script, sanity-checks the new
+  binary, and relaunches with a countdown; the Windows installer swaps the
+  running executable aside and the client sweeps leftovers at startup.
 
-## Phase Summary
+## Versioning and releases
 
-### Phase 2: Player Backend — COMPLETE
-- Schedule executor (deterministic "now playing" per channel)
-- Web media streaming via ffmpeg (transmux + selective transcode)
-- WebSocket state broadcasting with channel subscriptions
-- Native player backend: `PlayerBackend` trait + MPV IPC (feature-gated)
-- 36 tests, 0 warnings
+The build identity is `git describe` (`vX.Y.Z` tags), baked in at compile
+time and reported by `/health`, the footer, and artifact names. Every merge
+to main tags the next patch version and publishes a rolling release with
+both client artifacts and the server payload; deploys use a release
+directory with an atomic symlink flip (see `docs/DEPLOYMENT.md`).
 
-### Phase 3: Frontend Rewrite (Dioxus) — COMPLETE
-- Single Rust codebase for web (WASM) and desktop (native)
-- Replaced Askama templates and vanilla JS entirely
-- Automatic codec detection and selective transcoding
-- Video error retry with graceful fallback
+## Error handling, async, testing
 
-### Phase 4: Extended Features
-- EPG data integration
-- Dynamic schedule updates
-- Commercial configuration
-- Frame-accurate stream seeking (re-encode initial GOP)
+Errors flow through a single `WhatsOnError` enum. The runtime is tokio;
+long-running work (executor, indexing, streaming child processes) lives in
+tasks, and ffmpeg children are always reaped. The gate is `ci/check.sh`:
+formatting, clippy with warnings denied, the unit test suite, and the WASM
+build; CI runs the identical script plus release builds of both clients.
 
-## Design Principles
+## Design principles
 
-1. **Type Safety**: Use strong types everywhere, avoid stringly-typed APIs
-2. **Fail Fast**: Validate at boundaries, use Result types
-3. **Explicit Dependencies**: No hidden global state
-4. **Testability**: Design for testing, use traits for mocking
-5. **Performance**: Zero-cost abstractions, efficient data structures
+1. Determinism first: playback state derives from config and clock, never
+   from accumulated mutable state.
+2. Strong types at boundaries; unknown configuration is rejected loudly.
+3. Additive video paths: the browser pipeline and Direct Play coexist
+   behind one UI without degrading either.
+4. The source is never modified: transcoding is a per-request view, and
+   Direct Play serves original bytes.
+5. Config safety is absolute: deploys and restarts cannot lose
+   configuration or the database.

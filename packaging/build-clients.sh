@@ -28,6 +28,39 @@ OUT="$(cd "$OUT" && pwd)"
 MPV_WIN_URL="${MPV_WIN_URL:-https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20260809/mpv-x86_64-20260809-git-dd5d17d328.7z}"
 MPV_WIN_SHA256="${MPV_WIN_SHA256:-fa0dd286b24e9c927203b2a5eaa2e1948891d69eb22e9826120d4ce7fc2bc4c4}"
 
+# Third-party license notices shipped with every artifact: both binaries
+# embed mpv's on-screen-controller script (GPL-2.0-or-later) and ship the
+# Noto emoji icon (Apache-2.0), and the Windows zip also bundles an upstream
+# GPL mpv build whose archive carries no license text of its own.
+write_third_party() {
+    {
+        cat <<'HDR'
+Third-party components
+======================
+
+mpv on-screen controller (osc.lua)
+    Embedded in whatson-desktop; from the mpv project (GPL-2.0-or-later).
+    Source: https://github.com/mpv-player/mpv (player/lua/osc.lua)
+    Local modifications are marked in the file; see assets/osc/ in the
+    whatsOn repository.
+
+Bundled mpv build (Windows artifact only; mpv\mpv.exe, GPL)
+    Build:  https://github.com/shinchiro/mpv-winbuild-cmake
+    Source: https://github.com/mpv-player/mpv
+
+Application icon (whatson.png / whatson.ico)
+    Television emoji from Noto Emoji (Apache License 2.0).
+    Source: https://github.com/googlefonts/noto-emoji
+
+The GNU GPL v2 text follows; the Apache License 2.0 text follows it.
+
+HDR
+        cat assets/osc/LICENSE
+        printf '\n\n'
+        cat assets/icon/LICENSE
+    } > "$1"
+}
+
 # Linux client (embedded native player; links system libmpv)
 if pkg-config --exists mpv 2>/dev/null; then
     echo "--> cargo build --release (linux client)"
@@ -42,8 +75,11 @@ whatsOn native desktop client ($VERSION, linux x86_64)
 Requires: mpv/libmpv (pacman -S mpv | apt install mpv libmpv2).
 Run:      ./whatson-desktop --server-url http://<your-whatson-server>:3000
 Update:   re-run the install line from the server's home page.
+License:  whatsOn is MIT; embedded third-party components are listed in
+          THIRD-PARTY-LICENSES.txt.
 TXT
-    tar czf "$OUT/$NC_NAME" -C "$NC_STAGE" whatson-desktop whatson.png README.txt
+    write_third_party "$NC_STAGE/THIRD-PARTY-LICENSES.txt"
+    tar czf "$OUT/$NC_NAME" -C "$NC_STAGE" whatson-desktop whatson.png README.txt THIRD-PARTY-LICENSES.txt
     rm -rf "$NC_STAGE"
     echo "    built $NC_NAME"
 else
@@ -63,10 +99,13 @@ if command -v cargo-xwin >/dev/null 2>&1; then
 whatsOn native client ($VERSION, windows x86_64)
 
 Requires: WebView2 runtime (present on current Windows 10/11 via Edge).
-Bundled:  mpv (the embedded video player) under mpv\\.
+Bundled:  mpv (the embedded video player, GPL) under mpv\\.
 Run:      whatson-desktop.exe --server-url http://<your-whatson-server>:3000
 Update:   re-run the install line from the server's home page.
+License:  whatsOn is MIT; the bundled mpv and other third-party components
+          are listed in THIRD-PARTY-LICENSES.txt.
 TXT
+    write_third_party "$WC_STAGE/THIRD-PARTY-LICENSES.txt"
     MPV_PARTS=""
     if [ "${SKIP_MPV_BUNDLE:-0}" != "1" ] && command -v 7z >/dev/null 2>&1; then
         MPV_CACHE="${MPV_WIN_CACHE:-$HOME/.cache/whatson-mpv-win}"
@@ -83,7 +122,7 @@ TXT
     else
         echo "    WARNING: mpv bundle skipped (SKIP_MPV_BUNDLE or no 7z): the client will need mpv on PATH"
     fi
-    (cd "$WC_STAGE" && python3 -m zipfile -c "$OUT/$WC_NAME" whatson-desktop.exe whatson.ico README.txt $MPV_PARTS)
+    (cd "$WC_STAGE" && python3 -m zipfile -c "$OUT/$WC_NAME" whatson-desktop.exe whatson.ico README.txt THIRD-PARTY-LICENSES.txt $MPV_PARTS)
     rm -rf "$WC_STAGE"
     echo "    built $WC_NAME"
 else

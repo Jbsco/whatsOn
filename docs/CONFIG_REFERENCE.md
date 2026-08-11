@@ -23,12 +23,13 @@ channels:
     audio_language: "jpn"       # Optional: Preferred audio language (ISO 639-2/3)
     subtitle_language: "eng"    # Optional: Burn-in subtitle language (ISO 639-2/3)
     transcode_resolution: "720p" # Optional: Max height when transcoding (1080p/720p/480p...)
-    commercials:                # Optional: Commercial configuration (parsed, not yet applied)
+    mature: false               # Optional: hidden by the client-side kid-mode filter
+    commercials:                # Optional: bump/commercial pools (see below)
     timing:                     # Optional: Timing settings
 ```
 
 Unknown keys anywhere in the file are rejected with an error naming the
-field — a misspelled key is never silently ignored. YAML forbids tab
+field, a misspelled key is never silently ignored. YAML forbids tab
 characters for indentation; parse errors list the offending lines when the
 file contains tabs.
 
@@ -41,7 +42,7 @@ Different shows each day in fixed time blocks:
 ```yaml
 template:
   type: serialized
-  block_duration: "30m"       # Duration string: s, m, h, d — or "auto"
+  block_duration: "30m"       # Duration string: s, m, h, d, or "auto"
   schedule_start: "07:00"     # Optional: broadcast-day anchor (see below)
   schedule:
     monday: ["show1", "show2"]
@@ -55,26 +56,26 @@ template:
 
 **Show name matching**: schedule entries are slugs matched against your
 library's directory and file names, normalized on both sides (lowercase,
-runs of non-alphanumerics collapse to hyphens) — `some-show` matches a
+runs of non-alphanumerics collapse to hyphens), `some-show` matches a
 `Some Show/` directory. Exact name matches beat prefix matches beat
 substring matches, so `show` selects a `Show/` directory over
 `Show Sequel/` when both exist; use a more specific slug (`show-sequel`)
 to target the latter.
 
 **Episode progression**: every scheduled airing of a show advances one
-episode (path order), across the day and across weeks — computed from
+episode (path order), across the day and across weeks, computed from
 config + date alone, so a server restart never loses the position. When a
 show runs out of episodes it wraps to the first.
 
 **Slot wrapping**: with fixed `block_duration`, slot 0 is the anchor
 (midnight, or `schedule_start` when set) and the day has
 `24h / block_duration` slots. A day list shorter than that wraps back to
-its start — a 36-entry list at 30m covers 18 hours, then replays from the
+its start, a 36-entry list at 30m covers 18 hours, then replays from the
 first entry. `--check-config` reports per-day slot coverage.
 
 **Broadcast-day anchor** (`schedule_start`): interprets the schedule on
 the server's local wall clock with slot 0 at the given time (`"HH:MM"`).
-Hours before the anchor belong to the *previous* day's lineup — e.g. with
+Hours before the anchor belong to the *previous* day's lineup, e.g. with
 `schedule_start: "07:00"`, Monday 03:00 is still Sunday's overnight
 programming, and Monday's list begins at 07:00. Without it, days start at
 UTC midnight.
@@ -94,7 +95,7 @@ template:
   block_duration: "30m"       # or "auto" for gap-free back-to-back playback
 ```
 
-Episodes rotate in path order and continue across days — midnight does not
+Episodes rotate in path order and continue across days, midnight does not
 reset the sequence. `block_duration: "auto"` sizes every block to its
 episode's actual length: no dead air, no commercials needed.
 
@@ -118,7 +119,7 @@ movie doesn't play at the same time every day.
 
 Music channels play audio files with visual accompaniment. There are several approaches:
 
-#### Animal Crossing Style (Scheduled Music)
+#### Time-of-Day Music Rotation
 
 Updates every 30 minutes with different hourly themes:
 
@@ -139,7 +140,7 @@ channels:
           - "ww-06am"    # Wild World 6am theme
           # ... continues
     media_sources:
-      - path: "/media/music/animal-crossing"
+      - path: "/media/music/hourly-themes"
         patterns: ["*.mp3", "*.flac", "*.ogg"]
     commercials:
       strategy: "random"
@@ -222,7 +223,7 @@ channels:
 **Weather Channel Elements**:
 - Background music: VCR Classique, smooth jazz, ambient, vaporwave
 - Weather clips: Local forecasts, radar loops, international weather
-- Interstitials: "Local on the 8s" style updates
+- Interstitials: periodic forecast-update clips
 - Visuals: Could include cityscapes, nature scenes, or generated graphics
 
 ### Audio-Only Channels with Static Visuals
@@ -261,23 +262,22 @@ channels:
 
 **Default behavior** (no fields set): first audio track, no subtitles.
 
-Gracefully ignored if the media lacks the specified track — e.g., AVI
+Gracefully ignored if the media lacks the specified track, e.g., AVI
 files with hardcoded subtitles, or files with only one audio track.
 
 **Web streaming**: the matching audio track is selected, and subtitles are
-burned into the video. Text subs (ASS/SRT) render fully via libass —
+burned into the video. Text subs (ASS/SRT) render fully via libass -
 styling, positioning, fonts; among multiple matching tracks, "Full"/
 "Dialogue" titles are preferred over "Signs"/"Songs". Bitmap subs
-(PGS/VobSub) are overlaid. Subtitle burn-in forces video transcoding:
-VAAPI hardware encoding is used when a render node exists (with a limited
-number of concurrent sessions), falling back to CPU x264. The native MPV
-player selects tracks directly without transcoding.
+(PGS/VobSub) are overlaid. Subtitle burn-in forces video transcoding on
+the CPU encoder (the subtitle filter chain is routed off the hardware
+path). The native player selects tracks directly and never transcodes.
 
 ### Media Sources
 
 ```yaml
 media_sources:
-  - path: "/path/to/media"      # Required: Root directory
+  - path: "/path/to/media"      # Required: directory, single file, or playlist
     recursive: true             # Optional: Scan subdirectories (default: true)
     patterns:                   # Optional: File patterns to match
       - "*.mp4"
@@ -286,63 +286,83 @@ media_sources:
       - "*.mp3"                # For music channels
       - "*.flac"               # Lossless audio
       - "*.ogg"                # Ogg Vorbis
+    exclude:                    # Optional: per-channel path narrowing
+      - "Franchise Reboot"
 ```
 
-### Commercial Configuration
+`path` accepts three forms:
 
-> **Status: parsed but not yet applied.** Commercial insertion is not
-> wired into the schedule executor yet — pools configured here validate
-> and are ignored at playback. On fixed-duration channels, episodes
-> shorter than the block leave dead air until this lands; use
-> `block_duration: "auto"` for gap-free playback in the meantime.
-> `--check-config` flags channels relying on commercials.
+- A directory, scanned with `patterns` (and `recursive`).
+- A single media file, used directly with no scanning.
+- An `.m3u`/`.mpcpl` playlist: the source is scoped to the playlist's
+  entries, matched by file basename beneath the playlist's directory, so a
+  curated subset of a larger library can drive a channel. The playlist
+  file's name (minus extension) also acts as a schedulable show slug.
+
+`exclude` removes any file whose full path contains one of the strings
+(case-insensitive) from this channel's view only; the file stays indexed
+for other channels and the queue.
+
+### Commercial and Bump Configuration
+
+On channels with `block_duration: "auto"`, one item from the pools plays
+between programs. Selection is show-affinity aware: a bump whose filename
+references the upcoming show is preferred at that junction, a bump for the
+outgoing show or a generic bump may play earlier, and a bump referencing
+any other show never airs there. Affinity matches direct names (articles
+stripped), configured aliases, and derived acronyms (the word "to"
+contributes "2"). Fixed-duration blocks do not insert breaks; pools are
+ignored there and `--check-config` warns.
 
 ```yaml
 commercials:
-  strategy: "random"            # Strategy type: random, weighted, themed, sequential
-  pools:                        # Commercial pools
-    - path: "/path/to/ads"
-      weight: 1.0               # For weighted strategy
-      tags: ["vintage", "80s"]  # For themed strategy
+  strategy:                     # Tagged form: type + its fields
+    type: themed
+    theme_tags: ["retro", "station-id"]
+  pools:                        # The files eligible for insertion
+    - path: "/media/bumps"
+      tags: ["retro", "station-id"]
+  show_aliases:                 # Extra names bump filenames may use
+    night-host-coast-to-coast: ["night-host", "nhc2c"]
   deduplication:
-    window: "4h"               # Don't repeat within this window
-    max_repeats: 1             # Max times to repeat in window
+    window: "4h"                # Don't repeat within this window
+    max_repeats: 1              # Max times to repeat in window
   trimming:
-    enabled: true              # Allow trimming commercials
-    max_trim: "30s"           # Maximum trim amount
+    enabled: true               # Allow trimming commercials
+    max_trim: "30s"             # Maximum trim amount
 ```
 
-#### Commercial Strategies
+Strategy variants (tagged):
 
-**Random**: Select randomly from all pools
 ```yaml
-strategy: "random"
+strategy:
+  type: random
 ```
 
-**Weighted**: Select based on pool weights
 ```yaml
-strategy: "weighted"
-pools:
-  - path: "/ads/pool1"
-    weight: 0.7
-  - path: "/ads/pool2"
-    weight: 0.3
+strategy:
+  type: weighted
+  weights:
+    "/media/bumps/pool-a": 0.7
+    "/media/bumps/pool-b": 0.3
 ```
 
-**Themed**: Select based on tags
 ```yaml
-strategy: "themed"
-pools:
-  - path: "/ads/vintage"
-    tags: ["vintage", "80s", "90s"]
+strategy:
+  type: themed
+  theme_tags: ["retro", "station-id"]
 ```
 
-**Sequential**: Play in order from specific pool
 ```yaml
-strategy: "sequential"
-pools:
-  - path: "/ads/intro-sequence"
+strategy:
+  type: sequential
+  pool_id: "intro-sequence"
 ```
+
+`pools` and `show_aliases` drive the auto-chain insertion described above.
+The `strategy`, `deduplication`, and `trimming` fields are parsed and
+validated but do not change auto-chain bump selection today; they feed the
+gap-filler machinery, which is not part of the playback path.
 
 ### Timing Configuration
 
@@ -367,7 +387,7 @@ Throughout the configuration, durations use the format:
 - `"2h"` - 2 hours
 
 `block_duration` additionally accepts `"auto"`: each block takes its
-media's actual duration — episodes play back-to-back with no dead air.
+media's actual duration, episodes play back-to-back with no dead air.
 
 ## Application Settings
 
@@ -378,7 +398,16 @@ app:
   time_sync: true              # Enable NTP sync
   ntp_server: "pool.ntp.org"
   check_interval: 60           # Seconds between schedule checks
+  queue_audio_language: "jpn"  # Optional: queue default audio track
+  queue_subtitle_language: "eng"  # Optional: queue default subtitles
+  # management_networks:       # Optional fence for the mutating API
+  #   - "192.168.1.0/24"       # (config edits, apply, queue changes).
+  #   - "10.8.0.5"             # Empty/absent = off. Loopback always
+                               # passes; watching is never fenced.
 ```
+
+The ad-hoc queue has no channel configuration, so `queue_audio_language`
+and `queue_subtitle_language` supply its default track selection.
 
 ## Global Media Paths
 
@@ -390,33 +419,36 @@ media_paths:
 
 These paths are searched for media if not found in channel-specific sources.
 
-## Complete Example: Classic 80s Anime Channel
+## Complete Example: Weekday Serial Channel
 
 ```yaml
 channels:
-  - id: "80s-anime"
-    name: "Classic Anime Hour"
+  - id: "weekday-serials"
+    name: "Weekday Serials"
+    audio_language: "jpn"
+    subtitle_language: "eng"
     template:
       type: serialized
       block_duration: "30m"
       schedule:
-        monday: ["urusei-yatsura", "lupin-iii"]
-        tuesday: ["ranma-1-2", "maison-ikkoku"]
-        wednesday: ["city-hunter", "fist-of-north-star"]
-        thursday: ["kimagure-orange-road", "touch"]
-        friday: ["bubblegum-crisis", "gunbuster"]
-        saturday: ["project-a-ko", "dirty-pair"]
-        sunday: ["macross", "patlabor"]
+        monday: ["space-opera", "mecha-serial"]
+        tuesday: ["detective-drama", "adventure-serial"]
+        wednesday: ["sitcom-a", "sitcom-b"]
+        thursday: ["quiz-show", "panel-show"]
+        friday: ["sketch-comedy", "cooking-show"]
+        saturday: ["cartoon-block-a", "cartoon-block-b"]
+        sunday: ["nature-documentary", "music-videos"]
     media_sources:
-      - path: "/media/anime/80s-classics"
+      - path: "/media/shows"
         recursive: true
         patterns: ["*.mp4", "*.mkv", "*.avi"]
     commercials:
-      strategy: "themed"
+      strategy:
+        type: themed
+        theme_tags: ["retro", "station-id"]
       pools:
-        - path: "/media/commercials/anime-80s"
-          weight: 1.0
-          tags: ["anime", "80s", "japanese", "vintage"]
+        - path: "/media/bumps"
+          tags: ["retro", "station-id"]
       deduplication:
         window: "4h"
         max_repeats: 1
@@ -438,6 +470,8 @@ app:
 
 ## Complete Example: Goncharov (1973) Channel
 
+One film on repeat, with themed interstitials between showings:
+
 ```yaml
 channels:
   - id: "goncharov-channel"
@@ -449,12 +483,12 @@ channels:
       - path: "/media/movies/goncharov-1973"
         patterns: ["*.mkv", "*.mp4"]
     commercials:
-      strategy: "themed"
+      strategy:
+        type: themed
+        theme_tags: ["vintage", "intermission"]
       pools:
-        - path: "/media/commercials/70s-italy"
-          tags: ["italian", "gangster", "70s", "vintage"]
-        - path: "/media/interstitials/matteo-jwhj-2312"
-          tags: ["matteo", "jwhj2312", "fan-theory"]
+        - path: "/media/interstitials/vintage"
+          tags: ["vintage", "intermission"]
       deduplication:
         window: "24h"
         max_repeats: 0
@@ -465,35 +499,34 @@ channels:
       allow_clip: false
 ```
 
-## Complete Example: British Comedy Channel
+## Complete Example: Comedy Block
 
 ```yaml
 channels:
-  - id: "brit-comedy"
-    name: "British Comedy Hour"
+  - id: "comedy-block"
+    name: "Comedy Block"
     template:
       type: serialized
       block_duration: "30m"
       schedule:
-        monday: ["the-it-crowd", "peep-show"]
-        tuesday: ["black-books", "spaced"]
-        wednesday: ["garth-marenghi", "look-around-you"]
-        thursday: ["mighty-boosh", "nathan-barley"]
-        friday: ["brass-eye", "jam"]
-        saturday: ["blackadder", "fawlty-towers"]
-        sunday: ["monty-python", "the-young-ones"]
+        monday: ["sitcom-a", "sketch-comedy"]
+        tuesday: ["sitcom-b", "panel-show"]
+        wednesday: ["mockumentary", "quiz-show"]
+        thursday: ["sitcom-a", "panel-show"]
+        friday: ["sketch-comedy", "mockumentary"]
+        saturday: ["sitcom-b", "quiz-show"]
+        sunday: ["sitcom-a", "sitcom-b"]
     media_sources:
-      - path: "/media/tv/british"
+      - path: "/media/comedy"
         recursive: true
     commercials:
-      strategy: "weighted"
+      strategy:
+        type: random
       pools:
-        - path: "/media/commercials/uk-vintage"
-          weight: 0.8
-          tags: ["british", "uk", "vintage"]
-        - path: "/media/commercials/bbc-promos"
-          weight: 0.2
-          tags: ["bbc", "promo"]
+        - path: "/media/bumps/vintage"
+          tags: ["vintage"]
+        - path: "/media/bumps/promos"
+          tags: ["promo"]
 ```
 
 ## Media Organization Best Practices
@@ -504,12 +537,12 @@ For best results, organize your media like this:
 /media/
 ├── anime/
 │   ├── 80s-classics/
-│   │   ├── urusei-yatsura/
-│   │   ├── lupin-iii/
+│   │   ├── space-opera/
+│   │   ├── detective-drama/
 │   │   └── ranma-1-2/
 │   ├── 90s-classics/
 │   │   ├── some-show/
-│   │   └── evangelion/
+│   │   └── mecha-serial/
 │   └── ovas/
 ├── movies/
 │   ├── cult/
@@ -517,11 +550,11 @@ For best results, organize your media like this:
 │   └── classics/
 ├── tv/
 │   ├── british/
-│   │   ├── it-crowd/
-│   │   └── mighty-boosh/
+│   │   ├── sitcom-a/
+│   │   └── sketch-comedy/
 │   └── american/
 ├── music/
-│   ├── animal-crossing/
+│   ├── hourly-themes/
 │   ├── vcr-classique/
 │   └── smooth-jazz/
 ├── commercials/
@@ -551,7 +584,7 @@ Validate a config without starting the server:
 whatson --config config/channels.yaml --check-config
 ```
 
-Parsing is strict — these are hard errors:
+Parsing is strict, these are hard errors:
 
 1. **Missing required fields**: `id`, `name`, `template`, `media_sources`
 2. **Unknown/misspelled keys**: rejected with the field name and the list of expected keys
@@ -562,8 +595,8 @@ Parsing is strict — these are hard errors:
 `--check-config` additionally warns about conditions that parse but likely
 misbehave: media source paths that don't exist on this host, duplicate
 channel ids, empty day lists, partial slot coverage (day list shorter than
-the day), and channels relying on the not-yet-implemented commercial
-insertion.
+the day), and channels whose commercial pools cannot take effect (pools
+only insert on `block_duration: "auto"` chains).
 
 Use `cargo run -- --index-only` to test media scanning against the config.
 
@@ -581,10 +614,10 @@ Use `cargo run -- --index-only` to test media scanning against the config.
 
 ### Music
 - Use precise trimming (`max_trim: "5s"`) for seamless audio loops
-- Schedule music that changes by time of day (Animal Crossing style)
+- Schedule music that rotates by time of day
 - Consider different pools for different moods/times
 
 ### Weather Channel
 - Use "relaxed" timing for ambient background content
 - Layer weather clips over continuous music
-- Include "Local on the 8s" style updates via commercial pools
+- Include periodic forecast-update clips via commercial pools
