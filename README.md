@@ -2,8 +2,8 @@
 
 A television broadcast station emulator: point it at a local media library
 and it runs channels you program yourself, the way a TV station would, with a
-program guide, a browser client, and native desktop clients that play the
-original files.
+program guide, a browser client, and native desktop clients that play at
+original quality.
 
 whatsOn turns a carefully kept library into a broadcast-style experience
 without getting in the library's way: files are never renamed, moved, or
