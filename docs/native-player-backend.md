@@ -1,8 +1,9 @@
 # whatsOn Native Player — Backend & Embedding Selection
 
-This records the outcome of the video-backend and embedding investigation called
-for in `native-app-plan.md`. It selects how the native desktop client decodes and
-displays video, behind the backend-agnostic player seam. Tracks #132.
+This records the outcome of the video-backend and embedding investigation for
+the native desktop client: how it decodes and displays video, behind the
+backend-agnostic player seam. The as-built architecture is described in
+`ARCHITECTURE.md`; this document keeps the selection rationale. Tracks #132.
 
 ## Decision
 
