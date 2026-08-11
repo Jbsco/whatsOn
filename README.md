@@ -189,7 +189,8 @@ standalone instance, which is useful for development.
 
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) covers the design in depth;
 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) covers releases, deploys, and client
-distribution.
+distribution; [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) separates
+media defects from pipeline bugs when playback misbehaves.
 
 ## Development
 
