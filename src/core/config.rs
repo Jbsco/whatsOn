@@ -417,7 +417,7 @@ channels:
       pools:
         - path: "/bumps"
       show_aliases:
-        athf: ["aqua-teen"]
+        bthf: ["beta-team"]
   - id: "rt2"
     name: "RT2"
     template:

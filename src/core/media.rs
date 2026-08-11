@@ -124,7 +124,7 @@ pub struct MediaSource {
     /// Per-channel path narrowing: a file whose FULL PATH contains any of
     /// these strings (case-insensitive) is excluded from THIS channel's view
     /// of the source. The file stays indexed and available to other channels
-    /// and the queue — e.g. exclude "Trigun Stampede" so a franchise dir's
+    /// and the queue, e.g. exclude "Franchise Reboot" so a franchise dir's
     /// modern entries never air on a retro channel.
     #[serde(default)]
     pub exclude: Vec<String>,

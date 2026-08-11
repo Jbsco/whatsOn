@@ -283,7 +283,7 @@ pub struct CommercialConfig {
     pub deduplication: DedupConfig,
     /// Show-affinity aliases for bump matching: normalized show key →
     /// extra names/acronyms that mark a bump as referencing that show
-    /// (e.g. "space-ghost-coast-to-coast": ["space-ghost", "sgc2c"]).
+    /// (e.g. "night-host-coast-to-coast": ["night-host", "nhc2c"]).
     #[serde(default)]
     pub show_aliases: HashMap<String, Vec<String>>,
     /// Trimming settings

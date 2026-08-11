@@ -1396,11 +1396,11 @@ mod tests {
     fn test_source_exclude_narrows_channel_view() {
         // The franchise dir contains classic episodes AND a modern series;
         // the exclude keeps the modern one off this channel entirely.
-        let mut channel = make_serialized_channel(vec![(Weekday::Sunday, vec!["trigun"])]);
-        channel.media_sources[0].exclude = vec!["Trigun Stampede".to_string()];
+        let mut channel = make_serialized_channel(vec![(Weekday::Sunday, vec!["some-show"])]);
+        channel.media_sources[0].exclude = vec!["Some Show Reboot".to_string()];
         let media = vec![
-            make_episode_at("/test/media/trigun/trigun.01.avi", 1400),
-            make_episode_at("/test/media/trigun/Trigun Stampede/ep1.mkv", 1400),
+            make_episode_at("/test/media/some-show/some-show.01.avi", 1400),
+            make_episode_at("/test/media/some-show/Some Show Reboot/ep1.mkv", 1400),
         ];
         let generator = ScheduleGenerator::new(vec![channel], media);
         let start = Utc.with_ymd_and_hms(2026, 2, 8, 0, 0, 0).unwrap(); // Sunday
@@ -1408,11 +1408,9 @@ mod tests {
             .generate_day_schedule(&ChannelId::new("test-serialized"), start)
             .unwrap();
         assert!(!blocks.is_empty());
-        assert!(blocks.iter().all(|b| !b
-            .primary_media
-            .path
-            .to_string_lossy()
-            .contains("Stampede")));
+        assert!(blocks
+            .iter()
+            .all(|b| !b.primary_media.path.to_string_lossy().contains("Reboot")));
     }
 
     #[test]

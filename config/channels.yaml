@@ -7,14 +7,14 @@
 #
 # YAML notes:
 #   - Templates use the tagged form: `type: serialized|marathon|movies`
-#   - Indent with SPACES only — YAML forbids tabs (parse errors list the
+#   - Indent with SPACES only, YAML forbids tabs (parse errors list the
 #     offending lines)
 #   - Unknown or misspelled keys are rejected, never silently ignored
 #
 # Schedule entries are show SLUGS matched against directory and file names,
 # normalized on both sides: "some-show" matches "Some Show/". Exact
 # names beat prefixes beat substrings ("show" picks "Show/" over
-# "Show Sequel/" — use "show-sequel" to target the latter). Every airing
+# "Show Sequel/", use "show-sequel" to target the latter). Every airing
 # of a show advances one episode, across days and weeks.
 #
 # Audio/subtitle track selection (optional, per-channel):
@@ -23,13 +23,14 @@
 #   Default: first audio track, no subtitles. Ignored if the track is absent.
 
 channels:
-  # A full broadcast-day channel: programming blocks sweep through the day,
+  # A broadcast-day channel: programming blocks sweep through the day,
   # anchored to a 7 AM sign-on (schedule_start). Slots are 30 minutes;
   # hours before 07:00 play the PREVIOUS day's overnight lineup. Monday
-  # lists 36 slots (07:00 -> 01:00); the remaining overnight slots wrap
-  # back to the start of the list — early-morning reruns.
+  # lists twelve slots (07:00 -> 13:00); the remaining slots of the day
+  # wrap back to the start of the list, early-morning reruns. A full
+  # 24-hour lineup at 30m blocks is 48 slots.
   - id: "main"
-    name: "Channel 2"
+    name: "Channel 1"
     audio_language: "jpn"
     subtitle_language: "eng"
     template:
@@ -38,152 +39,102 @@ channels:
       schedule_start: "07:00"
       schedule:
         monday:
-          # Early AM children's programming (07:00-11:30)
-          - "garfield"
-          - "pete-the-cat"
-          - "magic-schoolbus"
-          - "reading-rainbow"
-          - "mr-rogers"
-          - "blues-clues"
-          - "sesame-st"
-          - "eurekas-castle"
-          - "animaniacs"
-          # Mid-day (11:30-14:00)
-          - "pinky-brain"
-          - "freakazoid"
-          - "captain-underpants"
-          - "spongebob"
-          - "space-ghost"
-          # After school (14:00-18:00)
-          - "reboot"
-          - "some-show"
-          - "cardcaptor-sakura"
-          - "steven-universe"
-          - "steven-universe"
-          - "adventure-time"
-          - "adventure-time"
-          - "one-piece"
-          # Evening (18:00-21:30)
-          - "other-show"
-          - "show"
-          - "tenchi"
-          - "outlaw-star"
-          - "futurama"
-          - "king-hill"
-          - "simpsons"
-          # Late night (21:30-01:00)
-          - "harvey-birdman"
-          - "sealab"
-          - "venture-bros"
-          - "cowboy-bebop"
-          - "trigun"
-          - "fushigi-yugi"
-          - "city-hunter"
+          # Morning (07:00-10:00)
+          - "morning-cartoon-a"
+          - "morning-cartoon-b"
+          - "puppet-show"
+          - "science-club"
+          - "quiz-show"
+          - "cooking-show"
+          # Midday and after school (10:00-12:00)
+          - "adventure-serial"
+          - "mecha-serial"
+          - "space-opera"
+          - "detective-drama"
+          # Evening (12:00-13:00)
+          - "sitcom-a"
+          - "sketch-comedy"
         tuesday:
-          - "garfield"
-          - "magic-schoolbus"
-          - "blues-clues"
-          - "animaniacs"
-          - "spongebob"
-          - "some-show"
-          - "other-show"
-          - "futurama"
-          - "simpsons"
-          - "cowboy-bebop"
+          - "morning-cartoon-b"
+          - "science-club"
+          - "quiz-show"
+          - "adventure-serial"
+          - "space-opera"
+          - "sitcom-b"
         wednesday:
-          - "pete-the-cat"
-          - "reading-rainbow"
-          - "sesame-st"
-          - "freakazoid"
-          - "reboot"
-          - "cardcaptor-sakura"
-          - "show"
-          - "king-hill"
-          - "venture-bros"
-          - "trigun"
+          - "morning-cartoon-a"
+          - "puppet-show"
+          - "cooking-show"
+          - "mecha-serial"
+          - "detective-drama"
+          - "sketch-comedy"
         thursday:
-          - "garfield"
-          - "mr-rogers"
-          - "eurekas-castle"
-          - "pinky-brain"
-          - "space-ghost"
-          - "steven-universe"
-          - "tenchi"
-          - "harvey-birdman"
-          - "sealab"
-          - "fushigi-yugi"
+          - "morning-cartoon-b"
+          - "science-club"
+          - "adventure-serial"
+          - "space-opera"
+          - "sitcom-a"
+          - "panel-show"
         friday:
-          - "magic-schoolbus"
-          - "blues-clues"
-          - "animaniacs"
-          - "captain-underpants"
-          - "powerpuff-girls"
-          - "ed-edd-eddy"
-          - "dexters-lab"
-          - "johnny-bravo"
-          - "seinfeld"
-          - "archer"
+          - "morning-cartoon-a"
+          - "quiz-show"
+          - "mecha-serial"
+          - "detective-drama"
+          - "sitcom-b"
+          - "late-movie-intro"
         saturday:
-          - "sonic"
-          - "tiny-toons"
-          - "x-men"
-          - "power-rangers"
-          - "teen-titans-go"
-          - "cartoon-theater"
+          - "cartoon-block-a"
+          - "cartoon-block-b"
           - "music-videos"
-          - "space-dandy"
-          - "ranma"
-          - "urusei-yatsura"
-          - "utena"
-          - "escaflowne"
+          - "space-opera"
+          - "mecha-serial"
+          - "panel-show"
         sunday:
-          - "polar-bear-cafe"
-          - "aria"
-          - "azumanga-daioh"
-          - "lupin-iii"
-          - "ghibli-film"
+          - "nature-documentary"
           - "music-videos"
-          - "mighty-boosh"
-          - "it-crowd"
-          - "black-books"
-          - "dr-who"
-          - "show-four"
-          - "slayers"
+          - "sitcom-a"
+          - "sitcom-b"
+          - "sketch-comedy"
+          - "detective-drama"
     media_sources:
       - path: "/media"
         recursive: true
-    # NOTE: commercial insertion is parsed but not implemented yet — with
-    # fixed 30m blocks, episodes shorter than the block leave dead air.
-    # Use block_duration: "auto" for gap-free playback in the meantime.
+        # Optional per-channel narrowing: any file whose full path contains
+        # one of these strings (case-insensitive) is excluded from THIS
+        # channel's view; it stays indexed for other channels and the queue.
+        # exclude: ["Franchise Reboot"]
+    # Bump/commercial insertion plays one pool item between programs on
+    # auto-duration chains. Fixed-duration blocks do not gap-fill, so
+    # prefer block_duration: "auto" for gap-free playback with bumps.
     commercials:
       strategy:
         type: themed
-        theme_tags: ["anime", "90s", "japanese"]
+        theme_tags: ["retro", "station-id"]
       pools:
-        - path: "/media/commercials/anime-90s"
-          tags: ["anime", "90s", "japanese"]
+        - path: "/media/bumps"
+          tags: ["retro", "station-id"]
       deduplication:
         window: "6h"
         max_repeats: 0
 
   # Classic serialized channel: two shows per weekday, UTC-midnight days
-  - id: "80s-anime"
-    name: "Classic Anime Hour"
+  - id: "double-feature"
+    name: "Double Feature"
     audio_language: "jpn"
     subtitle_language: "eng"
     template:
       type: serialized
       block_duration: "30m"
       schedule:
-        monday: ["urusei-yatsura", "lupin-iii"]
-        tuesday: ["ranma", "maison-ikkoku"]
-        wednesday: ["city-hunter", "fist-of-north-star"]
-        thursday: ["kimagure-orange-road", "touch"]
-        friday: ["bubblegum-crisis", "gunbuster"]
-        saturday: ["project-a-ko", "dirty-pair"]
-        sunday: ["macross", "patlabor"]
+        monday: ["space-opera", "mecha-serial"]
+        tuesday: ["detective-drama", "adventure-serial"]
+        wednesday: ["sitcom-a", "sitcom-b"]
+        thursday: ["quiz-show", "panel-show"]
+        friday: ["sketch-comedy", "cooking-show"]
+        saturday: ["cartoon-block-a", "cartoon-block-b"]
+        sunday: ["nature-documentary", "music-videos"]
     media_sources:
-      - path: "/media/anime/80s-classics"
+      - path: "/media/shows"
         recursive: true
         patterns: ["*.mp4", "*.mkv", "*.avi"]
     timing:
@@ -192,29 +143,30 @@ channels:
       allow_clip: true
 
   # Marathon channel: sequential episodes, gap-free auto duration,
-  # progression continues across days
-  - id: "ova-marathon"
-    name: "OVA Collection"
-    audio_language: "jpn"
-    subtitle_language: "eng"
+  # progression continues across days. `order: listed` follows the
+  # media_sources list order; the default `rotate` uses a path-sorted pool
+  # with a per-day starting offset.
+  - id: "shorts-marathon"
+    name: "Shorts Marathon"
     template:
       type: marathon
       block_duration: "auto"
+      order: listed
     media_sources:
-      - path: "/media/anime/ovas"
+      - path: "/media/shorts"
         recursive: true
 
   # Movies channel: variable-length features within a duration window,
   # rotating by slot and day
-  - id: "cult-movies"
-    name: "Cult Cinema"
+  - id: "late-movies"
+    name: "Late Movies"
     transcode_resolution: "720p"
     template:
       type: movies
       min_duration: "85m"
       max_duration: "120m"
     media_sources:
-      - path: "/media/movies/cult"
+      - path: "/media/movies"
         recursive: false
 
 # Application settings (all optional; defaults shown)
@@ -224,9 +176,12 @@ app:
   time_sync: true
   ntp_server: "pool.ntp.org"
   check_interval: 60
+  # Default track languages for the ad-hoc queue (it has no channel config):
+  # queue_audio_language: "jpn"
+  # queue_subtitle_language: "eng"
   # OPTIONAL management-network fence: networks from which the mutating
   # API (config edits, apply, queue changes) is reachable at all.
-  # Empty/absent = off (the norm — account auth is the preferred
+  # Empty/absent = off (the norm, account auth is the preferred
   # mechanism; see #70). Loopback always passes; viewing is never fenced.
   # management_networks:
   #   - "192.168.1.0/24"   # example LAN
