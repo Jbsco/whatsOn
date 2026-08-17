@@ -1151,6 +1151,50 @@ pub fn Queue() -> Element {
     let mut status = use_signal(String::new);
     // uid of the pending item currently being dragged (for reorder)
     let mut dragged = use_signal(|| Option::<u64>::None);
+
+    // #205: the actual playhead for the now-playing row. The server's
+    // offset_seconds is a wall-clock tune-in estimate (it counts through
+    // pauses and ignores seeks, since the queue playhead is client-owned);
+    // the row shows the player's truth while THIS client plays the queue,
+    // and duration-only otherwise.
+    let shell_state = use_context::<Signal<ShellPlayerState>>();
+    let mut live_pos = use_signal(|| Option::<i64>::None);
+    use_future(move || async move {
+        loop {
+            let playing_queue = shell_state.read().channel.as_deref() == Some("queue");
+            let pos: Option<i64> = if !playing_queue {
+                None
+            } else {
+                #[cfg(all(feature = "desktop", native_surface))]
+                {
+                    if crate::player::native::suspended() {
+                        None
+                    } else {
+                        Some(crate::player::native::position_secs() as i64)
+                    }
+                }
+                #[cfg(not(all(feature = "desktop", native_surface)))]
+                {
+                    // Web (and plain desktop): the video element owns the
+                    // playhead; read it once per tick. Paused shows a frozen
+                    // position, which is the point.
+                    let mut ev = document::eval(&format!(
+                        "var v=document.getElementById('{}'); dioxus.send((v&&v._channelId==='queue')?v.currentTime:null);",
+                        crate::frontend::components::shell_player::SHELL_VIDEO_ID
+                    ));
+                    ev.recv::<serde_json::Value>()
+                        .await
+                        .ok()
+                        .and_then(|v| v.as_f64())
+                        .map(|f| f as i64)
+                }
+            };
+            if *live_pos.peek() != pos {
+                live_pos.set(pos);
+            }
+            platform::sleep_secs(1).await;
+        }
+    });
     // Picker mode: false = browse the server media dirs (default), true = search
     let mut show_search = use_signal(|| false);
     // Current directory in the file browser (None = the media roots)
@@ -1589,7 +1633,11 @@ pub fn Queue() -> Element {
                                             div { class: "np-title", "{cur.title}" }
                                             span {
                                                 class: "np-time",
-                                                "{format_hms(cur.offset_seconds)} / {format_hms(cur.duration_seconds)}"
+                                                if let Some(p) = live_pos() {
+                                                    "{format_hms(p)} / {format_hms(cur.duration_seconds)}"
+                                                } else {
+                                                    "{format_hms(cur.duration_seconds)}"
+                                                }
                                             }
                                             button {
                                                 class: "btn btn-small btn-danger",
