@@ -44,6 +44,10 @@ pub struct ScheduleGenerator {
     bump_affinity: std::cell::RefCell<
         std::collections::HashMap<String, std::sync::Arc<Vec<std::collections::HashSet<String>>>>,
     >,
+    /// Mean episode seconds per (channel id, show slug) — feeds the auto-chain
+    /// wrap estimate, which would otherwise rescan the library per lineup
+    /// entry per block (O(blocks × entries × library)).
+    show_mean_secs: std::cell::RefCell<std::collections::HashMap<(String, String), i64>>,
 }
 
 impl ScheduleGenerator {
@@ -136,6 +140,7 @@ impl ScheduleGenerator {
             playlist_orders,
             basename_index,
             bump_affinity: std::cell::RefCell::new(std::collections::HashMap::new()),
+            show_mean_secs: std::cell::RefCell::new(std::collections::HashMap::new()),
         }
     }
 
@@ -516,7 +521,15 @@ impl ScheduleGenerator {
 
                 // Airing ordinal: every scheduled airing of this show advances
                 // one episode, week over week, computed from config + date alone.
-                let airing = airing_ordinal(schedule, show_name, airing_date, entry_index);
+                // Fixed grids count configured entries only, so overnight wraps
+                // of the lineup replay the same episodes (early-morning reruns).
+                // Auto chains wrap the lineup all day; there each wrap is a new
+                // airing, so the ordinal must count wraps too.
+                let airing = if is_auto {
+                    self.auto_airing_ordinal(channel, schedule, show_name, airing_date, slot_index)
+                } else {
+                    airing_ordinal(schedule, show_name, airing_date, entry_index)
+                };
                 self.find_media_by_show(channel, show_name, airing)
             }
             ScheduleTemplate::Marathon { .. } => {
@@ -708,6 +721,87 @@ impl ScheduleGenerator {
         Ok(episodes[airing % episodes.len()].clone())
     }
 
+    /// Mean episode length for a show on this channel, in seconds. Feeds the
+    /// wrap estimate below; playlist pseudo-shows measure their playlist
+    /// entries. An unresolvable show falls back to 30 minutes so one bad slug
+    /// cannot zero a lineup's wrap length. Memoized per (channel, show).
+    fn mean_episode_secs(&self, channel: &Channel, show_name: &str) -> i64 {
+        let key = (channel.id.0.clone(), show_name.to_string());
+        if let Some(secs) = self.show_mean_secs.borrow().get(&key) {
+            return *secs;
+        }
+        let eps = self
+            .playlist_show_episodes(channel, show_name)
+            .unwrap_or_else(|| self.show_episodes(channel, show_name));
+        let secs = if eps.is_empty() {
+            1800
+        } else {
+            let total: i64 = eps.iter().map(|m| m.duration.num_seconds()).sum();
+            (total / eps.len() as i64).max(30)
+        };
+        self.show_mean_secs.borrow_mut().insert(key, secs);
+        secs
+    }
+
+    /// Wrap-aware airing ordinal for AUTO serialized chains. The day's lineup
+    /// wraps back to back all day, and every wrap is a fresh airing (unlike
+    /// fixed grids, whose overnight wraps are reruns). Within the day the
+    /// count is exact from slot_index; prior days are estimated from mean
+    /// episode durations, the same way find_next_episode strides marathons:
+    /// wraps per day = ceil(86400 / lineup seconds). The estimate makes day
+    /// boundaries approximate (a boundary can skip or repeat about one
+    /// episode as durations drift; bump time is not modeled) but keeps
+    /// generation stateless: same config + date + library, same schedule.
+    fn auto_airing_ordinal(
+        &self,
+        channel: &Channel,
+        schedule: &std::collections::HashMap<Weekday, Vec<String>>,
+        show_name: &str,
+        date: chrono::NaiveDate,
+        slot_index: usize,
+    ) -> usize {
+        use chrono::Datelike;
+
+        // Estimated airings of this show on one weekday: wraps of that day's
+        // lineup times its occurrences per wrap.
+        let est_day = |wd: &Weekday| -> usize {
+            let Some(day) = schedule.get(wd) else {
+                return 0;
+            };
+            let occurrences = day.iter().filter(|s| s.as_str() == show_name).count();
+            if occurrences == 0 {
+                return 0;
+            }
+            let wrap_secs: i64 = day
+                .iter()
+                .map(|s| self.mean_episode_secs(channel, s))
+                .sum::<i64>()
+                .max(30);
+            let wraps = ((86_400 + wrap_secs - 1) / wrap_secs).max(1) as usize;
+            wraps * occurrences
+        };
+
+        let today_pos = date.weekday().num_days_from_monday() as usize;
+        let day = match schedule.get(&WEEK[today_pos]) {
+            Some(d) if !d.is_empty() => d,
+            _ => return 0,
+        };
+        let entry_index = slot_index % day.len();
+        let per_wrap = day.iter().filter(|s| s.as_str() == show_name).count();
+        let today = (slot_index / day.len()) * per_wrap
+            + day[..entry_index]
+                .iter()
+                .filter(|s| s.as_str() == show_name)
+                .count();
+
+        let weekly: usize = WEEK.iter().map(est_day).sum();
+        let prior_days: usize = WEEK[..today_pos].iter().map(est_day).sum();
+
+        // Monday-anchored week ordinal, matching airing_ordinal.
+        let week_ordinal = (day_ordinal(date) - today_pos) / 7;
+        week_ordinal * weekly + prior_days + today
+    }
+
     /// Collect all episodes matching a show name, best match rank only.
     ///
     /// Schedule entries are slugs ("some-show"); on-disk names are free-form
@@ -849,6 +943,17 @@ impl ScheduleGenerator {
     }
 }
 
+/// Monday-first week, the ordering airing math anchors to.
+const WEEK: [Weekday; 7] = [
+    Weekday::Monday,
+    Weekday::Tuesday,
+    Weekday::Wednesday,
+    Weekday::Thursday,
+    Weekday::Friday,
+    Weekday::Saturday,
+    Weekday::Sunday,
+];
+
 /// Days since the common era, as a rotation seed. Deterministic from the date.
 fn day_ordinal(date: chrono::NaiveDate) -> usize {
     use chrono::Datelike;
@@ -886,16 +991,6 @@ fn airing_ordinal(
     entry_index: usize,
 ) -> usize {
     use chrono::Datelike;
-
-    const WEEK: [Weekday; 7] = [
-        Weekday::Monday,
-        Weekday::Tuesday,
-        Weekday::Wednesday,
-        Weekday::Thursday,
-        Weekday::Friday,
-        Weekday::Saturday,
-        Weekday::Sunday,
-    ];
 
     let weekly: usize = WEEK
         .iter()
@@ -1523,6 +1618,110 @@ mod tests {
             "week 2 should air the episode after {}",
             eps[e1]
         );
+    }
+
+    /// Auto chains wrap the lineup all day; every wrap must advance each
+    /// show one episode (#210). Fixture: 3 shows, 5 episodes each, all
+    /// 1800 s, so one wrap is exactly 5400 s and the day is exactly 16
+    /// wraps of 48 blocks.
+    fn wrap_fixture() -> (Vec<(Weekday, Vec<&'static str>)>, Vec<MediaItem>) {
+        let lineup = vec![
+            (Weekday::Sunday, vec!["show-a", "show-b", "show-c"]),
+            (Weekday::Monday, vec!["show-a", "show-b", "show-c"]),
+        ];
+        let mut media = Vec::new();
+        for show in ["Show A", "Show B", "Show C"] {
+            for ep in 1..=5 {
+                media.push(make_episode_at(
+                    &format!("/test/media/{show}/{show} - 0{ep}.mkv"),
+                    1800,
+                ));
+            }
+        }
+        (lineup, media)
+    }
+
+    fn wrap_ep_of(b: &ScheduleBlock) -> usize {
+        let p = b.primary_media.path.to_string_lossy().to_string();
+        (1..=5)
+            .position(|e| p.contains(&format!("- 0{e}.mkv")))
+            .unwrap()
+    }
+
+    #[test]
+    fn test_auto_serialized_wraps_advance_episodes() {
+        let (lineup, media) = wrap_fixture();
+        let channel = make_auto_serialized(lineup, false);
+        let generator = ScheduleGenerator::new(vec![channel], media);
+        let start = Utc.with_ymd_and_hms(2026, 2, 8, 0, 0, 0).unwrap(); // Sunday
+        let blocks = generator
+            .generate_day_schedule(&ChannelId::new("test-serialized"), start)
+            .unwrap();
+
+        assert_eq!(blocks.len(), 48, "16 exact wraps of a 3-entry lineup");
+        // Consecutive airings of the same show sit 3 blocks apart; each must
+        // be the next episode, for every show, across several wraps.
+        for slot in 0..9 {
+            let this = wrap_ep_of(&blocks[slot]);
+            let next = wrap_ep_of(&blocks[slot + 3]);
+            assert_eq!(
+                next,
+                (this + 1) % 5,
+                "slot {} airs episode {}, the next airing must advance",
+                slot,
+                this + 1
+            );
+        }
+    }
+
+    #[test]
+    fn test_auto_serialized_continues_across_days() {
+        let (lineup, media) = wrap_fixture();
+        let channel = make_auto_serialized(lineup, false);
+        let generator = ScheduleGenerator::new(vec![channel], media);
+        let id = ChannelId::new("test-serialized");
+        let sunday = Utc.with_ymd_and_hms(2026, 2, 8, 0, 0, 0).unwrap();
+        let monday = Utc.with_ymd_and_hms(2026, 2, 9, 0, 0, 0).unwrap();
+        let b1 = generator.generate_day_schedule(&id, sunday).unwrap();
+        let b2 = generator.generate_day_schedule(&id, monday).unwrap();
+
+        // Sunday airs each show 16 times (exact durations make the stride
+        // estimate exact): Monday's first airing continues at Sunday + 16.
+        let e1 = wrap_ep_of(&b1[0]);
+        let e2 = wrap_ep_of(&b2[0]);
+        assert_eq!(
+            e2,
+            (e1 + 16) % 5,
+            "Monday must continue after Sunday's 16 airings"
+        );
+        // Which is exactly one past Sunday's LAST airing of the same show.
+        let last_sunday = wrap_ep_of(&b1[45]);
+        assert_eq!(e2, (last_sunday + 1) % 5, "no replay across the boundary");
+    }
+
+    #[test]
+    fn test_fixed_grid_wraps_stay_reruns() {
+        // Fixed grids keep wrap-as-rerun semantics: a 1-entry Sunday lineup
+        // on a 30 m grid airs the SAME episode all day (early-morning reruns
+        // documented in the example config), advancing only across days.
+        let channel = make_serialized_channel(vec![(Weekday::Sunday, vec!["show-a"])]);
+        let media: Vec<MediaItem> = (1..=5)
+            .map(|ep| make_episode_at(&format!("/test/media/Show A/Show A - 0{ep}.mkv"), 1800))
+            .collect();
+        let generator = ScheduleGenerator::new(vec![channel], media);
+        let start = Utc.with_ymd_and_hms(2026, 2, 8, 0, 0, 0).unwrap(); // Sunday
+        let blocks = generator
+            .generate_day_schedule(&ChannelId::new("test-serialized"), start)
+            .unwrap();
+
+        assert!(blocks.len() >= 4);
+        let first = blocks[0].primary_media.path.clone();
+        for b in &blocks[1..4] {
+            assert_eq!(
+                b.primary_media.path, first,
+                "fixed-grid wraps are reruns, not new airings"
+            );
+        }
     }
 
     #[test]

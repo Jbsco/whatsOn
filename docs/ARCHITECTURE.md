@@ -83,9 +83,11 @@ same signals that refresh schedules.
 - `generator.rs` turns a channel's template into a day of blocks. Show
   slugs resolve against the library by normalized name matching (exact
   beats prefix beats substring), and each airing of a show advances one
-  episode deterministically. With `block_duration: "auto"`, blocks chain
-  sized to each file, which makes dead air structurally impossible; bump
-  insertion places one pool item between programs on these chains.
+  episode deterministically. On fixed grids, overnight wraps of the
+  lineup are reruns rather than new airings. With `block_duration:
+  "auto"`, blocks chain sized to each file, which makes dead air
+  structurally impossible; every wrap of the lineup keeps advancing, and
+  bump insertion places one pool item between programs on these chains.
 - `bumps.rs` classifies bump files by show affinity (direct name, configured
   aliases, and a best-effort acronym) and selects at each junction with a
   hard rule: a bump affine to a show that is not adjacent never airs there.
