@@ -1149,8 +1149,58 @@ pub fn Queue() -> Element {
     let mut results = use_signal(Vec::<types::LibraryItemInfo>::new);
     let mut refresh = use_signal(|| 0u32);
     let mut status = use_signal(String::new);
-    // uid of the pending item currently being dragged (for reorder)
+    // uid of the pending item currently being dragged (for reorder), and
+    // the row currently hovered as its drop position. Reorder is driven by
+    // pointer events, not HTML5 drag-and-drop: embedded webviews (WebKitGTK
+    // especially) never deliver the HTML5 drag events, so the handles were
+    // inert in the native app (#206). Pointer events behave identically in
+    // every engine.
     let mut dragged = use_signal(|| Option::<u64>::None);
+    let mut drop_target = use_signal(|| Option::<u64>::None);
+
+    // #205: the actual playhead for the now-playing row. The server's
+    // offset_seconds is a wall-clock tune-in estimate (it counts through
+    // pauses and ignores seeks, since the queue playhead is client-owned);
+    // the row shows the player's truth while THIS client plays the queue,
+    // and duration-only otherwise.
+    let shell_state = use_context::<Signal<ShellPlayerState>>();
+    let mut live_pos = use_signal(|| Option::<i64>::None);
+    use_future(move || async move {
+        loop {
+            let playing_queue = shell_state.read().channel.as_deref() == Some("queue");
+            let pos: Option<i64> = if !playing_queue {
+                None
+            } else {
+                #[cfg(all(feature = "desktop", native_surface))]
+                {
+                    if crate::player::native::suspended() {
+                        None
+                    } else {
+                        Some(crate::player::native::position_secs() as i64)
+                    }
+                }
+                #[cfg(not(all(feature = "desktop", native_surface)))]
+                {
+                    // Web (and plain desktop): the video element owns the
+                    // playhead; read it once per tick. Paused shows a frozen
+                    // position, which is the point.
+                    let mut ev = document::eval(&format!(
+                        "var v=document.getElementById('{}'); dioxus.send((v&&v._channelId==='queue')?v.currentTime:null);",
+                        crate::frontend::components::shell_player::SHELL_VIDEO_ID
+                    ));
+                    ev.recv::<serde_json::Value>()
+                        .await
+                        .ok()
+                        .and_then(|v| v.as_f64())
+                        .map(|f| f as i64)
+                }
+            };
+            if *live_pos.peek() != pos {
+                live_pos.set(pos);
+            }
+            platform::sleep_secs(1).await;
+        }
+    });
     // Picker mode: false = browse the server media dirs (default), true = search
     let mut show_search = use_signal(|| false);
     // Current directory in the file browser (None = the media roots)
@@ -1526,6 +1576,19 @@ pub fn Queue() -> Element {
                     // ── Current queue ──────────────────────────────────
                     section {
                         class: "queue-current",
+                        // Drag-state safety: a release that misses every row,
+                        // or the pointer leaving the section mid-drag, clears
+                        // the drag instead of leaving it armed. Row handlers
+                        // run first (target phase), so a real drop commits
+                        // before this bubble-phase clear.
+                        onpointerup: move |_| {
+                            dragged.set(None);
+                            drop_target.set(None);
+                        },
+                        onpointerleave: move |_| {
+                            dragged.set(None);
+                            drop_target.set(None);
+                        },
 
                         // Preview frame: the persistent player slots in here
                         // while building the queue.
@@ -1589,7 +1652,11 @@ pub fn Queue() -> Element {
                                             div { class: "np-title", "{cur.title}" }
                                             span {
                                                 class: "np-time",
-                                                "{format_hms(cur.offset_seconds)} / {format_hms(cur.duration_seconds)}"
+                                                if let Some(p) = live_pos() {
+                                                    "{format_hms(p)} / {format_hms(cur.duration_seconds)}"
+                                                } else {
+                                                    "{format_hms(cur.duration_seconds)}"
+                                                }
                                             }
                                             button {
                                                 class: "btn btn-small btn-danger",
@@ -1623,18 +1690,26 @@ pub fn Queue() -> Element {
                                             // continuous position (playing item = 1) out of band.
                                             let qnum = qpos + if has_current { 2 } else { 1 };
                                             let is_dragged = *dragged.read() == Some(row_uid);
+                                            let is_target = !is_dragged
+                                                && dragged.read().is_some()
+                                                && *drop_target.read() == Some(row_uid);
                                             let pending = pending_uids.clone();
                                             rsx! {
                                                 div {
-                                                    class: if is_dragged { "queue-item-row dragging" } else { "queue-item-row" },
+                                                    class: if is_dragged { "queue-item-row dragging" } else if is_target { "queue-item-row drop-target" } else { "queue-item-row" },
                                                     key: "{entry.uid}",
-                                                    draggable: true,
-                                                    ondragstart: move |_| dragged.set(Some(row_uid)),
-                                                    ondragover: move |e| e.prevent_default(),
-                                                    ondragend: move |_| dragged.set(None),
-                                                    ondrop: move |_| {
+                                                    // While a drag is live, hovering a row marks it
+                                                    // as the drop position (insert before this row).
+                                                    onpointerenter: move |_| {
+                                                        if dragged.read().is_some() {
+                                                            drop_target.set(Some(row_uid));
+                                                        }
+                                                    },
+                                                    // Release over a row commits the reorder there.
+                                                    onpointerup: move |_| {
                                                         let src = *dragged.read();
                                                         dragged.set(None);
+                                                        drop_target.set(None);
                                                         if let Some(src) = src {
                                                             if src != row_uid {
                                                                 let mut order: Vec<u64> =
@@ -1648,7 +1723,14 @@ pub fn Queue() -> Element {
                                                             }
                                                         }
                                                     },
-                                                    span { class: "drag-handle", "⠿" }
+                                                    span {
+                                                        class: "drag-handle",
+                                                        onpointerdown: move |e| {
+                                                            e.prevent_default();
+                                                            dragged.set(Some(row_uid));
+                                                        },
+                                                        "⠿"
+                                                    }
                                                     // Same ordinal language as the picker badges: the
                                                     // number a file wore at selection is the position
                                                     // it holds here.
