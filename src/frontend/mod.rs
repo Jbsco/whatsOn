@@ -1939,10 +1939,23 @@ pub fn Config() -> Element {
             cfg.set(Some(d));
             return;
         }
-        match api::get_config().await {
-            Ok(c) => cfg.set(Some(c)),
-            Err(e) => status.set(format!("Failed to load config: {}", e)),
+        // #208: a short retry so a load that lands in a service-restart
+        // window (an apply from another page, a deploy) recovers on its
+        // own instead of stranding the page on a one-shot failure.
+        let mut last_err = String::new();
+        for attempt in 0..4 {
+            if attempt > 0 {
+                platform::sleep_secs(2).await;
+            }
+            match api::get_config().await {
+                Ok(c) => {
+                    cfg.set(Some(c));
+                    return;
+                }
+                Err(e) => last_err = e.to_string(),
+            }
         }
+        status.set(format!("Failed to load config: {}", last_err));
     });
 
     // Mirror every edit into the app-level draft (cfg is page-local state).
@@ -2018,6 +2031,35 @@ pub fn Config() -> Element {
                                             // #63: applied — the draft is live now
                                             draft.set(ConfigDraft(None));
                                             status.set(msg);
+                                            // #208: the apply restarts the service;
+                                            // wait for it to answer again, then
+                                            // refetch so the page shows the live
+                                            // config instead of stranding.
+                                            let mut back = false;
+                                            for _ in 0..30 {
+                                                platform::sleep_secs(2).await;
+                                                if api::get_health().await.is_ok() {
+                                                    back = true;
+                                                    break;
+                                                }
+                                            }
+                                            if back {
+                                                match api::get_config().await {
+                                                    Ok(c) => {
+                                                        cfg.set(Some(c));
+                                                        status.set("Applied ✓ — service restarted".into());
+                                                    }
+                                                    Err(e) => status.set(format!(
+                                                        "Applied; config reload failed: {}",
+                                                        e
+                                                    )),
+                                                }
+                                            } else {
+                                                status.set(
+                                                    "Applied, but the service has not answered — check the server"
+                                                        .into(),
+                                                );
+                                            }
                                         }
                                         Err(e) => status.set(format!("Apply failed: {}", e)),
                                     }
