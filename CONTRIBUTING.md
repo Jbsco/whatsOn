@@ -47,8 +47,10 @@ What that means in practice:
   force-push with lease, re-save the PR body (auto-close references only
   parse against the default branch), and repeat.
 
-Commits are GPG-signed. Every merge to `main` automatically tags the next
-patch version and publishes a rolling release.
+Commits are GPG-signed; the ruleset requires verified signatures on
+`main` and blocks force pushes. Review requests route to the maintainer
+through `.github/CODEOWNERS`. Every merge to `main` automatically tags
+the next patch version and publishes a rolling release.
 
 ## Commit and PR register
 
