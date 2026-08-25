@@ -94,11 +94,16 @@ jobs:
           VERSION="$(git describe --tags --match 'v*' --abbrev=8 --always --dirty)"
           bash packaging/build-clients.sh "$VERSION" dist-clients
 
+      # Uploads are PR-only and best-effort: the build above is the proof,
+      # the release job publishes main's payloads, and a storage-quota
+      # refusal here must not fail the check (#214).
       - uses: actions/upload-artifact@v4
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
         with:
           name: client-linux
           path: dist-clients/*
-          retention-days: 14
+          retention-days: 3
 
   clients-windows:
     runs-on: [self-hosted, linux]
@@ -162,10 +167,12 @@ jobs:
           bash packaging/build-clients.sh "$VERSION" dist-clients
 
       - uses: actions/upload-artifact@v4
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
         with:
           name: client-windows
           path: dist-clients/*
-          retention-days: 14
+          retention-days: 3
 
   # The single required check: green only when BOTH platform builds are.
   # (An explicit result check — a skipped/failed dependency must fail this,
