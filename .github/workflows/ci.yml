@@ -1,9 +1,14 @@
 # CI (#49): thin wrapper around ci/check.sh — ALL gate logic lives in the
 # script so a developer can run the identical gate locally before pushing.
 #
-# Jobs run on a self-hosted runner (label: linux) while the repo is private;
-# hosted-only steps (apt, cache actions) are gated on runner.environment, so
-# moving a job back to GitHub-hosted is just runs-on: ubuntu-latest again.
+# Jobs run on self-hosted runners (label: linux), which execute repository
+# code with the runner account's access, so every job carries a
+# same-repository condition: a pull request from a fork skips all jobs
+# (they show as skipped, never green) and schedules nothing here. GitHub's
+# fork approval policy is the first gate; the condition holds even for an
+# approved run. Hosted-only steps (apt, cache actions) are gated on
+# runner.environment, so moving a job back to GitHub-hosted is just
+# runs-on: ubuntu-latest again.
 # The runner host provides the toolchain (rustup honors rust-toolchain.toml),
 # dx, cargo-xwin, 7z, and the system gtk/webkit/libmpv dev libraries.
 name: CI — gate & client artifacts
@@ -19,6 +24,7 @@ concurrency:
 
 jobs:
   check:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, linux]
     steps:
       - uses: actions/checkout@v4
@@ -66,6 +72,7 @@ jobs:
   # only its own toolchain (build-clients.sh auto-skips the other). The
   # `clients` job below aggregates them into the single required check.
   clients-linux:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, linux]
     steps:
       - uses: actions/checkout@v4
@@ -106,6 +113,7 @@ jobs:
           retention-days: 3
 
   clients-windows:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, linux]
     steps:
       - uses: actions/checkout@v4
@@ -178,7 +186,7 @@ jobs:
   # (An explicit result check — a skipped/failed dependency must fail this,
   # not skip it, since skipped required checks satisfy branch protection.)
   clients:
-    if: always()
+    if: always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     needs: [clients-linux, clients-windows]
     runs-on: [self-hosted, linux]
     steps:
