@@ -1140,6 +1140,11 @@ pub fn Player(channel: String) -> Element {
     }
 }
 
+/// #224: pause in typing before the library search runs, and the shortest
+/// text it runs for without Enter.
+const SEARCH_PAUSE_MS: u64 = 150;
+const SEARCH_MIN_CHARS: usize = 2;
+
 /// Ad-hoc playlist queue page: search the library, enqueue files, and watch
 /// the queue play through the standard streaming path (fullscreen via Player).
 #[component]
@@ -1149,6 +1154,8 @@ pub fn Queue() -> Element {
     let mut results = use_signal(Vec::<types::LibraryItemInfo>::new);
     let mut refresh = use_signal(|| 0u32);
     let mut status = use_signal(String::new);
+    let mut search_status = use_signal(String::new);
+    let mut searching = use_signal(|| false);
     // uid of the pending item currently being dragged (for reorder), and
     // the row currently hovered as its drop position. Reorder is driven by
     // pointer events, not HTML5 drag-and-drop: embedded webviews (WebKitGTK
@@ -1309,15 +1316,40 @@ pub fn Queue() -> Element {
         }
     });
 
-    let run_search = move || {
+    // #224: a pause in typing runs the search, Enter or the button runs it
+    // at once, and an answer shows only while the box still holds the text
+    // it was asked for.
+    let run_search = move |pause_ms: u64| {
+        let q = search.peek().trim().to_string();
         spawn(async move {
-            let q = search.read().clone();
-            match api::search_library(q).await {
-                Ok(items) => {
-                    status.set(format!("{} result(s)", items.len()));
+            if pause_ms > 0 {
+                platform::sleep_millis(pause_ms).await;
+                if search.peek().trim() != q.as_str() {
+                    return;
+                }
+            }
+            if q.is_empty() || (pause_ms > 0 && q.chars().count() < SEARCH_MIN_CHARS) {
+                searching.set(false);
+                results.write().clear();
+                search_status.set(String::new());
+                return;
+            }
+            searching.set(true);
+            let outcome = api::search_library(q.clone()).await;
+            if search.peek().trim() != q.as_str() {
+                return;
+            }
+            searching.set(false);
+            match outcome {
+                Ok((items, total)) => {
+                    search_status.set(if total > items.len() {
+                        format!("{} of {} results", items.len(), total)
+                    } else {
+                        format!("{} result(s)", items.len())
+                    });
                     results.set(items);
                 }
-                Err(e) => status.set(format!("Search failed: {}", e)),
+                Err(e) => search_status.set(format!("Search failed: {}", e)),
             }
         });
     };
@@ -1366,12 +1398,26 @@ pub fn Queue() -> Element {
                                     r#type: "text",
                                     placeholder: "Search title or path…",
                                     value: "{search}",
-                                    oninput: move |e| search.set(e.value()),
-                                    onkeydown: move |e| if e.key() == Key::Enter { run_search() },
+                                    oninput: move |e| {
+                                        search.set(e.value());
+                                        run_search(SEARCH_PAUSE_MS);
+                                    },
+                                    onkeydown: move |e| if e.key() == Key::Enter { run_search(0) },
                                 }
-                                button { class: "btn btn-small", onclick: move |_| run_search(), "Search" }
+                                button { class: "btn btn-small", onclick: move |_| run_search(0), "Search" }
                             }
-                            span { class: "queue-status", "{status}" }
+                            div {
+                                class: "queue-status queue-search-status",
+                                role: "status",
+                                span { "{search_status}" }
+                                if searching() {
+                                    span {
+                                        class: "search-busy",
+                                        span { class: "search-spinner", "aria-hidden": "true" }
+                                        "Searching…"
+                                    }
+                                }
+                            }
                             div {
                                 class: "queue-results",
                                 for item in results.read().iter().cloned() {

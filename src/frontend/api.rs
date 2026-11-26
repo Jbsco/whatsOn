@@ -231,8 +231,9 @@ pub async fn get_channel(id: String) -> Result<ChannelInfo, ApiError> {
         .ok_or(ApiError::NotFound)
 }
 
-/// Search the indexed library for the queue picker
-pub async fn search_library(query: String) -> Result<Vec<LibraryItemInfo>, ApiError> {
+/// Search the indexed library for the queue picker: the best matches,
+/// best first, and the number of all matches
+pub async fn search_library(query: String) -> Result<(Vec<LibraryItemInfo>, usize), ApiError> {
     let client = reqwest::Client::new();
     let encoded = urlencoding_lite(&query);
     let url = format!("{}/api/library?limit=200&q={}", api_base_url(), encoded);
@@ -250,7 +251,7 @@ pub async fn search_library(query: String) -> Result<Vec<LibraryItemInfo>, ApiEr
         .await
         .map_err(|e| ApiError::Parse(e.to_string()))?;
 
-    let items = v["items"]
+    let items: Vec<LibraryItemInfo> = v["items"]
         .as_array()
         .map(|arr| {
             arr.iter()
@@ -265,7 +266,10 @@ pub async fn search_library(query: String) -> Result<Vec<LibraryItemInfo>, ApiEr
                 .collect()
         })
         .unwrap_or_default();
-    Ok(items)
+    let total = v["total_matches"]
+        .as_u64()
+        .map_or(items.len(), |n| n as usize);
+    Ok((items, total))
 }
 
 /// Get the current ad-hoc queue snapshot
