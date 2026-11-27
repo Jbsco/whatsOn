@@ -418,8 +418,9 @@ def main():
                     help="x264 -tune; '' (default, grain-preserving) or 'film'. "
                          "'animation' flattens grain -- opt in only for confirmed-flat sources.")
     ap.add_argument("--suffix", default="", help="override the auto suffix")
-    ap.add_argument("--mounts", default="/mnt/media1,/mnt/media2",
-                    help="comma-separated mount roots (archive lives under each)")
+    ap.add_argument("--mounts", default=os.environ.get("WHATSON_MOUNTS", "/media"),
+                    help="comma-separated mount roots (archive lives under each); "
+                         "default $WHATSON_MOUNTS, else /media")
     ap.add_argument("--archive-dirname", default="transcodes")
     ap.add_argument("--playlist-roots", default="",
                     help="comma-separated roots to patch playlists in "

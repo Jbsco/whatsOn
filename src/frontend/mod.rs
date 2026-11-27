@@ -2265,7 +2265,7 @@ pub fn Config() -> Element {
                                             },
                                         );
                                         nc.media_sources.push(MediaSource::new(
-                                            std::path::PathBuf::from("/mnt/media1/shows"),
+                                            std::path::PathBuf::from("/media/shows"),
                                         ));
                                         c.channels.push(nc);
                                     }
@@ -2287,7 +2287,7 @@ pub fn Config() -> Element {
                                             },
                                         );
                                         nc.media_sources.push(MediaSource::new(
-                                            std::path::PathBuf::from("/mnt/media1/shows"),
+                                            std::path::PathBuf::from("/media/shows"),
                                         ));
                                         c.channels.push(nc);
                                     }

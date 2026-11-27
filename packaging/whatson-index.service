@@ -6,8 +6,10 @@ Documentation=https://github.com/Jbsco/whatsOn
 # drive activity. To force a full re-probe (e.g. files replaced in place):
 #   sudo -u whatson /opt/whatson/current/whatson \
 #       --config /etc/whatson/channels.yaml --index-only --index-full --web-port 0
-# Media lives on the mounted drives — wait for them.
-RequiresMountsFor=/mnt/media1 /mnt/media2
+# Wait for the media mounts. The example config keeps its library under
+# /media. A host with other mount points names them in a drop-in
+# (docs/DEPLOYMENT.md).
+RequiresMountsFor=/media
 # The main service reads the DB this populates.
 Before=whatson.service
 

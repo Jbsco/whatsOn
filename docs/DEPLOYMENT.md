@@ -50,6 +50,27 @@ only if it does not already exist**. It grants the deploy user ownership of
 `/opt/whatson` so subsequent pushes need no root. Override the accounts with
 `WHATSON_USER=` and `DEPLOY_USER=`.
 
+The shipped units wait for `/media`, where the example config keeps its
+library. A host whose library is mounted elsewhere names its mount points in
+a drop-in for each service, which no later install or deploy overwrites:
+
+```bash
+sudo systemctl edit whatson whatson-index
+# [Unit]
+# RequiresMountsFor=/mnt/library-a /mnt/library-b
+```
+
+The script is safe to run again after a version bump. A re-run keeps what the
+host set for itself:
+
+- `/etc/whatson/channels.yaml` is never overwritten.
+- Service account and owner of `/opt/whatson` stay as installed.
+- Unit files that change are first saved under `/etc/whatson/unit-backups/`.
+  Mount points an old unit waited for move into a drop-in
+  (`<unit>.d/10-local-mounts.conf`), written once and never rewritten.
+- Unit files with other settings of their own are left as is and reported.
+  `WHATSON_REPLACE_UNITS=1` replaces one after saving it.
+
 ## Deploy / upgrade (from the build machine)
 
 Merged changes reach the server by running the deploy script from a machine with
@@ -60,8 +81,11 @@ packaging/deploy.sh            # build → push → flip → restart → prune
 packaging/deploy.sh --force    # ... overriding the viewer guard (step 3)
 ```
 
-`WHATSON_HOST` selects the target (default `nodelab-srv`); `WHATSON_BASE` and
-`KEEP_RELEASES` (default 5) override the install base and retention. The script:
+`WHATSON_HOST` selects the ssh target (default `whatson-server`); `WHATSON_BASE`
+and `KEEP_RELEASES` (default 5) override the install base and retention. A
+build machine keeps its own target in `~/.config/whatson/deploy.env`, one
+`KEY=VALUE` per line, so no checkout has to name it; the environment wins over
+that file. The script first checks that it can reach the server. Then it:
 
 1. Builds the optimized binary and the WASM frontend locally, shipping exactly
    one asset generation (the dist is cleaned first, so a stale `index.html` can
