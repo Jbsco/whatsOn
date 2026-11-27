@@ -94,8 +94,9 @@ same signals that refresh schedules.
 - `executor.rs` is the single authority on "what is playing now": a
   long-running task that derives the current block per channel from config
   plus clock, caches generated schedules by day, persists them (with a
-  config-and-library fingerprint) so restarts warm-start instantly, and
-  broadcasts state transitions.
+  build, config and library fingerprint) so restarts warm-start instantly,
+  and broadcasts state transitions. A new build regenerates once on its
+  first start.
 
 ## Web and API layer (`src/web/`)
 
