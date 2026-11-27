@@ -207,7 +207,7 @@ channels:
     commercials:
       strategy: "sequential"
       pools:
-        - path: "/media/music/vcr-classique"
+        - path: "/media/music/lounge-mix"
           # Background music plays continuously
           # Weather clips loop over the music
         - path: "/media/commercials/local-weather"
@@ -221,7 +221,7 @@ channels:
 ```
 
 **Weather Channel Elements**:
-- Background music: VCR Classique, smooth jazz, ambient, vaporwave
+- Background music: lounge mixes, smooth jazz, ambient, vaporwave
 - Weather clips: Local forecasts, radar loops, international weather
 - Interstitials: periodic forecast-update clips
 - Visuals: Could include cityscapes, nature scenes, or generated graphics
@@ -539,7 +539,7 @@ For best results, organize your media like this:
 │   ├── 80s-classics/
 │   │   ├── space-opera/
 │   │   ├── detective-drama/
-│   │   └── ranma-1-2/
+│   │   └── adventure-serial/
 │   ├── 90s-classics/
 │   │   ├── some-show/
 │   │   └── mecha-serial/
@@ -555,7 +555,7 @@ For best results, organize your media like this:
 │   └── american/
 ├── music/
 │   ├── hourly-themes/
-│   ├── vcr-classique/
+│   ├── lounge-mix/
 │   └── smooth-jazz/
 ├── commercials/
 │   ├── vintage/

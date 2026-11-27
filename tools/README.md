@@ -10,7 +10,7 @@ always-transcode media (10-bit H.264/HEVC, AV1) into copy-capable 8-bit
 H.264 so whatsOn streams them by copy instead of transcoding on every
 playback, and moves each original into a same-mount holding archive.
 
-Runs on the server, where `/mnt/media*` live. Python 3 + ffmpeg/ffprobe.
+Runs on the server, where its media mounts live. Python 3 + ffmpeg/ffprobe.
 
 ### Quality contract
 
@@ -64,7 +64,7 @@ Runs on the server, where `/mnt/media*` live. Python 3 + ffmpeg/ffprobe.
 nice -n 19 ionice -c3 ./transcode-archive.py --from-csv results.csv --run
 
 # Or scan a subtree directly instead of using the audit CSV:
-nice -n 19 ionice -c3 ./transcode-archive.py --scan /mnt/media1/shows/Foo --run
+nice -n 19 ionice -c3 ./transcode-archive.py --scan /media/shows/some-show --run
 ```
 
 Quality-preserving encodes run near 1× realtime, so the full 10-bit set

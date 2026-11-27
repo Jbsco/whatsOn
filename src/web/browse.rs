@@ -206,21 +206,21 @@ mod tests {
     #[test]
     fn under_root_confines_to_roots() {
         let roots = vec![
-            PathBuf::from("/mnt/media1/shows"),
-            PathBuf::from("/mnt/media2/movies"),
+            PathBuf::from("/media/shows"),
+            PathBuf::from("/library/movies"),
         ];
         // inside a root (and the root itself)
-        assert!(under_root(Path::new("/mnt/media1/shows"), &roots));
+        assert!(under_root(Path::new("/media/shows"), &roots));
         assert!(under_root(
-            Path::new("/mnt/media1/shows/Some Show/ep1.mkv"),
+            Path::new("/media/shows/Some Show/ep1.mkv"),
             &roots
         ));
-        assert!(under_root(Path::new("/mnt/media2/movies/a.mkv"), &roots));
+        assert!(under_root(Path::new("/library/movies/a.mkv"), &roots));
         // outside every root — must be rejected
         assert!(!under_root(Path::new("/etc/passwd"), &roots));
-        assert!(!under_root(Path::new("/mnt/media1"), &roots));
-        assert!(!under_root(Path::new("/mnt/media1/other"), &roots));
+        assert!(!under_root(Path::new("/media"), &roots));
+        assert!(!under_root(Path::new("/media/other"), &roots));
         // a sibling that merely shares a name prefix is NOT under the root
-        assert!(!under_root(Path::new("/mnt/media1/shows-secret/x"), &roots));
+        assert!(!under_root(Path::new("/media/shows-secret/x"), &roots));
     }
 }

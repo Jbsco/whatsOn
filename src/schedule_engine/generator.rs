@@ -1280,8 +1280,8 @@ mod tests {
         assert_eq!(normalize_show_name("some-show"), "some-show");
         assert_eq!(normalize_show_name("Detective IX (2)"), "detective-ix-2");
         assert_eq!(
-            normalize_show_name("Miss Kobayashi's Dragon Maid"),
-            "miss-kobayashi-s-dragon-maid"
+            normalize_show_name("Miss Placeholder's Night Shift"),
+            "miss-placeholder-s-night-shift"
         );
         assert_eq!(normalize_show_name("  __  "), "");
     }

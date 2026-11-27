@@ -342,7 +342,7 @@ mod tests {
         let b = bump("Innovation_Stars_Bump.mp4");
         assert!(c.classify(&b).is_empty());
         // …and a generic bump is generic
-        let b = bump("100_Best_First_Lines.mp4");
+        let b = bump("Station_Ident_Montage.mp4");
         assert!(c.classify(&b).is_empty());
     }
 
@@ -383,10 +383,10 @@ mod tests {
 
     #[test]
     fn test_show_key_of_strips_root_and_article() {
-        let roots = vec![PathBuf::from("/mnt/media1/shows")];
+        let roots = vec![PathBuf::from("/media/shows")];
         let item = MediaItem::new(
             MediaId::new("x"),
-            PathBuf::from("/mnt/media1/shows/The Fiction Bros/S1/ep1.mkv"),
+            PathBuf::from("/media/shows/The Fiction Bros/S1/ep1.mkv"),
             Duration::seconds(1),
             MediaType::Episode,
         );
