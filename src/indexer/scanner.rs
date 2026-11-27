@@ -13,15 +13,27 @@ pub struct DiscoveredFile {
     pub relative_to: PathBuf,
 }
 
+/// One source's scan. A path listed in `unreadable` could not be read, so
+/// what lies under it is unknown, not absent.
+#[derive(Debug, Default)]
+pub struct SourceScan {
+    pub files: Vec<DiscoveredFile>,
+    /// The directory that was read (the source path itself for a single file)
+    pub root: PathBuf,
+    /// Paths that failed to read, each with its error
+    pub unreadable: Vec<(PathBuf, String)>,
+    /// The root was read and holds no entry at all
+    pub root_empty: bool,
+}
+
 /// Media scanner for filesystem traversal
 pub struct MediaScanner;
 
 impl MediaScanner {
-    /// Scan a media source and return all matching files.
-    /// If the source path is a file (not a directory), return it directly.
-    pub fn scan_source(source: &MediaSource) -> crate::Result<Vec<DiscoveredFile>> {
-        let mut files = Vec::new();
-
+    /// Scan a media source: every matching file, plus the paths that could
+    /// not be read. If the source path is a file (not a directory), the scan
+    /// is that file.
+    pub fn scan_source(source: &MediaSource) -> SourceScan {
         // Playlist sources (.mpcpl/.m3u/.m3u8): the media = the files the
         // playlist lists, matched by basename within the playlist's own
         // directory tree (MPC playlists carry authoring-machine paths).
@@ -32,83 +44,113 @@ impl MediaScanner {
                 .parent()
                 .map(|p| p.to_path_buf())
                 .unwrap_or_else(|| source.path.clone());
-            for entry in WalkDir::new(&root)
-                .follow_links(true)
-                .into_iter()
-                .filter_map(|e| e.ok())
-            {
-                if entry.file_type().is_file() {
-                    let path = entry.path();
-                    let named = path
-                        .file_name()
-                        .map(|f| names.contains(&f.to_string_lossy().to_lowercase()))
-                        .unwrap_or(false);
-                    if named && Self::matches_patterns(path, &source.patterns) {
-                        files.push(DiscoveredFile {
-                            path: path.to_path_buf(),
-                            relative_to: root.clone(),
-                        });
-                    }
-                }
-            }
-            return Ok(files);
+            return Self::walk(root, &source.patterns, |path| {
+                path.file_name()
+                    .map(|f| names.contains(&f.to_string_lossy().to_lowercase()))
+                    .unwrap_or(false)
+            });
         }
 
         // Support individual file paths in addition to directories
         if source.path.is_file() {
-            files.push(DiscoveredFile {
-                path: source.path.clone(),
-                relative_to: source.path.parent().unwrap_or(&source.path).to_path_buf(),
-            });
-            return Ok(files);
+            return SourceScan {
+                files: vec![DiscoveredFile {
+                    path: source.path.clone(),
+                    relative_to: source.path.parent().unwrap_or(&source.path).to_path_buf(),
+                }],
+                root: source.path.clone(),
+                ..Default::default()
+            };
         }
 
         if source.recursive {
-            // Recursive scan using walkdir
-            for entry in WalkDir::new(&source.path)
-                .follow_links(true)
-                .into_iter()
-                .filter_map(|e| e.ok())
-            {
-                if entry.file_type().is_file() {
-                    let path = entry.path();
-                    if Self::matches_patterns(path, &source.patterns) {
-                        files.push(DiscoveredFile {
-                            path: path.to_path_buf(),
-                            relative_to: source.path.clone(),
-                        });
-                    }
-                }
+            return Self::walk(source.path.clone(), &source.patterns, |_| true);
+        }
+
+        // Non-recursive scan
+        let mut scan = SourceScan {
+            root: source.path.clone(),
+            ..Default::default()
+        };
+        let entries = match std::fs::read_dir(&source.path) {
+            Ok(entries) => entries,
+            Err(e) => {
+                scan.unreadable.push((source.path.clone(), e.to_string()));
+                return scan;
             }
-        } else {
-            // Non-recursive scan
-            for entry in std::fs::read_dir(&source.path)? {
-                let entry = entry?;
-                if entry.file_type()?.is_file() {
-                    let path = entry.path();
+        };
+        let mut seen = 0usize;
+        for entry in entries {
+            seen += 1;
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(e) => {
+                    scan.unreadable.push((source.path.clone(), e.to_string()));
+                    continue;
+                }
+            };
+            let path = entry.path();
+            match entry.file_type() {
+                Ok(ft) if ft.is_file() => {
                     if Self::matches_patterns(&path, &source.patterns) {
-                        files.push(DiscoveredFile {
+                        scan.files.push(DiscoveredFile {
                             path,
                             relative_to: source.path.clone(),
                         });
                     }
                 }
+                Ok(_) => {}
+                Err(e) => scan.unreadable.push((path, e.to_string())),
             }
         }
+        scan.root_empty = seen == 0;
+        scan
+    }
 
-        Ok(files)
+    /// Walk `root` recursively, keeping files that match `patterns` and
+    /// `wanted`. Walk errors are recorded, never dropped: a directory that
+    /// fails to open says nothing about the files under it.
+    fn walk(root: PathBuf, patterns: &[String], wanted: impl Fn(&Path) -> bool) -> SourceScan {
+        let mut scan = SourceScan {
+            root: root.clone(),
+            ..Default::default()
+        };
+        let mut seen = 0usize;
+        for entry in WalkDir::new(&root).follow_links(true) {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(e) => {
+                    let at = e
+                        .path()
+                        .map(Path::to_path_buf)
+                        .unwrap_or_else(|| root.clone());
+                    scan.unreadable.push((at, e.to_string()));
+                    continue;
+                }
+            };
+            if entry.depth() > 0 {
+                seen += 1;
+            }
+            if entry.file_type().is_file() {
+                let path = entry.path();
+                if wanted(path) && Self::matches_patterns(path, patterns) {
+                    scan.files.push(DiscoveredFile {
+                        path: path.to_path_buf(),
+                        relative_to: root.clone(),
+                    });
+                }
+            }
+        }
+        scan.root_empty = seen == 0 && scan.unreadable.is_empty();
+        scan
     }
 
     /// Scan multiple sources
-    pub fn scan_sources(sources: &[MediaSource]) -> crate::Result<Vec<DiscoveredFile>> {
-        let mut all_files = Vec::new();
-
-        for source in sources {
-            let files = Self::scan_source(source)?;
-            all_files.extend(files);
-        }
-
-        Ok(all_files)
+    pub fn scan_sources(sources: &[MediaSource]) -> Vec<DiscoveredFile> {
+        sources
+            .iter()
+            .flat_map(|source| Self::scan_source(source).files)
+            .collect()
     }
 
     /// Check if file matches any of the patterns
@@ -193,6 +235,58 @@ mod tests {
             Path::new("/media/test.mkv"),
             &["*.mp4".to_string(), "*.mkv".to_string()]
         ));
+    }
+
+    #[test]
+    fn test_scan_reports_a_missing_root_as_unreadable() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("some-show");
+        for recursive in [true, false] {
+            let mut source = MediaSource::new(root.clone());
+            source.recursive = recursive;
+            let scan = MediaScanner::scan_source(&source);
+            assert!(scan.files.is_empty());
+            assert_eq!(scan.unreadable.len(), 1, "recursive={recursive}");
+            assert_eq!(scan.unreadable[0].0, root);
+            assert!(!scan.root_empty);
+        }
+    }
+
+    #[test]
+    fn test_scan_tells_an_empty_root_from_a_root_without_media() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("some-show");
+        std::fs::create_dir_all(&root).unwrap();
+        for recursive in [true, false] {
+            let mut source = MediaSource::new(root.clone());
+            source.recursive = recursive;
+            assert!(MediaScanner::scan_source(&source).root_empty);
+        }
+        std::fs::create_dir_all(root.join("Season 01")).unwrap();
+        for recursive in [true, false] {
+            let mut source = MediaSource::new(root.clone());
+            source.recursive = recursive;
+            let scan = MediaScanner::scan_source(&source);
+            assert!(!scan.root_empty, "recursive={recursive}");
+            assert!(scan.unreadable.is_empty());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_scan_reports_a_dangling_link_and_keeps_walking() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("some-show");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("Some Show - S01E01.mkv"), b"x").unwrap();
+        let link = root.join("Season 02");
+        std::os::unix::fs::symlink(tmp.path().join("not-mounted"), &link).unwrap();
+
+        let scan = MediaScanner::scan_source(&MediaSource::new(root));
+
+        assert_eq!(scan.files.len(), 1);
+        assert_eq!(scan.unreadable.len(), 1);
+        assert_eq!(scan.unreadable[0].0, link);
     }
 
     #[test]
