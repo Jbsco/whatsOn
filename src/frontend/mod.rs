@@ -1122,11 +1122,14 @@ fn ChannelContent(props: ChannelContentProps) -> Element {
 #[component]
 pub fn Player(channel: String) -> Element {
     let mut shell = use_context::<Signal<ShellPlayerState>>();
-    use_effect(move || {
-        if !channel.is_empty() && shell.read().channel.as_deref() != Some(channel.as_str()) {
-            shell.write().channel = Some(channel.clone());
+    // Apply the link's channel once per link (#238). The effect must not
+    // subscribe to the shell: it would undo every change made with the
+    // player's own dropdown.
+    use_effect(use_reactive((&channel,), move |(channel,)| {
+        if !channel.is_empty() && shell.peek().channel.as_deref() != Some(channel.as_str()) {
+            shell.write().channel = Some(channel);
         }
-    });
+    }));
 
     // The page's main frame — the persistent player fills this slot.
     rsx! {
