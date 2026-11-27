@@ -139,8 +139,9 @@ fn create_router(state: AppState) -> Router {
         // Direct Play: raw original file bytes (range-supported) for the native
         // client's player — no transcode. Watch surface, ungated like /api/stream.
         .route("/api/raw/:channel_id", get(streaming::serve_raw))
-        // #186: native viewing leases — how Direct Play clients stay visible
-        // to active_streams while their transfers are cache-idle.
+        // #186: viewing leases — how Direct Play clients stay visible to
+        // active_streams while their transfers are cache-idle, and web queue
+        // viewers between burst refills (#113).
         .route(
             "/api/viewing/:uid",
             axum::routing::post(api::viewing_ping).delete(api::viewing_end),

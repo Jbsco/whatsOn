@@ -91,7 +91,7 @@ Operations:
   preview against the indexed library, config snapshots and export, and a
   viewer-guarded apply.
 - `/health` reports build identity, active viewers (stream sessions plus
-  native viewing leases), channel count, and library freshness; deploy
+  viewing leases), channel count, and library freshness; deploy
   tooling refuses to restart the service while anyone is watching.
 - The server offers version-matched native client artifacts with copy-able
   install one-liners, and clients surface available updates within seconds.

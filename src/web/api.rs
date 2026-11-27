@@ -108,11 +108,12 @@ pub async fn refresh_schedule(State(state): State<AppState>) -> axum::http::Stat
     axum::http::StatusCode::NO_CONTENT
 }
 
-/// POST /api/viewing/:uid — renew a native viewing lease (#186). Direct Play
+/// POST /api/viewing/:uid — renew a viewing lease (#186). Direct Play
 /// clients heartbeat this while playing: their byte transfers complete ahead
 /// of playback, so the lease is what keeps them visible to the status display
-/// and the deploy viewer-guard between (and after) transfers. Watch surface,
-/// ungated.
+/// and the deploy viewer-guard between (and after) transfers. The web queue
+/// player heartbeats it for the same reason between burst refills (#113).
+/// Watch surface, ungated.
 pub async fn viewing_ping(
     State(state): State<AppState>,
     axum::extract::Path(uid): axum::extract::Path<String>,

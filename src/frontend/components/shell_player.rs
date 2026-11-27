@@ -78,18 +78,16 @@ pub fn ShellPlayer() -> Element {
         }
     });
     use_effect(move || {
-        let (uid_js, dur_js) = match queue_head
-            .read()
-            .as_ref()
-            .and_then(|o| o.as_ref())
-            .and_then(|q| q.current.as_ref())
-        {
+        let head = queue_head.read();
+        let queue = head.as_ref().and_then(|o| o.as_ref());
+        let (uid_js, dur_js) = match queue.and_then(|q| q.current.as_ref()) {
             Some(c) => (c.uid.to_string(), c.duration_seconds.to_string()),
             None => ("null".to_string(), "0".to_string()),
         };
+        let playing_js = queue.is_some_and(|q| q.playing && q.current.is_some());
         document::eval(&format!(
-            "var v=document.getElementById('{}'); if(v){{if(v._queueUid!=={} && v._queueUid!==null){{v._vodForce=false;v._stallCount=0;}} v._queueUid={}; if(v._vodEnsureDuration){{v._vodEnsureDuration({});}}else{{v._queueDuration={};}}}}",
-            SHELL_VIDEO_ID, uid_js, uid_js, dur_js, dur_js
+            "var v=document.getElementById('{}'); if(v){{if(v._queueUid!=={} && v._queueUid!==null){{v._vodForce=false;v._stallCount=0;}} v._queueUid={}; if(v._vodEnsureDuration){{v._vodEnsureDuration({});}}else{{v._queueDuration={};}} v._queuePlaying={}; if(v._leaseTick){{v._leaseTick();}}}}",
+            SHELL_VIDEO_ID, uid_js, uid_js, dur_js, dur_js, playing_js
         ));
     });
 
@@ -972,6 +970,7 @@ fn shell_mount_js() -> String {
     if (!v || v._shellInit) return;
     v._shellInit = true;
     var useMSE = false;
+    v._viewUid = 'web-' + Date.now().toString(36) + '-' + Math.floor(Math.random() * 4294967296).toString(36);
 
     // ── Audio intent ────────────────────────────────────────────────
     // Track what the USER wants (via the native controls' volumechange)
@@ -1093,7 +1092,7 @@ fn shell_mount_js() -> String {
         if (v._mseCleanup) {{ try {{ v._mseCleanup(); }} catch(e) {{}} v._mseCleanup = null; }}
         var mime = 'video/mp4; codecs="avc1.640028,mp4a.40.2"';
         if (!window.MediaSource || !MediaSource.isTypeSupported(mime)) {{
-            v.src = '{base_url}/api/stream/queue?r=' + Date.now() + '&start=' + startAt;
+            v.src = '{base_url}/api/stream/queue?r=' + Date.now() + '&start=' + startAt + '&viewing=' + v._viewUid;
             v.load(); tryPlay();
             return;
         }}
@@ -1227,7 +1226,7 @@ fn shell_mount_js() -> String {
                 var ctrl = new AbortController();
                 s.abort = ctrl; // stopVod aborts the CURRENT burst
                 var closedByCap = false;
-                fetch('{base_url}/api/stream/queue?r=' + Date.now() + '&start=' + at + ((forceTranscode || v._vodForce) ? '&transcode=force' : ''), {{ signal: ctrl.signal }})
+                fetch('{base_url}/api/stream/queue?r=' + Date.now() + '&start=' + at + '&viewing=' + v._viewUid + ((forceTranscode || v._vodForce) ? '&transcode=force' : ''), {{ signal: ctrl.signal }})
                     .then(function(r) {{
                         if (s.dead) return;
                         // A refused stream (non-OK: building queue, no head)
@@ -1489,6 +1488,38 @@ fn shell_mount_js() -> String {
     v._vodOffset = 0;
     v._queueUid = null;
     v._queueDuration = 0;
+    v._queuePlaying = false;
+
+    // #113: viewing lease for queue playback. Burst refills leave no stream
+    // open between fetches, so a queue viewer holds a lease as the native
+    // clients do (#186): renewed every 5 s while a started queue's head is
+    // loaded in an on-screen player, paused or not, and ended at once when
+    // that stops.
+    var leaseHeld = false;
+    function leaseSend(method) {{
+        try {{
+            fetch('{base_url}/api/viewing/' + v._viewUid, {{ method: method, keepalive: true }}).catch(function() {{}});
+        }} catch(e) {{}}
+    }}
+    function leaseTick() {{
+        var active = v.isConnected && v._channelId === 'queue' && !v._slotReleased &&
+            v._queuePlaying === true && v._queueUid !== null && v._queueUid !== undefined;
+        if (active) {{
+            leaseHeld = true;
+            leaseSend('POST');
+        }} else if (leaseHeld) {{
+            leaseHeld = false;
+            leaseSend('DELETE');
+        }}
+    }}
+    v._leaseTick = leaseTick;
+    var leaseTimer = setInterval(function() {{
+        leaseTick();
+        if (!v.isConnected) clearInterval(leaseTimer);
+    }}, 5000);
+    window.addEventListener('pagehide', function() {{
+        if (leaseHeld) {{ leaseHeld = false; leaseSend('DELETE'); }}
+    }});
 
     // #109: burst-splice decode errors. Crossing into a refill's appended
     // region intermittently throws MEDIA_ERR_DECODE (Firefox: 'file is

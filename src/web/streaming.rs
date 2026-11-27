@@ -60,6 +60,9 @@ pub struct StreamParams {
     /// The queue player owns its timeline; each seek opens a fresh session
     /// from this offset. Broadcast channels ignore it (wall-clock rules).
     pub start: Option<f64>,
+    /// #113: the viewing-lease uid of a web queue viewer. While that lease
+    /// is fresh the viewer is counted by it, and this stream takes no guard.
+    pub viewing: Option<String>,
 }
 
 /// Determine MIME type from file extension
@@ -1076,9 +1079,14 @@ pub async fn stream_channel(
 
     // Count this as an active client stream for the duration of the ffmpeg
     // process — deploy tooling reads this to avoid restarting mid-stream.
-    let stream_guard = Some(crate::shared_state::StreamGuard::new(
-        state.active_streams.clone(),
-    ));
+    // A viewer that holds a fresh viewing lease is counted by the lease
+    // (#113), as tagged raw requests are (#186).
+    let leased = params
+        .viewing
+        .as_deref()
+        .is_some_and(|uid| state.has_viewing_lease(uid));
+    let stream_guard =
+        (!leased).then(|| crate::shared_state::StreamGuard::new(state.active_streams.clone()));
 
     // Reap the ffmpeg child process, release VAAPI slot, and clean up symlink.
     // For the queue channel, also watchdog the playlist head: when the viewer

@@ -141,7 +141,9 @@ Because a Direct Play client's transfers finish long before playback does,
 native clients hold a viewing lease (`POST /api/viewing/{uid}`, renewed
 while playing) that folds into `active_streams`, keeping the status display
 and the deploy guard truthful; untagged consumers still count while bytes
-move.
+move. The web queue player holds the same lease while a started queue's
+head is loaded in an on-screen player, since burst refills leave no stream
+open between fetches.
 
 ## Frontend (`src/frontend/`)
 

@@ -137,6 +137,19 @@ fn lease_count(
     map.len()
 }
 
+/// #113: whether `uid` holds a lease that is still fresh at `now`.
+fn lease_fresh(
+    leases: &std::sync::Mutex<HashMap<String, std::time::Instant>>,
+    uid: &str,
+    now: std::time::Instant,
+) -> bool {
+    leases
+        .lock()
+        .unwrap()
+        .get(uid)
+        .is_some_and(|at| now.duration_since(*at) < VIEWING_LEASE_TTL)
+}
+
 /// RAII guard: increments the active-stream count on creation and decrements
 /// it when dropped (i.e. when the ffmpeg reaper task finishes).
 pub struct StreamGuard(Arc<AtomicUsize>);
@@ -393,16 +406,22 @@ impl SharedAppState {
     }
 
     /// Number of clients that count as watching: in-flight stream transfers
-    /// plus fresh native viewing leases (#186 — Direct Play transfers finish
-    /// ahead of playback, so transfers alone undercount native viewers).
+    /// plus fresh viewing leases (#186 — Direct Play transfers finish ahead
+    /// of playback, and #113 — web queue refills idle between bursts, so
+    /// transfers alone undercount both).
     pub fn active_stream_count(&self) -> usize {
         self.active_streams.load(Ordering::SeqCst)
             + lease_count(&self.viewing_leases, std::time::Instant::now())
     }
 
-    /// #186: renew a native viewing lease (heartbeat).
+    /// #186: renew a viewing lease (heartbeat).
     pub fn renew_viewing_lease(&self, uid: &str) {
         lease_renew(&self.viewing_leases, uid, std::time::Instant::now());
+    }
+
+    /// #113: whether `uid` holds a fresh viewing lease right now.
+    pub fn has_viewing_lease(&self, uid: &str) -> bool {
+        lease_fresh(&self.viewing_leases, uid, std::time::Instant::now())
     }
 
     /// #186: end a lease immediately (clean stop/suspend), so a parked client
@@ -773,6 +792,20 @@ mod tests {
         // Clean stop: the lease disappears without waiting out the TTL.
         map.lock().unwrap().remove("a");
         assert_eq!(lease_count(&map, later), 0);
+    }
+
+    #[test]
+    fn test_lease_fresh_tracks_one_uid() {
+        // #113: a queue stream skips its guard only while its own uid
+        // holds a fresh lease.
+        let map = std::sync::Mutex::new(HashMap::new());
+        let t0 = std::time::Instant::now();
+        assert!(!lease_fresh(&map, "a", t0));
+        lease_renew(&map, "a", t0);
+        assert!(lease_fresh(&map, "a", t0));
+        assert!(!lease_fresh(&map, "b", t0));
+        let later = t0 + VIEWING_LEASE_TTL + std::time::Duration::from_secs(1);
+        assert!(!lease_fresh(&map, "a", later));
     }
 
     #[test]
