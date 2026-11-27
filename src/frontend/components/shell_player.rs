@@ -42,6 +42,22 @@ pub fn ShellPlayer() -> Element {
 
     let channel = shell.read().channel.clone();
 
+    // #119: a browser tab whose bundle is from another build than the server
+    // plays nothing until the page is refreshed. Web only: the native
+    // clients update through their own button.
+    let update = use_context::<Signal<crate::frontend::UpdateAvailable>>();
+    let stale = cfg!(target_arch = "wasm32") && update().0;
+    use_effect(move || {
+        let stale = cfg!(target_arch = "wasm32") && update().0;
+        if stale {
+            has_error.set(false);
+        }
+        document::eval(&format!(
+            "var v=document.getElementById('{id}'); if(v&&v._setStale){{v._setStale({stale});}}",
+            id = SHELL_VIDEO_ID,
+        ));
+    });
+
     // Channels for the full-mode selector
     let channels_resource = use_resource(api::get_channels);
     // #68: kid mode — read the context ONCE at top level (hook discipline:
@@ -598,7 +614,12 @@ pub fn ShellPlayer() -> Element {
         let ch = shell.read().channel.clone();
         match ch {
             Some(ch) => {
-                let url = format!("{}/api/stream/{}", api::api_base_url(), ch);
+                let url = format!(
+                    "{}/api/stream/{}{}",
+                    api::api_base_url(),
+                    ch,
+                    bundle_query()
+                );
                 document::eval(&format!(
                     "var v=document.getElementById('{id}');\
                      if(v){{v._channelId='{ch}';\
@@ -753,7 +774,12 @@ pub fn ShellPlayer() -> Element {
             // ── The one true video element ────────────────────────────────
             div {
                 class: "shell-video-wrap",
-                if error_state {
+                if stale && channel.is_some() {
+                    div {
+                        class: "video-standby",
+                        "A newer build is live on the server. Refresh this page to keep watching."
+                    }
+                } else if error_state {
                     div { class: "video-standby", "Please stand by" }
                 }
                 if channel.is_none() {
@@ -768,17 +794,26 @@ pub fn ShellPlayer() -> Element {
                 if !cfg!(native_surface) {
                 video {
                     id: "{SHELL_VIDEO_ID}",
-                    class: if error_state { "video-element video-hidden" } else { "video-element" },
+                    class: if error_state || (stale && channel.is_some()) { "video-element video-hidden" } else { "video-element" },
                     controls: true,
                     autoplay: true,
                     playsinline: true,
                     preload: "auto",
                     onmounted: move |_| {
                         document::eval(&shell_mount_js());
+                        if cfg!(target_arch = "wasm32") && update.peek().0 {
+                            document::eval(&format!(
+                                "var v=document.getElementById('{id}'); if(v&&v._setStale){{v._setStale(true);}}",
+                                id = SHELL_VIDEO_ID,
+                            ));
+                        }
                     },
                     onerror: move |_| {
                         // No channel → an empty src error is expected; ignore.
-                        if shell.read().channel.is_none() {
+                        // A stale bundle (#119) waits for a refresh, no retry.
+                        if shell.read().channel.is_none()
+                            || (cfg!(target_arch = "wasm32") && update.peek().0)
+                        {
                             return;
                         }
                         has_error.set(true);
@@ -963,6 +998,17 @@ async fn apply_default_tracks(p: &crate::player::controller::PlayerController, c
 /// stream-end reload, autoplay with muted fallback + persistent gesture
 /// unlock. Reads the CURRENT channel from `v._channelId` at reload time, so
 /// the same closures survive channel switches.
+/// #119: the query that tags a stream URL with this bundle's build identity,
+/// empty off the web (only browser bundles go stale against their server).
+#[cfg(not(feature = "native-player"))]
+fn bundle_query() -> String {
+    if cfg!(target_arch = "wasm32") {
+        format!("?b={}", crate::BUILD_VERSION)
+    } else {
+        String::new()
+    }
+}
+
 fn shell_mount_js() -> String {
     format!(
         r#"(function() {{
@@ -971,6 +1017,14 @@ fn shell_mount_js() -> String {
     v._shellInit = true;
     var useMSE = false;
     v._viewUid = 'web-' + Date.now().toString(36) + '-' + Math.floor(Math.random() * 4294967296).toString(36);
+    // #119: every stream request names this bundle's build, and a bundle
+    // from another build than the server opens no session at all.
+    var BUILD = '{build}';
+    v._stale = false;
+    function withBuild(url) {{
+        if (!BUILD || url.indexOf('/api/stream/') === -1 || /[?&]b=/.test(url)) return url;
+        return url + (url.indexOf('?') === -1 ? '?' : '&') + 'b=' + encodeURIComponent(BUILD);
+    }}
 
     // ── Audio intent ────────────────────────────────────────────────
     // Track what the USER wants (via the native controls' volumechange)
@@ -1016,6 +1070,8 @@ fn shell_mount_js() -> String {
     document.addEventListener('keydown', unmuteOnGesture, true);
 
     v._reload = function(newUrl) {{
+        if (v._stale) return;
+        newUrl = withBuild(newUrl);
         v._stalled = 0;
         v._qWait = (v._qWait || 0) + 1; // a real reload invalidates building-wait loops (#110)
         // #73: queue playback ALWAYS goes through VOD MSE — the real
@@ -1088,11 +1144,12 @@ fn shell_mount_js() -> String {
         vod = null;
     }}
     function startVodMSE(startAt, forceTranscode, why) {{
+        if (v._stale) return;
         stopVod();
         if (v._mseCleanup) {{ try {{ v._mseCleanup(); }} catch(e) {{}} v._mseCleanup = null; }}
         var mime = 'video/mp4; codecs="avc1.640028,mp4a.40.2"';
         if (!window.MediaSource || !MediaSource.isTypeSupported(mime)) {{
-            v.src = '{base_url}/api/stream/queue?r=' + Date.now() + '&start=' + startAt + '&viewing=' + v._viewUid;
+            v.src = withBuild('{base_url}/api/stream/queue?r=' + Date.now() + '&start=' + startAt + '&viewing=' + v._viewUid);
             v.load(); tryPlay();
             return;
         }}
@@ -1226,7 +1283,8 @@ fn shell_mount_js() -> String {
                 var ctrl = new AbortController();
                 s.abort = ctrl; // stopVod aborts the CURRENT burst
                 var closedByCap = false;
-                fetch('{base_url}/api/stream/queue?r=' + Date.now() + '&start=' + at + '&viewing=' + v._viewUid + ((forceTranscode || v._vodForce) ? '&transcode=force' : ''), {{ signal: ctrl.signal }})
+                if (v._stale) return;
+                fetch(withBuild('{base_url}/api/stream/queue?r=' + Date.now() + '&start=' + at + '&viewing=' + v._viewUid + ((forceTranscode || v._vodForce) ? '&transcode=force' : '')), {{ signal: ctrl.signal }})
                     .then(function(r) {{
                         if (s.dead) return;
                         // A refused stream (non-OK: building queue, no head)
@@ -1502,7 +1560,7 @@ fn shell_mount_js() -> String {
         }} catch(e) {{}}
     }}
     function leaseTick() {{
-        var active = v.isConnected && v._channelId === 'queue' && !v._slotReleased &&
+        var active = v.isConnected && !v._stale && v._channelId === 'queue' && !v._slotReleased &&
             v._queuePlaying === true && v._queueUid !== null && v._queueUid !== undefined;
         if (active) {{
             leaseHeld = true;
@@ -1520,6 +1578,31 @@ fn shell_mount_js() -> String {
     window.addEventListener('pagehide', function() {{
         if (leaseHeld) {{ leaseHeld = false; leaseSend('DELETE'); }}
     }});
+
+    // #119: going stale tears the stream down, as a slotless page does, and
+    // nothing reopens it. A bundle that matches its server again (a rollback)
+    // rejoins: channels at the wall clock, the queue at its playhead.
+    v._setStale = function(stale) {{
+        if (stale === v._stale) return;
+        if (stale) {{
+            var at = v.currentTime || 0;
+            v._stale = true;
+            try {{ stopVod(); }} catch(e) {{}}
+            if (v._mseCleanup) {{ try {{ v._mseCleanup(); }} catch(e) {{}} v._mseCleanup = null; }}
+            useMSE = false;
+            if (!v._slotReleased) v._resumeAt = at;
+            v.pause();
+            v.removeAttribute('src');
+            v.load();
+            leaseTick();
+            return;
+        }}
+        v._stale = false;
+        if (v._channelId && !v._slotReleased) {{
+            v._reload('{base_url}/api/stream/' + v._channelId + '?r=' + Date.now() +
+                (v._channelId === 'queue' ? ('&start=' + (v._resumeAt || 0)) : ''));
+        }}
+    }};
 
     // #109: burst-splice decode errors. Crossing into a refill's appended
     // region intermittently throws MEDIA_ERR_DECODE (Firefox: 'file is
@@ -1614,6 +1697,8 @@ fn shell_mount_js() -> String {
     }}, 500);
 
     function startMSE(v, url) {{
+        if (v._stale) return;
+        url = withBuild(url);
         if (!window.MediaSource || !MediaSource.isTypeSupported('video/mp4; codecs="avc1.640028,mp4a.40.2"')) {{
             return;
         }}
@@ -1695,6 +1780,11 @@ fn shell_mount_js() -> String {
 }})()"#,
         vid = SHELL_VIDEO_ID,
         base_url = api::api_base_url(),
+        build = if cfg!(target_arch = "wasm32") {
+            crate::BUILD_VERSION
+        } else {
+            ""
+        },
     )
 }
 

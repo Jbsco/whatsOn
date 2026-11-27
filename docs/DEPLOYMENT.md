@@ -198,6 +198,13 @@ locked image cannot be deleted); the relaunched client sweeps the leftover
 at startup. The web client surfaces the same availability as a hard-refresh
 notice.
 
+A browser tab that was open before a deploy runs the previous bundle until
+it is refreshed. Such a tab plays nothing: its player shows a refresh
+notice, and the server answers 409 to stream requests tagged with another
+build. An always-on browser display therefore needs one refresh after each
+deploy. Players that send no build tag (the native clients, command-line
+tools) are unaffected.
+
 ## Host-specific operator notes
 
 This document is intentionally generic. Specifics for a given deployment, the
