@@ -1,0 +1,3 @@
+# whatsOn service account. Its home is the state directory, so a config that
+# keeps the database under ~ stays inside what the units may write.
+u whatson - "whatsOn" /var/lib/whatson
