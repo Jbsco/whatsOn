@@ -9,11 +9,12 @@
 # Like deploy, the restart is gated on active viewers unless --force is given.
 # A rollback is usually reactive to a broken release, so --force is common here.
 #
-# Env: WHATSON_HOST (default nodelab-srv), WHATSON_BASE (default /opt/whatson)
+# Settings (WHATSON_HOST, WHATSON_BASE) come from the environment, a local
+# deploy.env, or generic defaults: see deploy-env.sh.
 set -euo pipefail
 
-HOST="${WHATSON_HOST:-nodelab-srv}"
-BASE="${WHATSON_BASE:-/opt/whatson}"
+# shellcheck source=packaging/deploy-env.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/deploy-env.sh"
 
 if [ "${1:-}" = "--list" ]; then
     ssh "$HOST" "ls -1dt '$BASE'/releases/*/ | sed 's#.*/releases/##; s#/\$##'; echo; echo current: \$(basename \$(readlink -f '$BASE/current'))"

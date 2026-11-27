@@ -60,8 +60,11 @@ packaging/deploy.sh            # build → push → flip → restart → prune
 packaging/deploy.sh --force    # ... overriding the viewer guard (step 3)
 ```
 
-`WHATSON_HOST` selects the target (default `nodelab-srv`); `WHATSON_BASE` and
-`KEEP_RELEASES` (default 5) override the install base and retention. The script:
+`WHATSON_HOST` selects the ssh target (default `whatson-server`); `WHATSON_BASE`
+and `KEEP_RELEASES` (default 5) override the install base and retention. A
+build machine keeps its own target in `~/.config/whatson/deploy.env`, one
+`KEY=VALUE` per line, so no checkout has to name it; the environment wins over
+that file. The script first checks that it can reach the server. Then it:
 
 1. Builds the optimized binary and the WASM frontend locally, shipping exactly
    one asset generation (the dist is cleaned first, so a stale `index.html` can

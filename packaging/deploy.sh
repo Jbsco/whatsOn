@@ -13,19 +13,23 @@
 # The restart is gated on active viewers: if any stream is playing, the
 # deploy aborts before touching the service. Pass --force to restart anyway.
 #
-# Env overrides:
-#   WHATSON_HOST   ssh target for the server (default: nodelab-srv)
-#   WHATSON_BASE   remote install base (default: /opt/whatson)
-#   KEEP_RELEASES  how many old releases to retain (default: 5)
+# Settings (WHATSON_HOST, WHATSON_BASE, KEEP_RELEASES) come from the
+# environment, a local deploy.env, or generic defaults: see deploy-env.sh.
 set -euo pipefail
 
-HOST="${WHATSON_HOST:-nodelab-srv}"
-BASE="${WHATSON_BASE:-/opt/whatson}"
-KEEP="${KEEP_RELEASES:-5}"
+REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=packaging/deploy-env.sh
+. "$REPO_DIR/packaging/deploy-env.sh"
 FORCE=0
 [ "${1:-}" = "--force" ] && FORCE=1
-REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_DIR"
+
+# Reach the server before the build, not after it.
+ssh -o ConnectTimeout=10 "$HOST" true || {
+    echo "ERROR: cannot reach '$HOST' over ssh."
+    echo "       Set WHATSON_HOST, or put WHATSON_HOST=<server> in $DEPLOY_ENV_FILE"
+    exit 1
+}
 
 # Resolve the dx CLI (often in ~/.cargo/bin, which non-login shells may miss)
 DX="$(command -v dx || true)"
