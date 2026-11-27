@@ -112,15 +112,13 @@ jobs:
           test "$(git describe --tags --match 'v*' --abbrev=8)" = "$VERSION"
           # client artifacts (PR-proven)
           bash packaging/build-clients.sh "$VERSION" dist
-          # server payload: binary + web dist, what deploy.sh ships
+          # server payload: binary + web dist, what deploy.sh ships, plus
+          # the units, example config and licence for packagers; then a
+          # .sha256 beside every artifact
           cargo build --release --bin whatson
           rm -rf target/dx/whatson-web/release/web/public
           dx build --release --platform web --bin whatson-web
-          SRV="$(mktemp -d)"
-          install -m 0755 target/release/whatson "$SRV/whatson"
-          cp -r target/dx/whatson-web/release/web/public "$SRV/web"
-          tar czf "dist/whatson-server-$VERSION-linux-x86_64.tar.gz" -C "$SRV" whatson web
-          rm -rf "$SRV"
+          bash packaging/server-payload.sh "$VERSION" dist
           ls -la dist/
 
       - name: Create release
