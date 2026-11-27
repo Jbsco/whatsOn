@@ -50,6 +50,27 @@ only if it does not already exist**. It grants the deploy user ownership of
 `/opt/whatson` so subsequent pushes need no root. Override the accounts with
 `WHATSON_USER=` and `DEPLOY_USER=`.
 
+The shipped units wait for `/media`, where the example config keeps its
+library. A host whose library is mounted elsewhere names its mount points in
+a drop-in for each service, which no later install or deploy overwrites:
+
+```bash
+sudo systemctl edit whatson whatson-index
+# [Unit]
+# RequiresMountsFor=/mnt/library-a /mnt/library-b
+```
+
+The script is safe to run again after a version bump. A re-run keeps what the
+host set for itself:
+
+- `/etc/whatson/channels.yaml` is never overwritten.
+- Service account and owner of `/opt/whatson` stay as installed.
+- Unit files that change are first saved under `/etc/whatson/unit-backups/`.
+  Mount points an old unit waited for move into a drop-in
+  (`<unit>.d/10-local-mounts.conf`), written once and never rewritten.
+- Unit files with other settings of their own are left as is and reported.
+  `WHATSON_REPLACE_UNITS=1` replaces one after saving it.
+
 ## Deploy / upgrade (from the build machine)
 
 Merged changes reach the server by running the deploy script from a machine with
