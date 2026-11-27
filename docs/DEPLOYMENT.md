@@ -196,7 +196,7 @@ selects its display backend exactly as a fresh session launch would. On
 Windows the installer renames the running exe aside before extracting (a
 locked image cannot be deleted); the relaunched client sweeps the leftover
 at startup. The web client surfaces the same availability as a hard-refresh
-notice.
+notice, with a cyan asterisk in place of the pink one.
 
 A browser tab that was open before a deploy runs the previous bundle until
 it is refreshed. Such a tab plays nothing: its player shows a refresh

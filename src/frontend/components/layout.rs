@@ -71,6 +71,8 @@ pub fn Header() -> Element {
     let is_admin = use_context::<Signal<IsAdmin>>()().0;
     // #166: update-availability asterisk on the brand, visible from any
     // screen (the home page carries the details and the update button).
+    // #239: pink means an update the client installs with its button; cyan
+    // means a browser tab that needs a manual refresh.
     let update = use_context::<Signal<crate::frontend::UpdateAvailable>>()().0;
 
     rsx! {
@@ -78,7 +80,13 @@ pub fn Header() -> Element {
             Link { to: Route::Home {}, class: "brand",
                 h1 {
                     "whatsOn"
-                    if update {
+                    if update && cfg!(target_arch = "wasm32") {
+                        span {
+                            class: "brand-refresh",
+                            title: "A newer build is live on the server: refresh this page",
+                            "*"
+                        }
+                    } else if update {
                         span { class: "brand-update", title: "Update available", "*" }
                     }
                 }
