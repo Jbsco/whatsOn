@@ -295,6 +295,14 @@ pub(crate) fn generate_schedule_window(
     channel_id: &str,
     now: DateTime<Utc>,
 ) -> crate::Result<(String, Vec<ScheduleBlock>)> {
+    // #231: with nothing indexed yet (a first start), every schedule entry
+    // of every channel would fail and warn one by one. Say it once; the
+    // startup index requests a fresh generation when it has stored media.
+    if media.is_empty() {
+        return Err(crate::WhatsOnError::Scheduling(
+            "library is empty: schedules wait for the first index".to_string(),
+        ));
+    }
     let date_key = now.format("%Y-%m-%d").to_string();
     let generator = ScheduleGenerator::new(channels.to_vec(), media);
 
@@ -349,6 +357,23 @@ mod tests {
             primary_media: media,
             fill_media: vec![],
         }
+    }
+
+    #[test]
+    fn test_empty_library_is_one_error_not_a_warning_per_entry() {
+        // #231: generation stops before the generator walks any entry.
+        let channel = crate::core::channel::Channel::new(
+            ChannelId::new("some-channel"),
+            "Some Channel".to_string(),
+            crate::core::channel::ScheduleTemplate::Marathon {
+                block_duration: None,
+                order: crate::core::channel::MarathonOrder::Listed,
+            },
+        );
+        let err = generate_schedule_window(&[channel], Vec::new(), "some-channel", Utc::now())
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("library is empty"), "{err}");
     }
 
     #[test]
