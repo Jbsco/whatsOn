@@ -221,13 +221,104 @@ pub async fn advance(
 
 /// POST /api/queue/diag — #105: the VOD player's self-diagnostics land in
 /// the server journal, so field reproductions carry the client's story
-/// without anyone reading a browser console. Body is length-capped.
+/// without anyone reading a browser console. Body is length-capped, and
+/// each client address is rate-limited (#119): lines over the limit get
+/// 429 and are counted, not logged.
 #[derive(Deserialize)]
 pub struct DiagRequest {
     pub msg: String,
 }
 
-pub async fn diag(Json(req): Json<DiagRequest>) -> axum::http::StatusCode {
+/// #119: diag lines one client may log. A healthy player narrates a few
+/// lines per minute with short runs around a recovery; a runaway one sent 25
+/// lines a second.
+const DIAG_BURST: f64 = 30.0;
+const DIAG_PER_SEC: f64 = 2.0;
+/// Clients tracked at once; idle ones are forgotten when the table fills.
+const DIAG_CLIENT_CAP: usize = 256;
+const DIAG_CLIENT_IDLE: std::time::Duration = std::time::Duration::from_secs(60);
+/// Least time between two "dropped" notices for one client.
+const DIAG_NOTICE_EVERY: std::time::Duration = std::time::Duration::from_secs(10);
+
+struct DiagBudget {
+    tokens: f64,
+    at: std::time::Instant,
+    dropped: u64,
+    noticed: Option<std::time::Instant>,
+}
+
+/// Token bucket per client address for POST /api/queue/diag.
+#[derive(Default)]
+struct DiagLimiter {
+    clients: std::collections::HashMap<std::net::IpAddr, DiagBudget>,
+}
+
+#[derive(Debug, PartialEq)]
+enum DiagVerdict {
+    /// Log the line. `dropped` is the count to report as dropped since the
+    /// last notice, 0 for nothing to report.
+    Log {
+        dropped: u64,
+    },
+    Drop,
+}
+
+impl DiagLimiter {
+    fn check(&mut self, ip: std::net::IpAddr, now: std::time::Instant) -> DiagVerdict {
+        if !self.clients.contains_key(&ip) && self.clients.len() >= DIAG_CLIENT_CAP {
+            self.clients
+                .retain(|_, b| now.duration_since(b.at) < DIAG_CLIENT_IDLE);
+            if self.clients.len() >= DIAG_CLIENT_CAP {
+                return DiagVerdict::Drop;
+            }
+        }
+        let b = self.clients.entry(ip).or_insert(DiagBudget {
+            tokens: DIAG_BURST,
+            at: now,
+            dropped: 0,
+            noticed: None,
+        });
+        let refill = now.duration_since(b.at).as_secs_f64() * DIAG_PER_SEC;
+        b.tokens = (b.tokens + refill).min(DIAG_BURST);
+        b.at = now;
+        if b.tokens < 1.0 {
+            b.dropped += 1;
+            return DiagVerdict::Drop;
+        }
+        b.tokens -= 1.0;
+        let due = b
+            .noticed
+            .is_none_or(|at| now.duration_since(at) >= DIAG_NOTICE_EVERY);
+        if b.dropped > 0 && due {
+            b.noticed = Some(now);
+            return DiagVerdict::Log {
+                dropped: std::mem::take(&mut b.dropped),
+            };
+        }
+        DiagVerdict::Log { dropped: 0 }
+    }
+}
+
+static DIAG_LIMITER: std::sync::LazyLock<std::sync::Mutex<DiagLimiter>> =
+    std::sync::LazyLock::new(Default::default);
+
+pub async fn diag(
+    axum::extract::ConnectInfo(addr): axum::extract::ConnectInfo<std::net::SocketAddr>,
+    Json(req): Json<DiagRequest>,
+) -> axum::http::StatusCode {
+    let verdict = DIAG_LIMITER
+        .lock()
+        .unwrap()
+        .check(addr.ip(), std::time::Instant::now());
+    match verdict {
+        DiagVerdict::Drop => return axum::http::StatusCode::TOO_MANY_REQUESTS,
+        DiagVerdict::Log { dropped } if dropped > 0 => tracing::warn!(
+            "[vod-client] {} went over its diag rate limit: {} line(s) dropped",
+            addr.ip(),
+            dropped
+        ),
+        DiagVerdict::Log { .. } => {}
+    }
     let msg: String = req.msg.chars().take(400).collect();
     tracing::info!("[vod-client] {}", msg);
     axum::http::StatusCode::NO_CONTENT
@@ -323,5 +414,86 @@ pub async fn remove(State(state): State<AppState>, Path(uid): Path<u64>) -> Stat
         StatusCode::NO_CONTENT
     } else {
         StatusCode::NOT_FOUND
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::{IpAddr, Ipv4Addr};
+    use std::time::{Duration, Instant};
+
+    fn ip(n: u8) -> IpAddr {
+        IpAddr::V4(Ipv4Addr::new(192, 0, 2, n))
+    }
+
+    #[test]
+    fn test_diag_limit_allows_a_burst_then_drops() {
+        let mut lim = DiagLimiter::default();
+        let t0 = Instant::now();
+        for _ in 0..DIAG_BURST as usize {
+            assert_eq!(lim.check(ip(1), t0), DiagVerdict::Log { dropped: 0 });
+        }
+        assert_eq!(lim.check(ip(1), t0), DiagVerdict::Drop);
+        // Another client has its own budget.
+        assert_eq!(lim.check(ip(2), t0), DiagVerdict::Log { dropped: 0 });
+    }
+
+    #[test]
+    fn test_diag_limit_refills_and_reports_drops_once_per_notice_window() {
+        let mut lim = DiagLimiter::default();
+        let t0 = Instant::now();
+        for _ in 0..DIAG_BURST as usize {
+            lim.check(ip(1), t0);
+        }
+        for _ in 0..5 {
+            assert_eq!(lim.check(ip(1), t0), DiagVerdict::Drop);
+        }
+        // One second refills DIAG_PER_SEC lines; the first reports the drops.
+        let t1 = t0 + Duration::from_secs(1);
+        assert_eq!(lim.check(ip(1), t1), DiagVerdict::Log { dropped: 5 });
+        assert_eq!(lim.check(ip(1), t1), DiagVerdict::Log { dropped: 0 });
+        assert_eq!(lim.check(ip(1), t1), DiagVerdict::Drop);
+        // Still over the limit a second later: logged, but no second notice
+        // inside the window.
+        let t2 = t1 + Duration::from_secs(1);
+        assert_eq!(lim.check(ip(1), t2), DiagVerdict::Log { dropped: 0 });
+        // Past the window the held count is reported.
+        let t3 = t1 + DIAG_NOTICE_EVERY;
+        assert_eq!(lim.check(ip(1), t3), DiagVerdict::Log { dropped: 1 });
+    }
+
+    #[test]
+    fn test_diag_limit_sustains_only_its_refill_rate() {
+        // 25 lines a second for a minute, as in the field report: what gets
+        // logged is the burst plus the refill, never the flood.
+        let mut lim = DiagLimiter::default();
+        let t0 = Instant::now();
+        let mut logged = 0u32;
+        for i in 0..(25 * 60) {
+            let now = t0 + Duration::from_millis(40 * i);
+            if matches!(lim.check(ip(1), now), DiagVerdict::Log { .. }) {
+                logged += 1;
+            }
+        }
+        let ceiling = (DIAG_BURST + DIAG_PER_SEC * 60.0) as u32;
+        assert!(logged <= ceiling, "logged {logged}, ceiling {ceiling}");
+        assert!(logged >= ceiling - 2, "logged {logged}, ceiling {ceiling}");
+    }
+
+    #[test]
+    fn test_diag_limit_forgets_idle_clients_when_full() {
+        let mut lim = DiagLimiter::default();
+        let t0 = Instant::now();
+        for n in 0..DIAG_CLIENT_CAP {
+            let addr = IpAddr::V4(Ipv4Addr::new(198, 51, (n / 256) as u8, (n % 256) as u8));
+            lim.check(addr, t0);
+        }
+        // Full, nobody idle yet: a new client is refused.
+        assert_eq!(lim.check(ip(1), t0), DiagVerdict::Drop);
+        // Once the others have idled out, it gets a budget.
+        let later = t0 + DIAG_CLIENT_IDLE + Duration::from_secs(1);
+        assert_eq!(lim.check(ip(1), later), DiagVerdict::Log { dropped: 0 });
+        assert_eq!(lim.clients.len(), 1);
     }
 }
