@@ -13,7 +13,7 @@ marathons and re-runs, anchor a broadcast day the way classic television
 did, or skip the schedule and queue anything from the library for immediate
 VOD watching.
 
-[TODO: Screenshot of the TV guide]
+![Channel guide: four channels in a timeline grid, with Channel 1 tuned in the preview player](docs/screenshots/guide.png)
 
 ## How it works
 
@@ -65,7 +65,7 @@ Watching in a browser:
   as VOD with a native seek bar, skip, reorder, and remove. Queue playback
   self-heals from stalls and decode errors.
 
-[TODO: Screenshot of the queue page with items queued and playing]
+![Queue page: a library search for "sitcom" beside a queue of six items, the first one playing](docs/screenshots/queue.png)
 
 Watching with the native desktop client (Linux and Windows):
 
@@ -83,7 +83,7 @@ Watching with the native desktop client (Linux and Windows):
 - App-owned fullscreen, persistent window geometry, an idle-hiding cursor,
   and one-click self-update from the server with an automatic restart.
 
-[TODO: Screenshot of the native client playing a channel, on-screen controller visible]
+![Linux desktop client playing Channel 1, with the broadcast layout of the on-screen controller](docs/screenshots/native-client.png)
 
 Operations:
 
@@ -98,7 +98,7 @@ Operations:
 - Release-directory deployment with an atomic symlink flip and rollback;
   every merge to main publishes a rolling release.
 
-[TODO: Screenshot of the home page status panel and install lines]
+![Home page: channel cards, server and library status, and the Linux and Windows install lines](docs/screenshots/home.png)
 
 ## Quick start (server)
 
