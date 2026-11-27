@@ -11,6 +11,8 @@ H.264 so whatsOn streams them by copy instead of transcoding on every
 playback, and moves each original into a same-mount holding archive.
 
 Runs on the server, where its media mounts live. Python 3 + ffmpeg/ffprobe.
+Name those mounts with `--mounts` or `WHATSON_MOUNTS` (comma-separated); the
+default is `/media`, as in the example config.
 
 ### Quality contract
 
