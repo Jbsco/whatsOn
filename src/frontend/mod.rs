@@ -71,7 +71,8 @@ pub struct ShellPlayerState {
 /// a client artifact whose version differs from the running build. Web: the
 /// server's version differs from the bundle's baked identity (a stale tab
 /// after a deploy, #119). Shown as the brand asterisk on every screen and in
-/// the home status section.
+/// the home status section: pink for a native update, cyan for a browser tab
+/// that needs a manual refresh (#239).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct UpdateAvailable(pub bool);
 
@@ -495,7 +496,7 @@ pub fn Home() -> Element {
                                 class: "status-row",
                                 span { class: "status-light spacer" }
                                 span {
-                                    class: "status-update",
+                                    class: "status-refresh",
                                     "A newer build is live on the server: hard-refresh this page to update"
                                 }
                             }

@@ -1222,6 +1222,7 @@ main.config {
 .status-light.ok { background: #4caf50; }
 .status-light.spacer { background: transparent; }
 .status-update { color: #ff6bcb; }
+.status-refresh { color: #6be4ff; }
 
 /* #173: the update button while the updater runs */
 .action-buttons .btn:disabled {
@@ -1232,6 +1233,8 @@ main.config {
 
 /* #166: brand asterisk when a newer build is available */
 .brand-update { color: #ff6bcb; margin-left: 0.1rem; }
+/* #239: cyan when a browser tab needs a manual refresh */
+.brand-refresh { color: #6be4ff; margin-left: 0.1rem; }
 .install-hint code {
     background: var(--surface, #1a1a1a);
     border: 1px solid var(--border, #333);
