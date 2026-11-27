@@ -63,6 +63,15 @@ pub struct StreamParams {
     /// #113: the viewing-lease uid of a web queue viewer. While that lease
     /// is fresh the viewer is counted by it, and this stream takes no guard.
     pub viewing: Option<String>,
+    /// #119: the build identity of the web bundle that asks. A bundle from
+    /// another build than this server is refused; requests without the tag
+    /// (other players, command-line tools) are served as before.
+    pub b: Option<String>,
+}
+
+/// #119: whether a request's build tag belongs to another build than `server`.
+fn stale_bundle(tag: Option<&str>, server: &str) -> bool {
+    tag.is_some_and(|b| b != server)
 }
 
 /// Determine MIME type from file extension
@@ -450,6 +459,13 @@ pub async fn stream_channel(
     Path(channel_id): Path<String>,
     Query(params): Query<StreamParams>,
 ) -> Result<Response, StatusCode> {
+    // #119: a web bundle from another build opens no session here. Its page
+    // shows a refresh notice; a runaway one is turned away before any ffmpeg
+    // starts.
+    if stale_bundle(params.b.as_deref(), crate::BUILD_VERSION) {
+        return Err(StatusCode::CONFLICT);
+    }
+
     // Resolve the current block: the reserved "queue" channel plays the
     // ad-hoc playlist head; everything else resolves the block covering NOW
     // from the shared schedule cache. (The executor's playback_state lags a
@@ -1335,6 +1351,16 @@ pub async fn test_signal() -> Result<Response, StatusCode> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_stale_bundle_refuses_only_a_tag_from_another_build() {
+        // #119: untagged consumers and the matching bundle are served.
+        assert!(!stale_bundle(None, "v1.0.0"));
+        assert!(!stale_bundle(Some("v1.0.0"), "v1.0.0"));
+        assert!(stale_bundle(Some("v0.9.9"), "v1.0.0"));
+        assert!(stale_bundle(Some("v1.0.0-1-gabcdef01"), "v1.0.0"));
+        assert!(stale_bundle(Some(""), "v1.0.0"));
+    }
 
     #[test]
     fn test_parse_range_full() {
