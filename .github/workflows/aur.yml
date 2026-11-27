@@ -1,9 +1,11 @@
 name: AUR
 
 # Nightly, and on demand: when the latest release differs from the version
-# of the AUR package that the repository variable AUR_PACKAGE names, update
-# that package to the release (packaging/aur.sh). Until the variable is set,
-# nothing runs. The SSH key is a secret of the aur environment, which should
+# of the AUR package that the repository variable AUR_PACKAGE names, and
+# something the package installs changed in between (packaging/aur-changed.sh),
+# update that package to the release (packaging/aur.sh). A release that
+# changed only documents, CI or tooling is skipped. Until the variable is
+# set, nothing runs. The SSH key is a secret of the aur environment, which should
 # be limited to main. The AUR downloads release assets, so this needs a
 # public repository. Jobs run on the self-hosted runner, as CI does; its host
 # provides makepkg. GitHub turns scheduled workflows off after 60 days
@@ -32,6 +34,11 @@ jobs:
       linux: ${{ steps.compare.outputs.linux }}
       windows: ${{ steps.compare.outputs.windows }}
     steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
       - name: Compare the latest release with the AUR package
         id: compare
         env:
@@ -41,21 +48,32 @@ jobs:
           tag=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
           aur=$(curl -fsS "https://aur.archlinux.org/rpc/v5/info?arg[]=$PACKAGE" | jq -r '.results[0].Version // ""')
           echo "latest release $tag, AUR $PACKAGE ${aur:-not found}"
-          if [ "${aur%-*}" != "${tag#v}" ]; then
-            sum() {
-              gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern "$1.sha256" --output - | cut -d' ' -f1
-            }
-            server=$(sum "whatson-server-$tag-linux-x86_64.tar.gz")
-            linux=$(sum "whatson-desktop-$tag-linux-x86_64.tar.gz")
-            windows=$(sum "whatson-desktop-$tag-windows-x86_64.zip")
-            for s in "$server" "$linux" "$windows"; do test "${#s}" = 64; done
-            {
-              echo "version=$tag"
-              echo "server=$server"
-              echo "linux=$linux"
-              echo "windows=$windows"
-            } >> "$GITHUB_OUTPUT"
+          packaged="v${aur%-*}"
+          if [ "$packaged" = "$tag" ]; then
+            echo "the AUR package is at the latest release"
+            exit 0
           fi
+          # A packaged version with a tag here can be compared; a first
+          # publish, or a version with no tag, always updates.
+          if [ -n "$aur" ] && git rev-parse -q --verify "refs/tags/$packaged" > /dev/null; then
+            if ! bash packaging/aur-changed.sh "$packaged" "$tag"; then
+              echo "nothing the package installs changed between $packaged and $tag: no update"
+              exit 0
+            fi
+          fi
+          sum() {
+            gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern "$1.sha256" --output - | cut -d' ' -f1
+          }
+          server=$(sum "whatson-server-$tag-linux-x86_64.tar.gz")
+          linux=$(sum "whatson-desktop-$tag-linux-x86_64.tar.gz")
+          windows=$(sum "whatson-desktop-$tag-windows-x86_64.zip")
+          for s in "$server" "$linux" "$windows"; do test "${#s}" = 64; done
+          {
+            echo "version=$tag"
+            echo "server=$server"
+            echo "linux=$linux"
+            echo "windows=$windows"
+          } >> "$GITHUB_OUTPUT"
 
   publish:
     needs: check
