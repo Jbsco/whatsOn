@@ -2,8 +2,8 @@
 
 whatsOn deploys as a single binary that serves its web frontend and streams
 media over HTTP on the local network. This describes the **release-directory**
-deploy model used for a self-hosted server, plus notes toward an eventual AUR
-package.
+deploy model used for a self-hosted server, and the Arch Linux package built
+from its releases.
 
 ## Design goals
 
@@ -236,23 +236,44 @@ exact host, media mounts, channel lineup, and change history, belong in a local
 operator note kept with the checkout rather than in the repository, so this file
 stays portable.
 
-## Toward an AUR package (future, not yet published)
+## Arch Linux package
 
-The layout is chosen to map cleanly onto a distro package when whatsOn reaches
-feature-completeness. A `packaging/PKGBUILD` skeleton captures the intended
-mapping (not yet functional):
+`packaging/aur/` is an AUR package, `whatson-bin`, built from release assets
+alone. One package sets up a whole deployment:
 
-| deploy model                       | package model                         |
-|------------------------------------|---------------------------------------|
-| `/opt/whatson/current/whatson`     | `/usr/bin/whatson`                    |
-| `/opt/whatson/current/web/`        | `/usr/share/whatson/web/`             |
-| `packaging/whatson.service`        | `/usr/lib/systemd/system/whatson.service` |
-| `config/channels.yaml` (seeded)    | `/etc/whatson/channels.yaml` (`backup=` in PKGBUILD) |
-| `/var/lib/whatson/`                | `/var/lib/whatson/` (`.install` creates it) |
+- server and frontend under `/usr/lib/whatson/`, with both client artifacts
+  in `clients/` beside the web root, so the server offers them as a deployed
+  release does
+- `whatson.service`, `whatson-index.service` and `whatson-index.timer`, with
+  their paths set for that layout
+- service account `whatson`, created through sysusers
+- example config, copied to `/etc/whatson/channels.yaml` only when none
+  exists
 
-Under the package model, `--web-root /usr/share/whatson/web` replaces the
-`/opt/whatson/current/web` path, and upgrades are handled by pacman (config
-protected via the PKGBUILD `backup=()` array, pacman's `.pacnew` mechanism -
-which is the packaged equivalent of "never clobber the config"). The build
-would use a `cargo`+`trunk`/`dx` build in `build()` and stage into `$pkgdir`
-in `package()`.
+After installing, edit the config and start the units:
+
+```bash
+whatson --config /etc/whatson/channels.yaml --check-config
+systemctl enable --now whatson.service whatson-index.timer
+```
+
+An upgrade replaces files under `/usr/lib/whatson/` and touches neither
+`/etc/whatson` nor `/var/lib/whatson`. The running service keeps its old build
+until it restarts, so restart it when no one is watching. Mount points other
+than `/media` go in a drop-in, as described under first-time setup.
+
+Releases supply what the package needs. `packaging/server-payload.sh` puts the
+unit files, the example config and the licence text in the server tarball, and
+writes a `.sha256` file beside every artifact.
+
+`.github/workflows/aur.yml` keeps the package at the latest release. Nightly
+and on demand, it compares the latest release with the AUR package's version
+and runs `packaging/aur.sh`, which sets `pkgver` and the checksums, writes
+`.SRCINFO`, builds the package as a check, commits and pushes. Two settings
+turn it on:
+
+- repository variable `AUR_PACKAGE`: the package's name
+- environment `aur` with secret `AUR_SSH_PRIVATE_KEY`: a key registered with
+  the AUR account that owns the package
+
+The AUR downloads release assets, so the repository has to be public.

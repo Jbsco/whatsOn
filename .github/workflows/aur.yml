@@ -1,0 +1,91 @@
+name: AUR
+
+# Nightly, and on demand: when the latest release differs from the version
+# of the AUR package that the repository variable AUR_PACKAGE names, update
+# that package to the release (packaging/aur.sh). Until the variable is set,
+# nothing runs. The SSH key is a secret of the aur environment, which should
+# be limited to main. The AUR downloads release assets, so this needs a
+# public repository. Jobs run on the self-hosted runner, as CI does; its host
+# provides makepkg. GitHub turns scheduled workflows off after 60 days
+# without activity in a public repository; Actions shows how to turn this
+# one on again.
+on:
+  schedule:
+    - cron: '23 10 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: aur
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    if: vars.AUR_PACKAGE != ''
+    runs-on: [self-hosted, linux]
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.compare.outputs.version }}
+      server: ${{ steps.compare.outputs.server }}
+      linux: ${{ steps.compare.outputs.linux }}
+      windows: ${{ steps.compare.outputs.windows }}
+    steps:
+      - name: Compare the latest release with the AUR package
+        id: compare
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PACKAGE: ${{ vars.AUR_PACKAGE }}
+        run: |
+          tag=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
+          aur=$(curl -fsS "https://aur.archlinux.org/rpc/v5/info?arg[]=$PACKAGE" | jq -r '.results[0].Version // ""')
+          echo "latest release $tag, AUR $PACKAGE ${aur:-not found}"
+          if [ "${aur%-*}" != "${tag#v}" ]; then
+            sum() {
+              gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern "$1.sha256" --output - | cut -d' ' -f1
+            }
+            server=$(sum "whatson-server-$tag-linux-x86_64.tar.gz")
+            linux=$(sum "whatson-desktop-$tag-linux-x86_64.tar.gz")
+            windows=$(sum "whatson-desktop-$tag-windows-x86_64.zip")
+            for s in "$server" "$linux" "$windows"; do test "${#s}" = 64; done
+            {
+              echo "version=$tag"
+              echo "server=$server"
+              echo "linux=$linux"
+              echo "windows=$windows"
+            } >> "$GITHUB_OUTPUT"
+          fi
+
+  publish:
+    needs: check
+    if: needs.check.outputs.version != ''
+    runs-on: [self-hosted, linux]
+    environment: aur
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Update the AUR package
+        env:
+          AUR_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+          PACKAGE: ${{ vars.AUR_PACKAGE }}
+          VERSION: ${{ needs.check.outputs.version }}
+          SERVER: ${{ needs.check.outputs.server }}
+          LINUX: ${{ needs.check.outputs.linux }}
+          WINDOWS: ${{ needs.check.outputs.windows }}
+        run: |
+          work="$(mktemp -d -p "$RUNNER_TEMP")"
+          trap 'rm -rf "$work"' EXIT
+          umask 077
+          printf '%s\n' "$AUR_KEY" > "$work/key"
+          # The AUR's ED25519 host key, matching the fingerprint aur.archlinux.org publishes.
+          echo 'aur.archlinux.org ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEuBKrPzbawxA/k2g6NcyV5jmqwJ2s+zpgZGZ7tpLIcN' \
+            > "$work/known_hosts"
+          export GIT_SSH_COMMAND="ssh -i $work/key -o IdentitiesOnly=yes -o UserKnownHostsFile=$work/known_hosts -o StrictHostKeyChecking=yes"
+          umask 022
+          git clone -q "ssh://aur@aur.archlinux.org/$PACKAGE.git" "$work/package"
+          git -C "$work/package" config user.name "$GITHUB_REPOSITORY_OWNER"
+          git -C "$work/package" config user.email "$GITHUB_REPOSITORY_OWNER@users.noreply.github.com"
+          bash packaging/aur.sh "$work/package" "${VERSION#v}" "$SERVER" "$LINUX" "$WINDOWS" --push
