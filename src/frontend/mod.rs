@@ -604,14 +604,16 @@ pub fn Guide() -> Element {
     // #80: phones default to the two-hour span — four hours across a
     // ~300 px strip renders typical programs as unreadable slivers.
     let mut scale = use_signal(default_guide_scale);
-    let mut selected_channel = use_signal(|| Option::<String>::None);
-    // Selecting a channel in the guide tunes the persistent docked player
+    // The guide's selection is the shared player's channel (#230): a click on
+    // a row and the player's own dropdown both set it, so the row highlight
+    // and Channel info follow either. The queue is not a guide row.
     let mut shell = use_context::<Signal<ShellPlayerState>>();
-    use_effect(move || {
-        let sel = selected_channel.read().clone();
-        if sel.is_some() && shell.read().channel != sel {
-            shell.write().channel = sel;
-        }
+    let selected_channel = use_memo(move || {
+        shell
+            .read()
+            .channel
+            .clone()
+            .filter(|id| id.as_str() != "queue")
     });
 
     // Fetch channels from backend
@@ -804,7 +806,11 @@ pub fn Guide() -> Element {
                                     blocks: all_blocks,
                                     scale: *scale.read(),
                                     selected_channel: selected_channel.read().clone(),
-                                    on_channel_select: move |id: String| selected_channel.set(Some(id)),
+                                    on_channel_select: move |id: String| {
+                                        if shell.peek().channel.as_deref() != Some(id.as_str()) {
+                                            shell.write().channel = Some(id);
+                                        }
+                                    },
                                     on_scale_toggle: move |_| scale.set(scale().next()),
                                 }
                             }
