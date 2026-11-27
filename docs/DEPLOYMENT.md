@@ -126,6 +126,10 @@ sudo systemctl enable --now whatson-index.timer
   routine run reads directory listings only. The first run over a large library
   probes everything (~25 files/s observed; the unit allows up to 4 h for it);
   later runs finish in seconds.
+- Rows under a source path that could not be read, or under an empty source
+  root, are kept and named in a warning. An unmounted volume therefore leaves
+  the index intact. To drop such rows on purpose, remove that source from the
+  config and index again.
 - On completion it POSTs `/api/schedule/refresh`, so a running server drops its
   schedule cache and re-reads the database **live, no restart, viewers
   uninterrupted**. New media shows up in the guide within a day, or immediately
