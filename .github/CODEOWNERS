@@ -1,4 +1,5 @@
-# Code ownership for review routing: GitHub requests a review from the
-# owner on every pull request that touches an owned path. The catch-all
-# makes the maintainer the owner of the whole tree.
+# Code ownership: GitHub requests a review from the owner on every pull
+# request that touches an owned path, and the review ruleset requires that
+# owner's approval. The catch-all makes the maintainer the owner of the
+# whole tree.
 * @Jbsco

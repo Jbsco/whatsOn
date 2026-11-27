@@ -49,7 +49,9 @@ What that means in practice:
 
 Commits are GPG-signed; the ruleset requires verified signatures on
 `main` and blocks force pushes. Review requests route to the maintainer
-through `.github/CODEOWNERS`. Every merge to `main` automatically tags
+through `.github/CODEOWNERS`, and a pull request from anyone else needs the
+maintainer's approval before it can merge; a push after that approval asks
+for it again. Every merge to `main` automatically tags
 the next patch version and publishes a rolling release.
 
 ## Commit and PR register
