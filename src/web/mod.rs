@@ -11,6 +11,7 @@ pub mod browse;
 pub mod clients;
 pub mod config_api;
 pub mod handlers;
+pub mod library_search;
 pub mod queue;
 pub mod streaming;
 pub mod websocket;

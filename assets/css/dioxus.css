@@ -1391,6 +1391,36 @@ main.config {
     font-size: 0.8rem;
     color: var(--text-muted, #999);
 }
+.queue-search-status {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    min-height: 1.25rem;
+}
+.search-busy {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    opacity: 0;
+    animation: search-busy-show 0s linear 150ms forwards;
+}
+.search-spinner {
+    width: 0.8rem;
+    height: 0.8rem;
+    border: 2px solid var(--border, #333);
+    border-top-color: var(--accent, #e94560);
+    border-radius: 50%;
+    animation: search-spin 0.7s linear infinite;
+}
+@keyframes search-busy-show {
+    to { opacity: 1; }
+}
+@keyframes search-spin {
+    to { transform: rotate(360deg); }
+}
+@media (prefers-reduced-motion: reduce) {
+    .search-spinner { animation: none; }
+}
 .queue-results {
     margin-top: 0.5rem;
     max-height: 60vh;

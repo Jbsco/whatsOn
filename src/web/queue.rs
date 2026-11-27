@@ -16,12 +16,14 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 
 use crate::core::types::{MediaId, MediaType};
+use crate::web::library_search;
 use crate::web::AppState;
 
 /// Library search parameters
 #[derive(Debug, Deserialize, Default)]
 pub struct LibraryParams {
-    /// Case-insensitive substring filter on title or path
+    /// Search words, fuzzy-matched on title, nearest folders and path;
+    /// empty lists the library in path order
     pub q: Option<String>,
     /// Maximum results (default 200)
     pub limit: Option<usize>,
@@ -106,35 +108,40 @@ pub async fn list_library(
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
-    let needle = params.q.unwrap_or_default().to_lowercase();
+    let query = library_search::Query::parse(params.q.as_deref().unwrap_or(""));
     let limit = params.limit.unwrap_or(200).min(1000);
 
-    let mut matches: Vec<_> = media
-        .iter()
-        .filter(|m| {
-            needle.is_empty()
-                || m.display_name().to_lowercase().contains(&needle)
-                || m.path.to_string_lossy().to_lowercase().contains(&needle)
-        })
-        .collect();
-    matches.sort_by(|a, b| a.path.cmp(&b.path));
+    let response = tokio::task::spawn_blocking(move || {
+        let (picked, total_matches) = if query.is_empty() {
+            let mut all: Vec<usize> = (0..media.len()).collect();
+            all.sort_by(|&a, &b| media[a].path.cmp(&media[b].path));
+            let total = all.len();
+            all.truncate(limit);
+            (all, total)
+        } else {
+            library_search::index_for(&media).search(&media, &query, limit)
+        };
+        let items = picked
+            .into_iter()
+            .map(|i| {
+                let m = &media[i];
+                LibraryItemInfo {
+                    id: m.id.0.clone(),
+                    title: m.display_name(),
+                    path: m.path.to_string_lossy().to_string(),
+                    duration_seconds: m.duration.num_seconds(),
+                }
+            })
+            .collect();
+        LibraryResponse {
+            items,
+            total_matches,
+        }
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
-    let total_matches = matches.len();
-    let items = matches
-        .into_iter()
-        .take(limit)
-        .map(|m| LibraryItemInfo {
-            id: m.id.0.clone(),
-            title: m.display_name(),
-            path: m.path.to_string_lossy().to_string(),
-            duration_seconds: m.duration.num_seconds(),
-        })
-        .collect();
-
-    Ok(Json(LibraryResponse {
-        items,
-        total_matches,
-    }))
+    Ok(Json(response))
 }
 
 /// GET /api/queue — current item + pending items
