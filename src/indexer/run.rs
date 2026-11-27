@@ -57,7 +57,7 @@ pub async fn index_media(
     );
 
     // 1. Gather the UNIQUE set of files across every channel's media_sources.
-    // Multiple channels commonly share one source (e.g. /mnt/media1/shows), and
+    // Multiple channels commonly share one source (e.g. /media/shows), and
     // the same file can appear under overlapping sources — dedup both so each
     // file is considered exactly once.
     let mut seen_sources: HashSet<(PathBuf, bool, Vec<String>)> = HashSet::new();

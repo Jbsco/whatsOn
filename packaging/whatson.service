@@ -4,7 +4,7 @@ Documentation=https://github.com/Jbsco/whatsOn
 After=network-online.target
 Wants=network-online.target
 # If media lives on network mounts, wait for them (edit to match your setup):
-# RequiresMountsFor=/mnt/media1 /mnt/media2
+# RequiresMountsFor=/mnt/media
 
 [Service]
 Type=simple

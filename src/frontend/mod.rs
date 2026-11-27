@@ -2536,7 +2536,7 @@ fn ChannelCard(index: usize, cfg: Signal<Option<crate::core::config::AppConfig>>
                             value: snapshot.commercial_config.pools.first()
                                 .map(|p| p.path.to_string_lossy().to_string())
                                 .unwrap_or_default(),
-                            placeholder: "/mnt/media2/bumps (blank = none)",
+                            placeholder: "/media/bumps (blank = none)",
                             oninput: move |e| {
                                 if let Some(c) = cfg.write().as_mut() {
                                     if let Some(ch) = c.channels.get_mut(index) {
