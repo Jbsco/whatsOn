@@ -4,10 +4,11 @@
 # (ci.yml). None of those is a Mac, so this job uses GitHub's, which cost
 # nothing for a public repository. It skips itself in a private one.
 #
-# It is not a required check. It reports whether whatsOn still builds,
-# passes its tests and serves on macOS. Nothing here has been tried by a
-# person on a Mac (#264), and a hosted runner is a virtual machine, so video
-# output is not covered.
+# It is not a required check. It follows README's from-source quick start
+# (server, web frontend) and adds the desktop client and the tests, so it
+# reports whether whatsOn still builds and serves on macOS. Nothing here has
+# been tried by a person on a Mac (#264), and a hosted runner is a virtual
+# machine, so video output is not covered.
 name: macOS build and smoke test
 
 on:
@@ -65,17 +66,39 @@ jobs:
       - name: Install ffmpeg
         run: brew install ffmpeg
 
+      # dx builds the web frontend. Same pinned version as ci.yml.
+      - name: Cache dx
+        id: cache-dx
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/dx
+          key: dx-0.7.3-${{ runner.os }}-${{ runner.arch }}
+      - name: Install cargo-binstall
+        if: steps.cache-dx.outputs.cache-hit != 'true'
+        uses: cargo-bins/cargo-binstall@main
+      - name: Install dx
+        if: steps.cache-dx.outputs.cache-hit != 'true'
+        run: cargo binstall --no-confirm dioxus-cli@0.7.3
+
       - name: Build server
         run: cargo build --bin whatson
+
+      - name: Build web frontend
+        if: ${{ !cancelled() }}
+        run: dx build --release --platform web --bin whatson-web
 
       # native-player without an embedded surface: mpv in its own window (#267).
       - name: Build desktop client
         if: ${{ !cancelled() }}
         run: cargo build --bin whatson-desktop --features desktop,native-player
 
+      # With the built frontend when that build succeeded, else a placeholder.
       - name: Server smoke test
         if: ${{ !cancelled() }}
-        run: bash ci/server-smoke.sh target/debug/whatson
+        run: |
+          web=target/dx/whatson-web/release/web/public
+          [ -f "$web/index.html" ] || web=""
+          bash ci/server-smoke.sh target/debug/whatson $web
 
       - name: Desktop client prints its usage
         if: ${{ !cancelled() }}
