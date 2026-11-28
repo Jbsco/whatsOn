@@ -239,7 +239,12 @@ native clients. Native-player code paths build with
 
 ## License
 
-whatsOn is licensed under the [MIT License](LICENSE).
+whatsOn is free software, licensed under the
+[GNU Affero General Public License](LICENSE), version 3 or (at your option)
+any later version. Copyright (C) 2022-2026 Jacob Seman.
+
+Releases through v2.0.56 were published under the MIT License and stay
+available under it.
 
 Distributed artifacts include third-party components under their own
 licenses, with texts vendored in-tree and shipped alongside the binaries

@@ -93,8 +93,11 @@ comparable apps live with:
 ## Licensing
 
 mpv/libmpv is GPLv2+ by default and can be built LGPLv2.1+ (`-Dgpl=false`).
-whatsOn's own source is MIT, which is GPL-compatible, so the combination is
-distributable either way. As shipped: the Linux client dynamically links the
+whatsOn's own source is AGPL-3.0-or-later, which combines with GPLv3 code
+(mpv's GPLv2+ at version 3) and with LGPL code, so the combination is
+distributable either way.
+
+As shipped: the Linux client dynamically links the
 system libmpv (a runtime dependency, not bundled), the Windows artifact
 bundles an upstream GPL mpv build as a separate program, and both binaries
 embed mpv's on-screen-controller script (`assets/osc/`). The release

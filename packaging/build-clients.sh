@@ -75,11 +75,13 @@ whatsOn native desktop client ($VERSION, linux x86_64)
 Requires: mpv/libmpv (pacman -S mpv | apt install mpv libmpv2).
 Run:      ./whatson-desktop --server-url http://<your-whatson-server>:3000
 Update:   re-run the install line from the server's home page.
-License:  whatsOn is MIT; embedded third-party components are listed in
-          THIRD-PARTY-LICENSES.txt.
+License:  whatsOn is AGPL-3.0-or-later (LICENSE.txt); embedded third-party
+          components are listed in THIRD-PARTY-LICENSES.txt.
+Source:   https://github.com/Jbsco/whatsOn (tag $VERSION)
 TXT
+    install -m 0644 LICENSE "$NC_STAGE/LICENSE.txt"
     write_third_party "$NC_STAGE/THIRD-PARTY-LICENSES.txt"
-    tar czf "$OUT/$NC_NAME" -C "$NC_STAGE" whatson-desktop whatson.png README.txt THIRD-PARTY-LICENSES.txt
+    tar czf "$OUT/$NC_NAME" -C "$NC_STAGE" whatson-desktop whatson.png README.txt LICENSE.txt THIRD-PARTY-LICENSES.txt
     rm -rf "$NC_STAGE"
     echo "    built $NC_NAME"
 else
@@ -102,9 +104,11 @@ Requires: WebView2 runtime (present on current Windows 10/11 via Edge).
 Bundled:  mpv (the embedded video player, GPL) under mpv\\.
 Run:      whatson-desktop.exe --server-url http://<your-whatson-server>:3000
 Update:   re-run the install line from the server's home page.
-License:  whatsOn is MIT; the bundled mpv and other third-party components
-          are listed in THIRD-PARTY-LICENSES.txt.
+License:  whatsOn is AGPL-3.0-or-later (LICENSE.txt); the bundled mpv and
+          other third-party components are listed in THIRD-PARTY-LICENSES.txt.
+Source:   https://github.com/Jbsco/whatsOn (tag $VERSION)
 TXT
+    install -m 0644 LICENSE "$WC_STAGE/LICENSE.txt"
     write_third_party "$WC_STAGE/THIRD-PARTY-LICENSES.txt"
     MPV_PARTS=""
     if [ "${SKIP_MPV_BUNDLE:-0}" != "1" ] && command -v 7z >/dev/null 2>&1; then
@@ -122,7 +126,7 @@ TXT
     else
         echo "    WARNING: mpv bundle skipped (SKIP_MPV_BUNDLE or no 7z): the client will need mpv on PATH"
     fi
-    (cd "$WC_STAGE" && python3 -m zipfile -c "$OUT/$WC_NAME" whatson-desktop.exe whatson.ico README.txt THIRD-PARTY-LICENSES.txt $MPV_PARTS)
+    (cd "$WC_STAGE" && python3 -m zipfile -c "$OUT/$WC_NAME" whatson-desktop.exe whatson.ico README.txt LICENSE.txt THIRD-PARTY-LICENSES.txt $MPV_PARTS)
     rm -rf "$WC_STAGE"
     echo "    built $WC_NAME"
 else
