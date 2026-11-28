@@ -63,13 +63,13 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/whatson-mpv-win
-          key: mpv-win-fa0dd286b24e9c927203b2a5eaa2e1948891d69eb22e9826120d4ce7fc2bc4c4
+          key: mpv-win-arch-fa0dd286b24e9c927203b2a5eaa2e1948891d69eb22e9826120d4ce7fc2bc4c4
       - name: Cache cargo-xwin
         id: cache-xwin
         uses: actions/cache@v4
         with:
           path: ~/.cargo/bin/cargo-xwin
-          key: cargo-xwin-0.23.1-${{ runner.os }}
+          key: cargo-xwin-0.23.1-arch
       - name: Install cargo-binstall
         if: steps.cache-xwin.outputs.cache-hit != 'true'
         uses: cargo-bins/cargo-binstall@main
@@ -81,20 +81,29 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/cargo-xwin
-          key: xwin-sdk-${{ runner.os }}
+          key: xwin-sdk-arch
 
       - name: Cache dx
         id: cache-dx
         uses: actions/cache@v4
         with:
           path: ~/.cargo/bin/dx
-          key: dx-0.7.3-${{ runner.os }}
+          key: dx-0.7.3-arch
       - name: Install cargo-binstall (dx)
         if: steps.cache-dx.outputs.cache-hit != 'true'
         uses: cargo-bins/cargo-binstall@main
       - name: Install dx
         if: steps.cache-dx.outputs.cache-hit != 'true'
         run: cargo binstall --no-confirm dioxus-cli@0.7.3
+
+      # Before a tag is pushed: a missing tool must not leave a tag with no
+      # release behind it.
+      - name: Build tools are installed
+        run: |
+          for tool in dx cargo-xwin 7z gh python3; do
+            command -v "$tool" || { echo "missing: $tool"; exit 1; }
+          done
+          dx --version
 
       - name: Tag this merge (next patch)
         run: |
