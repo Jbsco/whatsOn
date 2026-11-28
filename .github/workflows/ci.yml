@@ -111,23 +111,57 @@ jobs:
           cache-on-failure: true # keep progress across red iterations
 
       # build-clients.sh skips a client whose tool is missing and exits 0,
-      # so this job checks that its artifact exists.
+      # so this job checks that its artifact exists, with libxdo inside.
       - name: Build linux artifact
         run: |
           VERSION="$(git describe --tags --match 'v*' --abbrev=8 --always --dirty)"
           bash packaging/build-clients.sh "$VERSION" dist-clients
           test -f "dist-clients/whatson-desktop-$VERSION-linux-x86_64.tar.gz"
+          tar tzf "dist-clients/whatson-desktop-$VERSION-linux-x86_64.tar.gz" | grep -x 'lib/libxdo.so.4'
 
-      # Uploads are PR-only and best-effort: the build above is the proof,
-      # the release job publishes main's payloads, and a storage-quota
-      # refusal here must not fail the check (#214).
+      # Every library is present in this container, so the install script
+      # installs no package here. This step proves its layout on Arch.
+      - name: Install script installs a client that starts
+        run: bash ci/client-install-test.sh dist-clients/whatson-desktop-*-linux-x86_64.tar.gz
+
+      # clients-linux-ubuntu installs this archive, so the upload has to
+      # succeed. Artifact storage is free for a public repository.
       - uses: actions/upload-artifact@v4
-        if: github.event_name == 'pull_request'
-        continue-on-error: true
         with:
           name: client-linux
           path: dist-clients/*
           retention-days: 3
+          if-no-files-found: error
+
+  # #287: the one Linux client has to start on Ubuntu 24.04 as well. A clean
+  # ubuntu:24.04 container gets the tools a desktop system has already. Then
+  # the install script runs as it does for a user, and installs the missing
+  # libraries itself. A job has no terminal, so apt must not ask questions.
+  clients-linux-ubuntu:
+    needs: clients-linux
+    runs-on: ubuntu-24.04
+    container: ubuntu:24.04
+    defaults:
+      run:
+        shell: bash
+    env:
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - name: Tools that a desktop system already has
+        run: |
+          apt-get update -q
+          apt-get install -y -q curl sudo tzdata
+          echo 'Defaults env_keep += "DEBIAN_FRONTEND"' > /etc/sudoers.d/ci
+
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: client-linux
+          path: dist-clients
+
+      - name: Install script installs a client that starts
+        run: bash ci/client-install-test.sh dist-clients/whatson-desktop-*-linux-x86_64.tar.gz
 
   clients-windows:
     runs-on: ubuntu-24.04
@@ -196,6 +230,8 @@ jobs:
           bash packaging/build-clients.sh "$VERSION" dist-clients
           python3 -m zipfile -l "dist-clients/whatson-desktop-$VERSION-windows-x86_64.zip" | grep -q 'mpv/mpv.exe'
 
+      # This upload is PR-only and best-effort: the build above is the
+      # proof, and the release job publishes main's payloads (#214).
       - uses: actions/upload-artifact@v4
         if: github.event_name == 'pull_request'
         continue-on-error: true
@@ -204,15 +240,17 @@ jobs:
           path: dist-clients/*
           retention-days: 3
 
-  # The single required check: green only when BOTH platform builds are.
+  # The single required check: green only when BOTH platform builds are,
+  # and the Linux client starts on Ubuntu.
   # (An explicit result check — a skipped/failed dependency must fail this,
   # not skip it, since skipped required checks satisfy branch protection.)
   clients:
     if: always()
-    needs: [clients-linux, clients-windows]
+    needs: [clients-linux, clients-linux-ubuntu, clients-windows]
     runs-on: ubuntu-24.04
     steps:
       - name: Verify platform builds
         run: |
           [ "${{ needs.clients-linux.result }}" = "success" ] && \
+          [ "${{ needs.clients-linux-ubuntu.result }}" = "success" ] && \
           [ "${{ needs.clients-windows.result }}" = "success" ]

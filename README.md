@@ -222,6 +222,11 @@ whatson-desktop --server-url http://<server>:3000
 Without `--server-url` the desktop binary runs a bundled server as a local
 standalone instance, which is useful for development.
 
+The Linux client is built on Arch and bundles `libxdo`, so one archive serves
+Arch-family systems and Ubuntu 24.04. CI installs it in a clean Ubuntu 24.04
+container and starts it there. Nobody has tried its window or video output on
+Ubuntu yet: reports are welcome as issues.
+
 ## Architecture
 
 - Core domain: typed channel, media, and schedule models (`src/core/`).
@@ -272,3 +277,4 @@ licenses, with texts vendored in-tree and shipped alongside the binaries
 | mpv (bundled player build) | GPL | Windows artifact only, from [mpv-winbuild-cmake](https://github.com/shinchiro/mpv-winbuild-cmake) |
 | mpv/libmpv (system) | GPL-2.0-or-later | runtime dependency of the Linux client, not distributed |
 | Noto Emoji television icon | Apache-2.0 | vendored at [`assets/icon/`](assets/icon/) |
+| libxdo (from xdotool) | BSD-3-Clause | Linux artifact only, under `lib/`; text vendored at [`assets/libxdo/`](assets/libxdo/) |

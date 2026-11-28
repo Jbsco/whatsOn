@@ -10,7 +10,7 @@ pkgrel=1
 pkgdesc='Television broadcast station emulator: channels from a local media library, with a program guide, a browser client and native clients'
 arch=('x86_64')
 url='https://github.com/Jbsco/whatsOn'
-license=('AGPL-3.0-or-later' 'GPL-2.0-or-later' 'Apache-2.0')
+license=('AGPL-3.0-or-later' 'GPL-2.0-or-later' 'Apache-2.0' 'BSD-3-Clause')
 depends=('glibc' 'gcc-libs' 'ffmpeg' 'curl')
 optdepends=('libva-mesa-driver: VAAPI hardware transcoding on AMD'
             'intel-media-driver: VAAPI hardware transcoding on Intel')

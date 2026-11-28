@@ -211,6 +211,10 @@ pinned upstream build fetched by build-clients.sh) for the embedded
 player. Both run with
 `whatson-desktop --server-url http://<server>:3000`.
 
+The Linux archive bundles the `libxdo` that its build links, under `lib/`.
+Its install script puts that library in `~/.local/lib/whatson-desktop`, where
+the client's run path finds it.
+
 Installed native clients update themselves: while the server offers a build
 whose version differs from the running one, the client shows an update button
 (and an asterisk on the brand from any screen) that runs the pair's install
