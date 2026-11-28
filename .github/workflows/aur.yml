@@ -106,4 +106,5 @@ jobs:
           git clone -q "ssh://aur@aur.archlinux.org/$PACKAGE.git" "$work/package"
           git -C "$work/package" config user.name "$GITHUB_REPOSITORY_OWNER"
           git -C "$work/package" config user.email "$GITHUB_REPOSITORY_OWNER@users.noreply.github.com"
+          git -C "$work/package" config commit.gpgsign false
           bash packaging/aur.sh "$work/package" "${VERSION#v}" "$SERVER" "$LINUX" "$WINDOWS" --push
