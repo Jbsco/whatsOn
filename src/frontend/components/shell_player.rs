@@ -978,7 +978,7 @@ async fn tune_native(
 /// bytes, so without this mpv applies container defaults instead. No
 /// selected subtitle means the server would burn none: explicitly off, or
 /// mpv's own preferences may pick one.
-#[cfg(all(feature = "desktop", native_surface))]
+#[cfg(feature = "native-player")]
 async fn apply_default_tracks(p: &crate::player::controller::PlayerController, ch: &str) {
     let Ok(t) = api::get_tracks(ch.to_string()).await else {
         return;
