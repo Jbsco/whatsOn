@@ -23,9 +23,11 @@ mkdir -p "$OUT"
 OUT="$(cd "$OUT" && pwd)"
 
 # Bundled mpv for the Windows client (#148): a pinned upstream build, cached
-# by content hash. Override MPV_WIN_URL/MPV_WIN_SHA256 to bump the pin; set
-# SKIP_MPV_BUNDLE=1 to build without it (the client then needs mpv on PATH).
-MPV_WIN_URL="${MPV_WIN_URL:-https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20260809/mpv-x86_64-20260809-git-dd5d17d328.7z}"
+# by content hash. It comes from mpv's SourceForge archive, which keeps old
+# builds; GitHub releases of mpv-winbuild-cmake are pruned. Override
+# MPV_WIN_URL/MPV_WIN_SHA256 to bump the pin; set SKIP_MPV_BUNDLE=1 to build
+# without it (the client then needs mpv on PATH).
+MPV_WIN_URL="${MPV_WIN_URL:-https://downloads.sourceforge.net/project/mpv-player-windows/64bit/mpv-x86_64-20260809-git-dd5d17d328.7z}"
 MPV_WIN_SHA256="${MPV_WIN_SHA256:-fa0dd286b24e9c927203b2a5eaa2e1948891d69eb22e9826120d4ce7fc2bc4c4}"
 
 # Third-party license notices shipped with every artifact: both binaries

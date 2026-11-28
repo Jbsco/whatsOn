@@ -1,16 +1,11 @@
 # CI (#49): thin wrapper around ci/check.sh — ALL gate logic lives in the
 # script so a developer can run the identical gate locally before pushing.
 #
-# Jobs run on self-hosted runners (label: linux), which execute repository
-# code with the runner account's access, so every job carries a
-# same-repository condition: a pull request from a fork skips all jobs
-# (they show as skipped, never green) and schedules nothing here. GitHub's
-# fork approval policy is the first gate; the condition holds even for an
-# approved run. Hosted-only steps (apt, cache actions) are gated on
-# runner.environment, so moving a job back to GitHub-hosted is just
-# runs-on: ubuntu-latest again.
-# The runner host provides the toolchain (rustup honors rust-toolchain.toml),
-# dx, cargo-xwin, 7z, and the system gtk/webkit/libmpv dev libraries.
+# Jobs run on GitHub-hosted runners, which start clean for every job, so a
+# pull request from a fork is built and tested like any other. GitHub's
+# fork approval policy decides whether its workflows start at all.
+# Each job installs what it needs: the toolchain from rust-toolchain.toml,
+# dx, cargo-xwin, and the system gtk/webkit/libmpv dev libraries.
 name: CI — gate & client artifacts
 
 on:
@@ -24,17 +19,10 @@ concurrency:
 
 jobs:
   check:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: [self-hosted, linux]
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 
-      # A self-hosted runner started via linger at boot inherits a minimal
-      # PATH without ~/.cargo/bin, so a directly-invoked tool there (dx) is
-      # not found (cargo still resolves its subcommands via $CARGO_HOME/bin).
-      - name: Put ~/.cargo/bin on PATH (self-hosted)
-        if: runner.environment != 'github-hosted'
-        run: echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
       # Toolchain comes from rust-toolchain.toml (pinned version, rustfmt +
       # clippy components, wasm32 target) — rustup resolves it here exactly
@@ -45,23 +33,21 @@ jobs:
       # Registry + target-dir caching keeps warm runs well under the ~5 min
       # target; the wasm release build dominates the first (cold) run.
       - uses: Swatinem/rust-cache@v2
-        if: runner.environment == 'github-hosted'
 
       # dx pinned to the version validated on the workstation. Prebuilt via
       # binstall (seconds) and cached; binstall falls back to a source build
       # automatically if no binary exists for this version/platform.
       - name: Cache dx
-        if: runner.environment == 'github-hosted'
         id: cache-dx
         uses: actions/cache@v4
         with:
           path: ~/.cargo/bin/dx
           key: dx-0.7.3-${{ runner.os }}
       - name: Install cargo-binstall
-        if: runner.environment == 'github-hosted' && steps.cache-dx.outputs.cache-hit != 'true'
+        if: steps.cache-dx.outputs.cache-hit != 'true'
         uses: cargo-bins/cargo-binstall@main
       - name: Install dx
-        if: runner.environment == 'github-hosted' && steps.cache-dx.outputs.cache-hit != 'true'
+        if: steps.cache-dx.outputs.cache-hit != 'true'
         run: cargo binstall --no-confirm dioxus-cli@0.7.3
 
       - name: Run the gate
@@ -72,28 +58,22 @@ jobs:
   # only its own toolchain (build-clients.sh auto-skips the other). The
   # `clients` job below aggregates them into the single required check.
   clients-linux:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: [self-hosted, linux]
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0 # git describe needs tag reach
 
-      - name: Put ~/.cargo/bin on PATH (self-hosted)
-        if: runner.environment != 'github-hosted'
-        run: echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
       - name: Install pinned toolchain
         run: rustup show
 
       - uses: Swatinem/rust-cache@v2
-        if: runner.environment == 'github-hosted'
         with:
           key: clients-linux
           cache-on-failure: true # keep progress across red iterations
 
       - name: System deps (gtk/webkit/libmpv for the desktop build)
-        if: runner.environment == 'github-hosted'
         run: sudo apt-get update -q && sudo apt-get install -y -q libgtk-3-dev libwebkit2gtk-4.1-dev libxdo-dev libmpv-dev
 
       - name: Build linux artifact
@@ -113,16 +93,12 @@ jobs:
           retention-days: 3
 
   clients-windows:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: [self-hosted, linux]
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      - name: Put ~/.cargo/bin on PATH (self-hosted)
-        if: runner.environment != 'github-hosted'
-        run: echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
       - name: Install pinned toolchain
         run: |
@@ -130,40 +106,35 @@ jobs:
           rustup target add x86_64-pc-windows-msvc
 
       - uses: Swatinem/rust-cache@v2
-        if: runner.environment == 'github-hosted'
         with:
           key: clients-windows
           cache-on-failure: true
 
       - name: System deps (clang/llvm/lld for the MSVC-ABI cross build; 7z for the mpv bundle)
-        if: runner.environment == 'github-hosted'
         run: sudo apt-get update -q && sudo apt-get install -y -q clang llvm lld p7zip-full
 
       # #148: the pinned mpv build bundled into the Windows zip, cached by
       # its content hash (see packaging/build-clients.sh for the pin).
       - name: Cache bundled mpv
-        if: runner.environment == 'github-hosted'
         uses: actions/cache@v4
         with:
           path: ~/.cache/whatson-mpv-win
           key: mpv-win-fa0dd286b24e9c927203b2a5eaa2e1948891d69eb22e9826120d4ce7fc2bc4c4
 
       - name: Cache cargo-xwin
-        if: runner.environment == 'github-hosted'
         id: cache-xwin
         uses: actions/cache@v4
         with:
           path: ~/.cargo/bin/cargo-xwin
-          key: cargo-xwin-0.23-${{ runner.os }}
+          key: cargo-xwin-0.23.1-${{ runner.os }}
       - name: Install cargo-binstall
-        if: runner.environment == 'github-hosted' && steps.cache-xwin.outputs.cache-hit != 'true'
+        if: steps.cache-xwin.outputs.cache-hit != 'true'
         uses: cargo-bins/cargo-binstall@main
       - name: Install cargo-xwin
-        if: runner.environment == 'github-hosted' && steps.cache-xwin.outputs.cache-hit != 'true'
-        run: cargo binstall --no-confirm cargo-xwin@0.23.0
+        if: steps.cache-xwin.outputs.cache-hit != 'true'
+        run: cargo binstall --no-confirm cargo-xwin@0.23.1
 
       - name: Cache xwin SDK
-        if: runner.environment == 'github-hosted'
         uses: actions/cache@v4
         with:
           path: ~/.cache/cargo-xwin
@@ -186,9 +157,9 @@ jobs:
   # (An explicit result check — a skipped/failed dependency must fail this,
   # not skip it, since skipped required checks satisfy branch protection.)
   clients:
-    if: always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    if: always()
     needs: [clients-linux, clients-windows]
-    runs-on: [self-hosted, linux]
+    runs-on: ubuntu-24.04
     steps:
       - name: Verify platform builds
         run: |
