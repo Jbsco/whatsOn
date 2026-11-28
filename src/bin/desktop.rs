@@ -211,7 +211,7 @@ async fn start_web_server(
         CoreConfig::default_with_channels(vec![default_channel])
     };
 
-    let db = MediaDatabase::new(&config.app.database_path).await?;
+    let db = MediaDatabase::new(config.app.resolved_database_path()).await?;
 
     let state = SharedAppState::new(config, db);
 

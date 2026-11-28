@@ -406,6 +406,13 @@ app:
                                # passes; watching is never fenced.
 ```
 
+A leading `~` in `database_path` is read as the home directory of the account
+the server runs under. A relative path is taken from the working directory.
+When its directory already exists under a directory named `~` in the working
+directory, the server keeps its database there and logs a warning. Under the
+shipped systemd units the server can write only in `/var/lib/whatson` and
+`/etc/whatson`, so a deployed server sets an absolute path there.
+
 The ad-hoc queue has no channel configuration, so `queue_audio_language`
 and `queue_subtitle_language` supply its default track selection.
 

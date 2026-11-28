@@ -468,7 +468,7 @@ impl SharedAppState {
     fn schedule_cache_file(&self) -> Option<std::path::PathBuf> {
         self.config
             .app
-            .database_path
+            .resolved_database_path()
             .parent()
             .map(|p| p.join("schedule_cache.json"))
     }

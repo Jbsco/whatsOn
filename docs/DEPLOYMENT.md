@@ -46,7 +46,8 @@ sudo packaging/install.sh
 
 This creates the `whatson` service user (in the `render` group for VAAPI), the
 directories, installs the systemd unit, and **seeds `/etc/whatson/channels.yaml`
-only if it does not already exist**. It grants the deploy user ownership of
+only if it does not already exist**. The seeded config keeps its database at
+`/var/lib/whatson/whatson.db`. It grants the deploy user ownership of
 `/opt/whatson` so subsequent pushes need no root. Override the accounts with
 `WHATSON_USER=` and `DEPLOY_USER=`.
 
