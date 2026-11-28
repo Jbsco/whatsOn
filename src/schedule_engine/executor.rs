@@ -311,34 +311,44 @@ pub(crate) fn generate_schedule_window(
     let ch_id = crate::core::types::ChannelId::new(channel_id);
     let tomorrow_start = start + Duration::hours(24);
 
-    let mut blocks = Vec::new();
     // Broadcast-day-anchored auto channels generate [anchor, +24h) windows,
     // so wall-clock hours BEFORE today's anchor belong to yesterday's
-    // chain — generate it too (best effort).
+    // chain — generate it too.
     let is_broadcast_day = channels
         .iter()
         .find(|c| c.id.0 == channel_id)
         .is_some_and(|c| c.is_broadcast_day_auto());
+    let mut days = Vec::new();
     if is_broadcast_day {
-        match generator.generate_day_schedule(&ch_id, start - Duration::hours(24)) {
-            Ok(prev) => blocks.extend(prev),
-            Err(e) => warn!(
-                "Channel '{}': previous broadcast day failed: {}",
-                channel_id, e
-            ),
+        days.push(("previous broadcast day", start - Duration::hours(24)));
+    }
+    days.push(("today", start));
+    days.push(("tomorrow", tomorrow_start));
+
+    // A day in which no slot resolves is left out, so the other days stay
+    // on air. The window fails only when no day produced a block.
+    let mut blocks = Vec::new();
+    let mut last_error = None;
+    for (label, day_start) in days {
+        match generator.generate_day_schedule(&ch_id, day_start) {
+            Ok(day) => blocks.extend(day),
+            Err(e) => {
+                warn!("Channel '{}': {} failed: {}", channel_id, label, e);
+                last_error = Some(e);
+            }
         }
     }
-    blocks.extend(generator.generate_day_schedule(&ch_id, start)?);
-    blocks.extend(generator.generate_day_schedule(&ch_id, tomorrow_start)?);
-
-    Ok((date_key, blocks))
+    match last_error {
+        Some(e) if blocks.is_empty() => Err(e),
+        _ => Ok((date_key, blocks)),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::core::media::MediaItem;
-    use crate::core::types::{BlockId, ChannelId, MediaId, MediaType};
+    use crate::core::types::{BlockId, ChannelId, MediaId, MediaType, Weekday};
     use std::path::PathBuf;
 
     fn make_block(channel: &str, start: DateTime<Utc>, minutes: i64, title: &str) -> ScheduleBlock {
@@ -374,6 +384,83 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("library is empty"), "{err}");
+    }
+
+    /// A fixed-grid serialized channel with one show slug per listed weekday.
+    fn serialized_channel(schedule: Vec<(Weekday, &str)>) -> crate::core::channel::Channel {
+        let mut channel = crate::core::channel::Channel::new(
+            ChannelId::new("serial"),
+            "Serial".to_string(),
+            crate::core::channel::ScheduleTemplate::Serialized {
+                block_duration: Some(Duration::minutes(30)),
+                schedule_start: None,
+                schedule: schedule
+                    .into_iter()
+                    .map(|(day, show)| (day, vec![show.to_string()]))
+                    .collect(),
+            },
+        );
+        channel.media_sources = vec![crate::core::media::MediaSource {
+            path: PathBuf::from("/test/media"),
+            recursive: true,
+            patterns: vec!["*.mkv".to_string()],
+            exclude: Vec::new(),
+        }];
+        channel
+    }
+
+    fn show_four() -> Vec<MediaItem> {
+        let path = "/test/media/Show Four/Show Four - 01.mkv";
+        vec![MediaItem::new(
+            MediaId::new(path),
+            PathBuf::from(path),
+            Duration::seconds(1400),
+            MediaType::Episode,
+        )]
+    }
+
+    /// Noon on 2026-02-08, a Sunday.
+    fn sunday_noon() -> DateTime<Utc> {
+        Utc.with_ymd_and_hms(2026, 2, 8, 12, 0, 0).unwrap()
+    }
+
+    #[test]
+    fn test_window_keeps_today_when_tomorrow_has_no_media() {
+        let channel = serialized_channel(vec![
+            (Weekday::Sunday, "show-four"),
+            (Weekday::Monday, "no-such-show"),
+        ]);
+        let now = sunday_noon();
+        let (_, blocks) = generate_schedule_window(&[channel], show_four(), "serial", now).unwrap();
+        assert!(
+            ScheduleExecutor::find_current_block(&blocks, now).is_some(),
+            "today's program is on air"
+        );
+    }
+
+    #[test]
+    fn test_window_keeps_tomorrow_when_today_has_no_media() {
+        let channel = serialized_channel(vec![
+            (Weekday::Sunday, "no-such-show"),
+            (Weekday::Monday, "show-four"),
+        ]);
+        let now = sunday_noon();
+        let (_, blocks) = generate_schedule_window(&[channel], show_four(), "serial", now).unwrap();
+        let monday = Utc.with_ymd_and_hms(2026, 2, 9, 0, 0, 0).unwrap();
+        assert!(!blocks.is_empty());
+        assert!(blocks.iter().all(|b| b.start_time >= monday));
+    }
+
+    #[test]
+    fn test_window_errors_when_no_day_has_media() {
+        let channel = serialized_channel(vec![
+            (Weekday::Sunday, "no-such-show"),
+            (Weekday::Monday, "no-such-show"),
+        ]);
+        let err = generate_schedule_window(&[channel], show_four(), "serial", sunday_noon())
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("No schedulable media"), "{err}");
     }
 
     #[test]
