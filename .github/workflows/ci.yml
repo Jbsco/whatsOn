@@ -4,8 +4,10 @@
 # Jobs run on GitHub-hosted runners, which start clean for every job, so a
 # pull request from a fork is built and tested like any other. GitHub's
 # fork approval policy decides whether its workflows start at all.
-# Each job installs what it needs: the toolchain from rust-toolchain.toml,
-# dx, cargo-xwin, and the system gtk/webkit/libmpv dev libraries.
+# Build jobs run in an Arch container, as release.yml does, so this gate
+# proves the environment that releases are built in. Each job installs what
+# it needs: the toolchain from rust-toolchain.toml, dx, cargo-xwin, and the
+# system gtk/webkit/libmpv libraries.
 name: CI — gate & client artifacts
 
 on:
@@ -20,15 +22,29 @@ concurrency:
 jobs:
   check:
     runs-on: ubuntu-24.04
+    container: archlinux:base-devel
+    defaults:
+      run:
+        shell: bash
     steps:
+      - name: System tools
+        run: pacman -Syu --noconfirm --needed git rustup curl unzip
+
       - uses: actions/checkout@v4
 
+      - name: Trust the checkout
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      # dx is called by name, so ~/.cargo/bin has to be on PATH.
+      - name: Put ~/.cargo/bin on PATH
+        run: echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
       # Toolchain comes from rust-toolchain.toml (pinned version, rustfmt +
-      # clippy components, wasm32 target) — rustup resolves it here exactly
-      # as it does on a workstation. `rustup show` triggers the install.
+      # clippy components, wasm32 target), as on a workstation.
       - name: Install pinned toolchain
-        run: rustup show
+        run: |
+          rustup toolchain install
+          rustup show
 
       # Registry + target-dir caching keeps warm runs well under the ~5 min
       # target; the wasm release build dominates the first (cold) run.
@@ -57,24 +73,35 @@ jobs:
   # platform so the two release builds run in parallel and each installs
   # only its own toolchain (build-clients.sh auto-skips the other). The
   # `clients` job below aggregates them into the single required check.
+  # Built in an Arch container: the Linux client then links libxdo, libmpv,
+  # webkit and gtk as Arch-family systems ship them. A build on Ubuntu links
+  # libxdo.so.3, which those systems do not have.
   clients-linux:
     runs-on: ubuntu-24.04
+    container: archlinux:base-devel
+    defaults:
+      run:
+        shell: bash
     steps:
+      - name: System tools and libraries
+        run: pacman -Syu --noconfirm --needed git rustup gtk3 webkit2gtk-4.1 mpv xdotool
+
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0 # git describe needs tag reach
 
+      - name: Trust the checkout
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
       - name: Install pinned toolchain
-        run: rustup show
+        run: |
+          rustup toolchain install
+          rustup show
 
       - uses: Swatinem/rust-cache@v2
         with:
-          key: clients-linux
+          key: clients-linux-arch
           cache-on-failure: true # keep progress across red iterations
-
-      - name: System deps (gtk/webkit/libmpv for the desktop build)
-        run: sudo apt-get update -q && sudo apt-get install -y -q libgtk-3-dev libwebkit2gtk-4.1-dev libxdo-dev libmpv-dev
 
       - name: Build linux artifact
         run: |
@@ -94,24 +121,32 @@ jobs:
 
   clients-windows:
     runs-on: ubuntu-24.04
+    container: archlinux:base-devel
+    defaults:
+      run:
+        shell: bash
     steps:
+      # clang, lld and llvm for the MSVC-ABI cross build; 7z for the mpv bundle.
+      - name: System tools
+        run: pacman -Syu --noconfirm --needed git rustup clang lld llvm 7zip python curl unzip
+
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
+      - name: Trust the checkout
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
       - name: Install pinned toolchain
         run: |
+          rustup toolchain install
           rustup show
           rustup target add x86_64-pc-windows-msvc
 
       - uses: Swatinem/rust-cache@v2
         with:
-          key: clients-windows
+          key: clients-windows-arch
           cache-on-failure: true
-
-      - name: System deps (clang/llvm/lld for the MSVC-ABI cross build; 7z for the mpv bundle)
-        run: sudo apt-get update -q && sudo apt-get install -y -q clang llvm lld p7zip-full
 
       # #148: the pinned mpv build bundled into the Windows zip, cached by
       # its content hash (see packaging/build-clients.sh for the pin).
