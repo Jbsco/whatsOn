@@ -1253,15 +1253,27 @@ fn shell_mount_js() -> String {
                 }} catch(e) {{}}
                 if (!positioned) {{
                     try {{
+                        var at = -1;
                         for (var i = 0; i < v.buffered.length; i++) {{
                             if (startAt >= v.buffered.start(i) - 0.5 && startAt < v.buffered.end(i)) {{
-                                positioned = true;
-                                s.settling = true;
-                                v.currentTime = Math.max(v.buffered.start(i), startAt);
-                                setTimeout(function() {{ s.settling = false; }}, 500);
-                                tryPlay();
+                                at = Math.max(v.buffered.start(i), startAt);
                                 break;
                             }}
+                        }}
+                        // #232: a session's stream begins at its first
+                        // video frame, and that frame comes one frame
+                        // duration after startAt: a full second at 1 fps.
+                        // Nothing earlier ever arrives, so a first range
+                        // that begins after startAt is where to start.
+                        if (at < 0 && v.buffered.length && v.buffered.start(0) > startAt) {{
+                            at = v.buffered.start(0);
+                        }}
+                        if (at >= 0) {{
+                            positioned = true;
+                            s.settling = true;
+                            v.currentTime = at;
+                            setTimeout(function() {{ s.settling = false; }}, 500);
+                            tryPlay();
                         }}
                     }} catch(e) {{}}
                 }}
