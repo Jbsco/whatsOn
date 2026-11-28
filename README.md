@@ -188,11 +188,13 @@ the Config page's slug preview shows exactly what each name matches. See
 
 ### macOS
 
-macOS is untested. The server and web frontend are expected to build from
-source with the steps above; the desktop client has no embedded video there
-yet. Status and open work are in
-[#264](https://github.com/Jbsco/whatsOn/issues/264). Reports from macOS are
-welcome there and will be worked.
+macOS is a build-from-source platform: no macOS binaries are published. The
+steps above apply, with `ffmpeg` from Homebrew (`brew install ffmpeg`). CI
+builds the server, the web frontend and the desktop client on Apple Silicon
+and checks that the server serves. It has not been tried on a real Mac, and
+the desktop client has no embedded video there yet. Status and open work are
+in [#264](https://github.com/Jbsco/whatsOn/issues/264). Reports from macOS
+are welcome there and will be worked.
 
 ## Native desktop client
 
