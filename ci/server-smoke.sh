@@ -3,15 +3,22 @@
 # and check that it serves. Written for Linux and macOS alike: bash 3.2 and
 # BSD tools are enough.
 #
-#   ci/server-smoke.sh <path to whatson binary>
+#   ci/server-smoke.sh <path to whatson binary> [web root]
 #
+# With a web root (a built frontend), it also checks that the server serves
+# that index.html and its wasm unchanged. Without one it uses a placeholder.
 # Needs ffmpeg, ffprobe and curl on PATH. SMOKE_PORT sets the port (39517).
 # Exits non-zero at the first failed check and prints the server log.
 set -euo pipefail
 
-BIN="${1:?usage: server-smoke.sh <whatson binary>}"
+BIN="${1:?usage: server-smoke.sh <whatson binary> [web root]}"
 [ -x "$BIN" ] || { echo "not executable: $BIN"; exit 2; }
 BIN="$(cd "$(dirname "$BIN")" && pwd)/$(basename "$BIN")"
+WEB="${2:-}"
+if [ -n "$WEB" ]; then
+    [ -f "$WEB/index.html" ] || { echo "no index.html in $WEB"; exit 2; }
+    WEB="$(cd "$WEB" && pwd)"
+fi
 PORT="${SMOKE_PORT:-39517}"
 BASE="http://127.0.0.1:$PORT"
 
@@ -32,12 +39,16 @@ fail() {
 size_of() { wc -c < "$1" | tr -d ' '; }
 
 step "generate one program"
-mkdir -p "$T/media/Show A" "$T/web" "$T/state"
+mkdir -p "$T/media/Show A" "$T/state"
+if [ -z "$WEB" ]; then
+    WEB="$T/web"
+    mkdir -p "$WEB"
+    echo '<!doctype html><title>smoke</title>' > "$WEB/index.html"
+fi
 ffmpeg -v error -f lavfi -i "testsrc2=duration=40:size=320x240:rate=10" \
     -f lavfi -i "sine=frequency=330:duration=40" \
     -c:v libx264 -preset ultrafast -pix_fmt yuv420p -g 20 -c:a aac -shortest \
     "$T/media/Show A/Show A - S01E01.mkv" < /dev/null
-echo '<!doctype html><title>smoke</title>' > "$T/web/index.html"
 cat > "$T/channels.yaml" <<EOF
 channels:
   - id: "smoke"
@@ -64,7 +75,7 @@ step "index"
 [ -s "$T/state/whatson.db" ] || fail "no database at $T/state/whatson.db"
 
 step "start the server"
-(cd "$T" && exec "$BIN" --config "$T/channels.yaml" --web-root "$T/web" --web-port "$PORT") \
+(cd "$T" && exec "$BIN" --config "$T/channels.yaml" --web-root "$WEB" --web-port "$PORT") \
     > "$T/server.log" 2>&1 &
 PID=$!
 up=""
@@ -79,7 +90,14 @@ grep -q '"status":"ok"' "$T/health.json" || fail "health status"
 grep -q '"library_items":1[,}]' "$T/health.json" || fail "expected one library item"
 
 step "web root and API"
-[ "$(curl -s -m 10 -o /dev/null -w '%{http_code}' "$BASE/")" = 200 ] || fail "GET /"
+curl -fs -m 10 -o "$T/index.out" "$BASE/" || fail "GET /"
+cmp -s "$T/index.out" "$WEB/index.html" || fail "GET / is not the web root's index.html"
+wasm="$(ls "$WEB"/assets/*.wasm 2>/dev/null | head -n 1 || true)"
+if [ -n "$wasm" ]; then
+    curl -fs -m 60 -o "$T/app.wasm" "$BASE/assets/$(basename "$wasm")" || fail "GET frontend wasm"
+    cmp -s "$T/app.wasm" "$wasm" || fail "frontend wasm served differs from the built file"
+    echo "frontend wasm served intact, $(size_of "$wasm") bytes"
+fi
 curl -fs -m 10 "$BASE/api/channels" | grep -q '"name":"Smoke"' || fail "channel list"
 curl -fs -m 10 "$BASE/api/channels/smoke/schedule" | grep -q '"media_title":"Show A' \
     || fail "schedule has no program from the library"
