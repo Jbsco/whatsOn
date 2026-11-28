@@ -7,8 +7,8 @@ name: AUR
 # changed only documents, CI or tooling is skipped. Until the variable is
 # set, nothing runs. The SSH key is a secret of the aur environment, which should
 # be limited to main. The AUR downloads release assets, so this needs a
-# public repository. Jobs run on the self-hosted runner, as CI does; its host
-# provides makepkg. GitHub turns scheduled workflows off after 60 days
+# public repository. Jobs run on GitHub-hosted runners; the publish job runs
+# in an Arch container, which provides makepkg. GitHub turns scheduled workflows off after 60 days
 # without activity in a public repository; Actions shows how to turn this
 # one on again.
 on:
@@ -26,7 +26,7 @@ permissions:
 jobs:
   check:
     if: vars.AUR_PACKAGE != ''
-    runs-on: [self-hosted, linux]
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
       version: ${{ steps.compare.outputs.version }}
@@ -78,14 +78,20 @@ jobs:
   publish:
     needs: check
     if: needs.check.outputs.version != ''
-    runs-on: [self-hosted, linux]
+    runs-on: ubuntu-24.04
     environment: aur
+    container: archlinux:base-devel
     timeout-minutes: 30
     steps:
+      - name: Install tools
+        run: pacman -Syu --noconfirm --needed git openssh
+
       - name: Checkout
         uses: actions/checkout@v4
 
+      # makepkg refuses to run as root, so an unprivileged account does the work.
       - name: Update the AUR package
+        shell: bash
         env:
           AUR_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
           OWNER_ID: ${{ github.repository_owner_id }}
@@ -95,17 +101,23 @@ jobs:
           LINUX: ${{ needs.check.outputs.linux }}
           WINDOWS: ${{ needs.check.outputs.windows }}
         run: |
-          work="$(mktemp -d -p "$RUNNER_TEMP")"
-          trap 'rm -rf "$work"' EXIT
-          umask 077
-          printf '%s\n' "$AUR_KEY" > "$work/key"
+          useradd -m builder
+          home=~builder
+          install -d -m 700 "$home/.ssh"
+          printf '%s\n' "$AUR_KEY" > "$home/.ssh/aur"
+          chmod 600 "$home/.ssh/aur"
           # The AUR's ED25519 host key, matching the fingerprint aur.archlinux.org publishes.
           echo 'aur.archlinux.org ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEuBKrPzbawxA/k2g6NcyV5jmqwJ2s+zpgZGZ7tpLIcN' \
-            > "$work/known_hosts"
-          export GIT_SSH_COMMAND="ssh -i $work/key -o IdentitiesOnly=yes -o UserKnownHostsFile=$work/known_hosts -o StrictHostKeyChecking=yes"
-          umask 022
-          git clone -q "ssh://aur@aur.archlinux.org/$PACKAGE.git" "$work/package"
-          git -C "$work/package" config user.name "${GITHUB_REPOSITORY_OWNER,,}"
-          git -C "$work/package" config user.email "$OWNER_ID+$GITHUB_REPOSITORY_OWNER@users.noreply.github.com"
-          git -C "$work/package" config commit.gpgsign false
-          bash packaging/aur.sh "$work/package" "${VERSION#v}" "$SERVER" "$LINUX" "$WINDOWS" --push
+            > "$home/.ssh/known_hosts"
+          printf 'Host aur.archlinux.org\n  User aur\n  IdentityFile ~/.ssh/aur\n  IdentitiesOnly yes\n  StrictHostKeyChecking yes\n' \
+            > "$home/.ssh/config"
+          cp -r packaging "$home/packaging"
+          chown -R builder: "$home"
+          name="${GITHUB_REPOSITORY_OWNER,,}"
+          email="$OWNER_ID+$GITHUB_REPOSITORY_OWNER@users.noreply.github.com"
+          runuser -u builder -- env HOME="$home" bash -c "cd ~ \
+            && git clone -q ssh://aur@aur.archlinux.org/$PACKAGE.git package \
+            && git -C package config user.name '$name' \
+            && git -C package config user.email '$email' \
+            && git -C package config commit.gpgsign false \
+            && bash packaging/aur.sh package ${VERSION#v} $SERVER $LINUX $WINDOWS --push"
