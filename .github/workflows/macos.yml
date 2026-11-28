@@ -1,0 +1,92 @@
+# macOS build and smoke test, on a GitHub-hosted Mac.
+#
+# Linux and Windows jobs run on this repository's self-hosted runners
+# (ci.yml). None of those is a Mac, so this job uses GitHub's, which cost
+# nothing for a public repository. It skips itself in a private one.
+#
+# It is not a required check. It reports whether whatsOn still builds,
+# passes its tests and serves on macOS. Nothing here has been tried by a
+# person on a Mac (#264), and a hosted runner is a virtual machine, so video
+# output is not covered.
+name: macOS build and smoke test
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'src/**'
+      - 'assets/**'
+      - 'config/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'build.rs'
+      - 'rust-toolchain.toml'
+      - 'ci/server-smoke.sh'
+      - '.github/workflows/macos.yml'
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'assets/**'
+      - 'config/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'build.rs'
+      - 'rust-toolchain.toml'
+      - 'ci/server-smoke.sh'
+      - '.github/workflows/macos.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  macos:
+    if: ${{ !github.event.repository.private }}
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      HOMEBREW_NO_INSTALL_CLEANUP: '1'
+    steps:
+      - uses: actions/checkout@v4
+
+      # rust-toolchain.toml pins the version; `rustup show` installs it.
+      - name: Install pinned toolchain
+        run: |
+          rustup show
+          rustup target add x86_64-apple-darwin
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install ffmpeg
+        run: brew install ffmpeg
+
+      - name: Build server
+        run: cargo build --bin whatson
+
+      # native-player without an embedded surface: mpv in its own window (#267).
+      - name: Build desktop client
+        if: ${{ !cancelled() }}
+        run: cargo build --bin whatson-desktop --features desktop,native-player
+
+      - name: Server smoke test
+        if: ${{ !cancelled() }}
+        run: bash ci/server-smoke.sh target/debug/whatson
+
+      - name: Desktop client prints its usage
+        if: ${{ !cancelled() }}
+        run: ./target/debug/whatson-desktop --help
+
+      - name: Type-check for Intel Macs
+        if: ${{ !cancelled() }}
+        run: >
+          cargo check --target x86_64-apple-darwin
+          --bin whatson --bin whatson-desktop --features desktop,native-player
+
+      - name: Tests
+        if: ${{ !cancelled() }}
+        run: cargo test
