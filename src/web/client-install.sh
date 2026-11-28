@@ -13,6 +13,11 @@ curl -fsSL "$SERVER/clients/$FILE" -o "$TMP/client.tar.gz"
 tar xzf "$TMP/client.tar.gz" -C "$TMP"
 mkdir -p "$HOME/.local/bin"
 install -m 0755 "$TMP/whatson-desktop" "$HOME/.local/bin/whatson-desktop"
+# Libraries that ship with the client go where its run path looks for them.
+if [ -d "$TMP/lib" ]; then
+    mkdir -p "$HOME/.local/lib/whatson-desktop"
+    install -m 0755 "$TMP"/lib/* "$HOME/.local/lib/whatson-desktop/"
+fi
 # Dependency handling, ldd-driven: the loader reports exactly which
 # libraries are unresolved, and the install command is formed from only
 # those, mapped to this distro family's package names. Loops until the
@@ -39,10 +44,23 @@ map_pkg() {
         deb:libgtk-3.so.*) echo libgtk-3-0t64 ;;
         rpm:libgtk-3.so.*) echo gtk3 ;;
         suse:libgtk-3.so.*) echo libgtk-3-0 ;;
-        arch:libxdo.so.*) echo xdotool ;;
-        deb:libxdo.so.*) echo libxdo3 ;;
-        rpm:libxdo.so.*) echo libxdo ;;
-        suse:libxdo.so.*) echo xdotool ;;
+        # libxdo ships with the client; its own dependencies do not.
+        arch:libXtst.so.*) echo libxtst ;;
+        deb:libXtst.so.*) echo libxtst6 ;;
+        rpm:libXtst.so.*) echo libXtst ;;
+        suse:libXtst.so.*) echo libXtst6 ;;
+        arch:libXinerama.so.*) echo libxinerama ;;
+        deb:libXinerama.so.*) echo libxinerama1 ;;
+        rpm:libXinerama.so.*) echo libXinerama ;;
+        suse:libXinerama.so.*) echo libXinerama1 ;;
+        arch:libxkbcommon.so.*) echo libxkbcommon ;;
+        deb:libxkbcommon.so.*) echo libxkbcommon0 ;;
+        rpm:libxkbcommon.so.*) echo libxkbcommon ;;
+        suse:libxkbcommon.so.*) echo libxkbcommon0 ;;
+        arch:libX11.so.*) echo libx11 ;;
+        deb:libX11.so.*) echo libx11-6 ;;
+        rpm:libX11.so.*) echo libX11 ;;
+        suse:libX11.so.*) echo libX11-6 ;;
         *) echo "" ;;
     esac
 }

@@ -272,3 +272,4 @@ licenses, with texts vendored in-tree and shipped alongside the binaries
 | mpv (bundled player build) | GPL | Windows artifact only, from [mpv-winbuild-cmake](https://github.com/shinchiro/mpv-winbuild-cmake) |
 | mpv/libmpv (system) | GPL-2.0-or-later | runtime dependency of the Linux client, not distributed |
 | Noto Emoji television icon | Apache-2.0 | vendored at [`assets/icon/`](assets/icon/) |
+| libxdo (from xdotool) | BSD-3-Clause | Linux artifact only, under `lib/`; text vendored at [`assets/libxdo/`](assets/libxdo/) |

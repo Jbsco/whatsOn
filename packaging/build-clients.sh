@@ -33,7 +33,9 @@ MPV_WIN_SHA256="${MPV_WIN_SHA256:-fa0dd286b24e9c927203b2a5eaa2e1948891d69eb22e98
 # Third-party license notices shipped with every artifact: both binaries
 # embed mpv's on-screen-controller script (GPL-2.0-or-later) and ship the
 # Noto emoji icon (Apache-2.0), and the Windows zip also bundles an upstream
-# GPL mpv build whose archive carries no license text of its own.
+# GPL mpv build whose archive carries no license text of its own. The Linux
+# archive bundles libxdo (BSD-3-Clause) and passes "libxdo" for its notice.
+#   usage: write_third_party <file> [libxdo]
 write_third_party() {
     {
         cat <<'HDR'
@@ -54,27 +56,46 @@ Application icon (whatson.png / whatson.ico)
     Television emoji from Noto Emoji (Apache License 2.0).
     Source: https://github.com/googlefonts/noto-emoji
 
+Bundled libxdo (Linux artifact only; lib/libxdo.so.*, BSD-3-Clause)
+    Unmodified copy from the build system's xdotool package.
+    Source: https://github.com/jordansissel/xdotool
+
 The GNU GPL v2 text follows; the Apache License 2.0 text follows it.
+In the Linux artifact, xdotool's license text comes last.
 
 HDR
         cat assets/osc/LICENSE
         printf '\n\n'
         cat assets/icon/LICENSE
+        if [ "${2:-}" = "libxdo" ]; then
+            printf '\n\nxdotool / libxdo\n================\n\n'
+            cat assets/libxdo/LICENSE
+        fi
     } > "$1"
 }
 
 # Linux client (embedded native player; links system libmpv)
+#
+# dioxus-desktop links libxdo, and distro families ship different sonames of
+# it (#287), so the copy this build links goes into the archive under lib/.
+# The run path finds it beside an unpacked client (lib/) and beside an
+# installed one (~/.local/bin with ~/.local/lib/whatson-desktop).
 if pkg-config --exists mpv 2>/dev/null; then
-    echo "--> cargo build --release (linux client)"
-    cargo build --release --bin whatson-desktop --features desktop,native-embed
+    echo "--> cargo rustc --release (linux client)"
+    cargo rustc --release --bin whatson-desktop --features desktop,native-embed -- \
+        -C 'link-arg=-Wl,-rpath,$ORIGIN/lib:$ORIGIN/../lib/whatson-desktop'
     NC_NAME="whatson-desktop-$VERSION-linux-x86_64.tar.gz"
     NC_STAGE="$(mktemp -d)"
     install -m 0755 target/release/whatson-desktop "$NC_STAGE/whatson-desktop"
+    XDO="$(ldd target/release/whatson-desktop | awk '$1 ~ /^libxdo\.so\./ && $3 ~ /^\// && !seen++ {print $1, $3}')"
+    [ -n "$XDO" ] || { echo "linux client links no libxdo that ldd can find; nothing to bundle" >&2; exit 1; }
+    install -D -m 0755 "${XDO#* }" "$NC_STAGE/lib/${XDO%% *}"
     install -m 0644 assets/icon/whatson-256.png "$NC_STAGE/whatson.png"
     cat > "$NC_STAGE/README.txt" <<TXT
 whatsOn native desktop client ($VERSION, linux x86_64)
 
 Requires: mpv/libmpv (pacman -S mpv | apt install mpv libmpv2).
+Bundled:  libxdo (BSD-3-Clause) under lib/. Keep lib/ beside the binary.
 Run:      ./whatson-desktop --server-url http://<your-whatson-server>:3000
 Update:   re-run the install line from the server's home page.
 License:  whatsOn is AGPL-3.0-or-later (LICENSE.txt); embedded third-party
@@ -82,8 +103,8 @@ License:  whatsOn is AGPL-3.0-or-later (LICENSE.txt); embedded third-party
 Source:   https://github.com/Jbsco/whatsOn (tag $VERSION)
 TXT
     install -m 0644 LICENSE "$NC_STAGE/LICENSE.txt"
-    write_third_party "$NC_STAGE/THIRD-PARTY-LICENSES.txt"
-    tar czf "$OUT/$NC_NAME" -C "$NC_STAGE" whatson-desktop whatson.png README.txt LICENSE.txt THIRD-PARTY-LICENSES.txt
+    write_third_party "$NC_STAGE/THIRD-PARTY-LICENSES.txt" libxdo
+    tar czf "$OUT/$NC_NAME" -C "$NC_STAGE" whatson-desktop lib whatson.png README.txt LICENSE.txt THIRD-PARTY-LICENSES.txt
     rm -rf "$NC_STAGE"
     echo "    built $NC_NAME"
 else
