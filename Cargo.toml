@@ -112,6 +112,9 @@ libmpv2-sys = { version = "4", optional = true }
 gtk = { version = "0.18", optional = true }
 libloading = { version = "0.8", optional = true }
 gl = { version = "0.14", optional = true }
+# dioxus-desktop links OpenSSL through tungstenite's native-tls. Built in, so
+# the Linux client runs whichever OpenSSL version a system ships.
+openssl-sys = { version = "0.9", features = ["vendored"], optional = true }
 
 # WASM-only dependencies
 [target.'cfg(target_arch = "wasm32")'.dependencies]
@@ -123,7 +126,7 @@ futures = "0.3"
 
 [features]
 default = []
-desktop = ["dioxus/desktop", "dep:png"]
+desktop = ["dioxus/desktop", "dep:png", "dep:openssl-sys"]
 native-player = ["dep:windows-sys"]
 # Embedded native player: video rendered by libmpv into a GL widget inside the
 # app window (Linux). Implies native-player; needs system libmpv to build.
