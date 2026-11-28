@@ -248,7 +248,7 @@ alone. One package sets up a whole deployment:
   their paths set for that layout
 - service account `whatson`, created through sysusers
 - example config, copied to `/etc/whatson/channels.yaml` only when none
-  exists
+  exists, with its database at `/var/lib/whatson/whatson.db`
 
 After installing, edit the config and start the units:
 

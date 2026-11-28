@@ -58,7 +58,10 @@ package() {
     # exists: an upgrade never replaces a configured channels.yaml.
     install -Dm644 whatson.sysusers "${pkgdir}/usr/lib/sysusers.d/whatson.conf"
     install -Dm644 whatson.tmpfiles "${pkgdir}/usr/lib/tmpfiles.d/whatson.conf"
-    install -Dm644 server/share/whatson/channels.yaml "${pkgdir}/usr/share/whatson/channels.yaml"
+    # The example config keeps its database in the state directory.
+    sed 's|^\( *database_path:\).*|\1 "/var/lib/whatson/whatson.db"|' server/share/whatson/channels.yaml \
+        | install -Dm644 /dev/stdin "${pkgdir}/usr/share/whatson/channels.yaml"
+    grep -q '^ *database_path: "/var/lib/whatson/whatson.db"$' "${pkgdir}/usr/share/whatson/channels.yaml"
 
     install -Dm644 server/share/licenses/LICENSE "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
     bsdtar -xOf "${_linux}" THIRD-PARTY-LICENSES.txt \
