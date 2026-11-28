@@ -131,8 +131,10 @@ jobs:
           # client artifacts (PR-proven)
           bash packaging/build-clients.sh "$VERSION" dist
           # build-clients.sh skips a client, or the mpv bundle, when a tool
-          # is missing. A release must have both clients and that bundle.
+          # is missing. A release must have both clients, that bundle, and
+          # libxdo in its Linux client.
           test -f "dist/whatson-desktop-$VERSION-linux-x86_64.tar.gz"
+          tar tzf "dist/whatson-desktop-$VERSION-linux-x86_64.tar.gz" | grep -x 'lib/libxdo.so.4'
           python3 -m zipfile -l "dist/whatson-desktop-$VERSION-windows-x86_64.zip" | grep -q 'mpv/mpv.exe'
           # server payload: binary + web dist, what deploy.sh ships, plus
           # the units, example config and licence for packagers; then a
