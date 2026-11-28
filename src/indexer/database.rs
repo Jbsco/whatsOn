@@ -359,4 +359,54 @@ mod tests {
         assert_eq!(deleted, 2);
         assert_eq!(db.get_all_paths().await.unwrap(), vec!["/m/b.mkv"]);
     }
+
+    #[tokio::test]
+    async fn test_file_database_keeps_every_column_across_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("media.db");
+        let mut stored = item("/m/Show A/Show A - S02E03.mkv");
+        stored.media_type = MediaType::Episode;
+        stored.metadata.title = Some("Show A".into());
+        stored.metadata.episode_number = Some(3);
+        stored.metadata.season_number = Some(2);
+        stored.metadata.description = Some("An episode".into());
+        stored.metadata.codec = Some("h264".into());
+        stored.metadata.resolution = Some((1920, 1080));
+        stored.metadata.frame_rate = Some(23.976);
+        stored.metadata.bitrate = Some(4_500_000_000);
+        stored.tags = vec!["drama".into(), "weekly".into()];
+
+        let db = MediaDatabase::new(&path).await.unwrap();
+        db.upsert_media(&stored).await.unwrap();
+        db.mark_played(&stored.id).await.unwrap();
+        db.close().await;
+
+        let db = MediaDatabase::new(&path).await.unwrap();
+        let read = db.get_media(&stored.id).await.unwrap().unwrap();
+        assert_eq!(read.path, stored.path);
+        assert_eq!(read.duration, stored.duration);
+        assert_eq!(read.media_type, MediaType::Episode);
+        assert_eq!(read.metadata.title, stored.metadata.title);
+        assert_eq!(read.metadata.episode_number, Some(3));
+        assert_eq!(read.metadata.season_number, Some(2));
+        assert_eq!(read.metadata.description, stored.metadata.description);
+        assert_eq!(read.metadata.codec, stored.metadata.codec);
+        assert_eq!(read.metadata.resolution, Some((1920, 1080)));
+        assert_eq!(read.metadata.frame_rate, Some(23.976));
+        assert_eq!(read.metadata.bitrate, Some(4_500_000_000));
+        assert_eq!(read.tags, stored.tags);
+        assert_eq!(read.play_count, 1);
+        assert!(read.last_played.is_some());
+        assert_eq!(db.count().await.unwrap(), 1);
+        assert!(db.latest_indexed_at().await.unwrap().is_some());
+
+        // init_schema sends three statements in one query: all of them ran.
+        let indexes: Vec<String> = sqlx::query_scalar(
+            "SELECT name FROM sqlite_master WHERE type = 'index' AND name LIKE 'idx_%' ORDER BY name",
+        )
+        .fetch_all(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(indexes, vec!["idx_media_type", "idx_path"]);
+    }
 }

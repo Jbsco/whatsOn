@@ -66,8 +66,8 @@ serde_yaml = "0.9"
 clap = { version = "4.4", features = ["derive"] }
 
 # Database
-sqlx = { version = "0.7", features = ["runtime-tokio", "sqlite", "migrate", "chrono"] }
-libsqlite3-sys = { version = "0.27", features = ["bundled"] }
+sqlx = { version = "0.8", features = ["runtime-tokio", "sqlite", "migrate", "chrono"] }
+libsqlite3-sys = { version = "0.30", features = ["bundled"] }
 
 # Logging subscriber
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
