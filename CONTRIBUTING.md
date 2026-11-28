@@ -78,6 +78,11 @@ the next patch version and publishes a rolling release.
   README's third-party table). New vendored content follows the same
   pattern: attribution README, license text alongside, and inclusion in
   the artifact notices written by `packaging/build-clients.sh`.
+- Contributions: unless you state otherwise, any contribution you submit
+  for inclusion in whatsOn is licensed under the MIT License, with no
+  further terms. The project as a whole is distributed under
+  AGPL-3.0-or-later. MIT on incoming changes lets its owner relicense
+  later without asking each contributor again.
 
 ## Issues
 
