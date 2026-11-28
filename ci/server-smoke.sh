@@ -49,6 +49,13 @@ ffmpeg -v error -f lavfi -i "testsrc2=duration=40:size=320x240:rate=10" \
     -f lavfi -i "sine=frequency=330:duration=40" \
     -c:v libx264 -preset ultrafast -pix_fmt yuv420p -g 20 -c:a aac -shortest \
     "$T/media/Show A/Show A - S01E01.mkv" < /dev/null
+# A second library folder with one program at 1 frame a second, for the
+# queue stream check. Its channel is never tuned.
+mkdir -p "$T/slow"
+ffmpeg -v error -f lavfi -i "testsrc2=duration=120:size=320x240:rate=1" \
+    -f lavfi -i "sine=frequency=330:duration=120" \
+    -c:v libx264 -preset ultrafast -pix_fmt yuv420p -c:a aac -shortest \
+    "$T/slow/Slow Card.mkv" < /dev/null
 cat > "$T/channels.yaml" <<EOF
 channels:
   - id: "smoke"
@@ -59,6 +66,15 @@ channels:
       order: listed
     media_sources:
       - path: "$T/media"
+        recursive: true
+  - id: "slow"
+    name: "Slow"
+    template:
+      type: marathon
+      block_duration: "auto"
+      order: listed
+    media_sources:
+      - path: "$T/slow"
         recursive: true
 app:
   database_path: "$T/state/whatson.db"
@@ -87,7 +103,7 @@ done
 [ -n "$up" ] || fail "no answer from $BASE/health"
 cat "$T/health.json"; echo
 grep -q '"status":"ok"' "$T/health.json" || fail "health status"
-grep -q '"library_items":1[,}]' "$T/health.json" || fail "expected one library item"
+grep -q '"library_items":2[,}]' "$T/health.json" || fail "expected two library items"
 
 step "web root and API"
 curl -fs -m 10 -o "$T/index.out" "$BASE/" || fail "GET /"
@@ -116,6 +132,21 @@ code="$(curl -s -m 10 -r 0-65535 -o "$T/raw.bin" -w '%{http_code}' "$BASE/api/ra
 echo "status $code, $(size_of "$T/raw.bin") bytes"
 [ "$code" = 206 ] || [ "$code" = 200 ] || fail "raw status $code"
 [ "$(size_of "$T/raw.bin")" = 65536 ] || fail "raw range length"
+
+# #232: video key frames far apart made one fragment larger than ffmpeg can
+# write to a pipe, and that stream did not decode.
+step "queue stream of a 1 fps program"
+id="$(curl -fs -m 10 "$BASE/api/library?q=Slow%20Card" | grep -o '"id":"[^"]*"' | sed -n 1p | cut -d'"' -f4)"
+[ -n "$id" ] || fail "library search did not find the 1 fps program"
+curl -fs -m 10 -X POST -H 'Content-Type: application/json' -d "{\"media_id\":\"$id\"}" \
+    "$BASE/api/queue" > /dev/null || fail "enqueue"
+curl -fs -m 10 -X POST "$BASE/api/queue/start" > /dev/null || true
+curl -s -m 20 -o "$T/queue.mp4" "$BASE/api/stream/queue?start=0&viewing=smoke" || true
+keys="$(ffprobe -v error -select_streams v:0 -show_entries packet=flags -of csv=p=0 "$T/queue.mp4" 2>/dev/null | grep -c K || true)"
+bad="$(ffmpeg -v error -i "$T/queue.mp4" -f null - 2>&1 | grep -c 'Invalid NAL' || true)"
+echo "$(size_of "$T/queue.mp4") bytes, $keys key frames, $bad invalid NAL lines"
+[ "$keys" -ge 1 ] || fail "queue stream has no key frame"
+[ "$bad" = 0 ] || fail "queue stream does not decode"
 
 step "server still running, then stop it"
 kill -0 "$PID" 2>/dev/null || fail "server exited during the checks"

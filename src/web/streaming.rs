@@ -1050,6 +1050,8 @@ pub async fn stream_channel(
                 "make_zero".into(),
                 "-movflags".into(),
                 "frag_keyframe+empty_moov+default_base_moof".into(),
+                "-frag_duration".into(),
+                MAX_FRAGMENT_MICROS.into(),
                 "-f".into(),
                 "mp4".into(),
                 "pipe:1".into(),
@@ -1347,6 +1349,13 @@ pub async fn test_signal() -> Result<Response, StatusCode> {
         .body(Body::from(data))
         .unwrap())
 }
+
+/// Longest fragment of an mp4 stream, in microseconds (#232). Fragments are
+/// cut at video key frames. With key frames more than about 87 s apart, one
+/// fragment's index outgrows ffmpeg's 32 KiB output buffer, and ffmpeg
+/// cannot patch box sizes on a pipe: that stream is malformed. Content with
+/// key frames every few seconds never reaches this cap.
+const MAX_FRAGMENT_MICROS: &str = "30000000";
 
 #[cfg(test)]
 mod tests {
