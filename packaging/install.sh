@@ -60,7 +60,8 @@ sudo chown "$WHATSON_USER" /etc/whatson
 
 # 3. Seed config ONLY if absent — never clobber a configured install
 if [ ! -f /etc/whatson/channels.yaml ]; then
-    sudo install -m 0644 "$REPO_DIR/config/channels.yaml" /etc/whatson/channels.yaml
+    sed 's|^\( *database_path:\).*|\1 "/var/lib/whatson/whatson.db"|' "$REPO_DIR/config/channels.yaml" \
+        | sudo install -m 0644 /dev/stdin /etc/whatson/channels.yaml
     sudo chown "$WHATSON_USER" /etc/whatson/channels.yaml
     echo "    seeded /etc/whatson/channels.yaml (example — edit for your library)"
 else
