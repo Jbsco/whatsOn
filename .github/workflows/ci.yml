@@ -49,6 +49,8 @@ jobs:
       # Registry + target-dir caching keeps warm runs well under the ~5 min
       # target; the wasm release build dominates the first (cold) run.
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: check-arch
 
       # dx pinned to the version validated on the workstation. Prebuilt via
       # binstall (seconds) and cached; binstall falls back to a source build
@@ -58,13 +60,18 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cargo/bin/dx
-          key: dx-0.7.3-${{ runner.os }}
+          key: dx-0.7.3-arch
       - name: Install cargo-binstall
         if: steps.cache-dx.outputs.cache-hit != 'true'
         uses: cargo-bins/cargo-binstall@main
       - name: Install dx
         if: steps.cache-dx.outputs.cache-hit != 'true'
         run: cargo binstall --no-confirm dioxus-cli@0.7.3
+
+      # ci/check.sh falls back to a type-check when dx is missing. Here that
+      # fallback would hide a broken install, so dx has to be present.
+      - name: dx is installed
+        run: dx --version
 
       - name: Run the gate
         run: bash ci/check.sh
@@ -103,10 +110,13 @@ jobs:
           key: clients-linux-arch
           cache-on-failure: true # keep progress across red iterations
 
+      # build-clients.sh skips a client whose tool is missing and exits 0,
+      # so this job checks that its artifact exists.
       - name: Build linux artifact
         run: |
           VERSION="$(git describe --tags --match 'v*' --abbrev=8 --always --dirty)"
           bash packaging/build-clients.sh "$VERSION" dist-clients
+          test -f "dist-clients/whatson-desktop-$VERSION-linux-x86_64.tar.gz"
 
       # Uploads are PR-only and best-effort: the build above is the proof,
       # the release job publishes main's payloads, and a storage-quota
@@ -137,6 +147,10 @@ jobs:
       - name: Trust the checkout
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
+      # build-clients.sh looks for cargo-xwin by name.
+      - name: Put ~/.cargo/bin on PATH
+        run: echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
       - name: Install pinned toolchain
         run: |
           rustup toolchain install
@@ -154,14 +168,14 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/whatson-mpv-win
-          key: mpv-win-fa0dd286b24e9c927203b2a5eaa2e1948891d69eb22e9826120d4ce7fc2bc4c4
+          key: mpv-win-arch-fa0dd286b24e9c927203b2a5eaa2e1948891d69eb22e9826120d4ce7fc2bc4c4
 
       - name: Cache cargo-xwin
         id: cache-xwin
         uses: actions/cache@v4
         with:
           path: ~/.cargo/bin/cargo-xwin
-          key: cargo-xwin-0.23.1-${{ runner.os }}
+          key: cargo-xwin-0.23.1-arch
       - name: Install cargo-binstall
         if: steps.cache-xwin.outputs.cache-hit != 'true'
         uses: cargo-bins/cargo-binstall@main
@@ -173,12 +187,14 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/cargo-xwin
-          key: xwin-sdk-${{ runner.os }}
+          key: xwin-sdk-arch
 
+      # As for the Linux job: no artifact, or no bundled mpv, fails this job.
       - name: Build windows artifact
         run: |
           VERSION="$(git describe --tags --match 'v*' --abbrev=8 --always --dirty)"
           bash packaging/build-clients.sh "$VERSION" dist-clients
+          python3 -m zipfile -l "dist-clients/whatson-desktop-$VERSION-windows-x86_64.zip" | grep -q 'mpv/mpv.exe'
 
       - uses: actions/upload-artifact@v4
         if: github.event_name == 'pull_request'
