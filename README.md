@@ -186,6 +186,14 @@ Show names resolve against the library by normalized directory matching;
 the Config page's slug preview shows exactly what each name matches. See
 [docs/CONFIG_REFERENCE.md](docs/CONFIG_REFERENCE.md) for every option.
 
+### macOS
+
+macOS is untested. The server and web frontend are expected to build from
+source with the steps above; the desktop client has no embedded video there
+yet. Status and open work are in
+[#264](https://github.com/Jbsco/whatsOn/issues/264). Reports from macOS are
+welcome there and will be worked.
+
 ## Native desktop client
 
 The easiest install is from a running server: the home page provides a
