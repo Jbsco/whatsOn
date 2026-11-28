@@ -54,13 +54,13 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cargo/bin/cargo-xwin
-          key: cargo-xwin-0.23-${{ runner.os }}
+          key: cargo-xwin-0.23.1-${{ runner.os }}
       - name: Install cargo-binstall
         if: steps.cache-xwin.outputs.cache-hit != 'true'
         uses: cargo-bins/cargo-binstall@main
       - name: Install cargo-xwin
         if: steps.cache-xwin.outputs.cache-hit != 'true'
-        run: cargo binstall --no-confirm cargo-xwin@0.23.0
+        run: cargo binstall --no-confirm cargo-xwin@0.23.1
 
       - name: Cache xwin SDK
         uses: actions/cache@v4
