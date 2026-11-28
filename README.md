@@ -102,6 +102,39 @@ Operations:
 
 ## Quick start (server)
 
+### Arch Linux (AUR)
+
+The AUR package [`whatson-bin`](https://aur.archlinux.org/packages/whatson-bin)
+installs a whole deployment from release builds: server, web frontend, the
+native client downloads it offers, systemd units and a service account.
+
+```sh
+yay -S whatson-bin
+```
+
+Or by hand:
+
+```sh
+git clone https://aur.archlinux.org/whatson-bin.git
+cd whatson-bin
+makepkg -si
+```
+
+After installing, edit `/etc/whatson/channels.yaml` for your library (a
+minimal channel is shown below), check it and start the units:
+
+```sh
+whatson --config /etc/whatson/channels.yaml --check-config
+sudo systemctl enable --now whatson.service whatson-index.timer
+```
+
+Open `http://<server>:3000`. The units wait for `/media`; a library mounted
+elsewhere needs a drop-in. See
+[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md#arch-linux-package) for that and for
+what the package sets up.
+
+### From source
+
 Requirements: the Rust toolchain (`rust-toolchain.toml` pins the version),
 `ffmpeg`/`ffprobe` on PATH, and the [Dioxus CLI](https://dioxuslabs.com)
 (`cargo install dioxus-cli`) for the web frontend.
@@ -119,7 +152,7 @@ dx build --release --platform web --bin whatson-web
 Open `http://localhost:3000` (or `--web-port` to change it). Media indexes
 automatically at startup; `--index-only` runs an index pass by hand.
 
-A minimal channel:
+### A minimal channel
 
 ```yaml
 channels:
