@@ -1,8 +1,7 @@
 # macOS build and smoke test, on a GitHub-hosted Mac.
 #
-# Linux and Windows jobs run on this repository's self-hosted runners
-# (ci.yml). None of those is a Mac, so this job uses GitHub's, which cost
-# nothing for a public repository. It skips itself in a private one.
+# GitHub-hosted runners cost nothing for a public repository. macOS minutes
+# are the dear kind elsewhere, so this job skips itself in a private one.
 #
 # It is not a required check. It follows README's from-source quick start
 # (server, web frontend) and adds the desktop client and the tests, so it
