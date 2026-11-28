@@ -30,7 +30,7 @@ jobs:
       - name: System tools
         run: pacman -Syu --noconfirm --needed git rustup curl unzip
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Trust the checkout
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
@@ -57,13 +57,15 @@ jobs:
       # automatically if no binary exists for this version/platform.
       - name: Cache dx
         id: cache-dx
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cargo/bin/dx
           key: dx-0.7.3-arch
       - name: Install cargo-binstall
         if: steps.cache-dx.outputs.cache-hit != 'true'
-        uses: cargo-bins/cargo-binstall@main
+        uses: cargo-bins/cargo-binstall@4b6fa09d0d1ef9740a0c332e31b9ae336f97efa0 # v1.28.0
+        with:
+          version: 1.28.0
       - name: Install dx
         if: steps.cache-dx.outputs.cache-hit != 'true'
         run: cargo binstall --no-confirm dioxus-cli@0.7.3
@@ -93,7 +95,7 @@ jobs:
       - name: System tools and libraries
         run: pacman -Syu --noconfirm --needed git rustup gtk3 webkit2gtk-4.1 mpv xdotool
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0 # git describe needs tag reach
 
@@ -126,7 +128,7 @@ jobs:
 
       # clients-linux-ubuntu installs this archive, so the upload has to
       # succeed. Artifact storage is free for a public repository.
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: client-linux
           path: dist-clients/*
@@ -153,9 +155,9 @@ jobs:
           apt-get install -y -q curl sudo tzdata
           echo 'Defaults env_keep += "DEBIAN_FRONTEND"' > /etc/sudoers.d/ci
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: client-linux
           path: dist-clients
@@ -174,7 +176,7 @@ jobs:
       - name: System tools
         run: pacman -Syu --noconfirm --needed git rustup clang lld llvm 7zip python curl unzip
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -199,26 +201,28 @@ jobs:
       # #148: the pinned mpv build bundled into the Windows zip, cached by
       # its content hash (see packaging/build-clients.sh for the pin).
       - name: Cache bundled mpv
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/whatson-mpv-win
           key: mpv-win-arch-fa0dd286b24e9c927203b2a5eaa2e1948891d69eb22e9826120d4ce7fc2bc4c4
 
       - name: Cache cargo-xwin
         id: cache-xwin
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cargo/bin/cargo-xwin
           key: cargo-xwin-0.23.1-arch
       - name: Install cargo-binstall
         if: steps.cache-xwin.outputs.cache-hit != 'true'
-        uses: cargo-bins/cargo-binstall@main
+        uses: cargo-bins/cargo-binstall@4b6fa09d0d1ef9740a0c332e31b9ae336f97efa0 # v1.28.0
+        with:
+          version: 1.28.0
       - name: Install cargo-xwin
         if: steps.cache-xwin.outputs.cache-hit != 'true'
         run: cargo binstall --no-confirm cargo-xwin@0.23.1
 
       - name: Cache xwin SDK
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/cargo-xwin
           key: xwin-sdk-arch
@@ -232,7 +236,7 @@ jobs:
 
       # This upload is PR-only and best-effort: the build above is the
       # proof, and the release job publishes main's payloads (#214).
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: github.event_name == 'pull_request'
         continue-on-error: true
         with:

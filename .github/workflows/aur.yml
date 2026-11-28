@@ -35,7 +35,7 @@ jobs:
       windows: ${{ steps.compare.outputs.windows }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -87,7 +87,7 @@ jobs:
         run: pacman -Syu --noconfirm --needed git openssh
 
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       # makepkg refuses to run as root, so an unprivileged account does the work.
       - name: Update the AUR package
