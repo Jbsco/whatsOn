@@ -79,6 +79,27 @@ impl Default for AppSettings {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+impl AppSettings {
+    /// Where this process keeps its database: `database_path`, with a
+    /// leading `~` read as the home directory. A database directory that
+    /// already exists under a directory literally named `~` stays in use.
+    pub fn resolved_database_path(&self) -> PathBuf {
+        resolve_home(&self.database_path, dirs::home_dir().as_deref(), |p| {
+            p.exists()
+        })
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn resolve_home(path: &Path, home: Option<&Path>, exists: impl Fn(&Path) -> bool) -> PathBuf {
+    let in_use = path.parent().is_some_and(&exists);
+    match (path.strip_prefix("~"), home) {
+        (Ok(rest), Some(home)) if !in_use => home.join(rest),
+        _ => path.to_path_buf(),
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn default_db_path() -> PathBuf {
     dirs::data_dir()
         .unwrap_or_else(|| PathBuf::from("."))
@@ -227,6 +248,35 @@ impl Default for ConfigBuilder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn test_database_path_tilde_means_home() {
+        let home = Some(Path::new("/home/someone"));
+        let absent = |_: &Path| false;
+        let resolve = |p: &str, home| resolve_home(Path::new(p), home, absent);
+        assert_eq!(
+            resolve("~/.local/share/whatson/whatson.db", home),
+            PathBuf::from("/home/someone/.local/share/whatson/whatson.db")
+        );
+        for unchanged in [
+            "/var/lib/whatson/whatson.db",
+            "data/whatson.db",
+            "~other/whatson.db",
+        ] {
+            assert_eq!(resolve(unchanged, home), PathBuf::from(unchanged));
+        }
+        assert_eq!(resolve("~/whatson.db", None), PathBuf::from("~/whatson.db"));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn test_database_under_literal_tilde_stays_in_use() {
+        let literal = Path::new("~/.local/share/whatson/whatson.db");
+        let its_directory = |p: &Path| p == Path::new("~/.local/share/whatson");
+        let resolved = resolve_home(literal, Some(Path::new("/home/someone")), its_directory);
+        assert_eq!(resolved, literal);
+    }
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]

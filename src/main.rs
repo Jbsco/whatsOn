@@ -107,8 +107,18 @@ async fn main() -> anyhow::Result<()> {
     info!("Loaded {} channels", config.channels.len());
 
     // Initialize database
-    let db = MediaDatabase::new(&config.app.database_path).await?;
-    info!("Database initialized at {:?}", config.app.database_path);
+    let db_path = config.app.resolved_database_path();
+    if db_path.starts_with("~") {
+        warn!(
+            "database_path {:?} is in use as written: its directory exists under a directory named ~. \
+             Set an absolute database_path and move that database to end this.",
+            db_path
+        );
+    }
+    let db = MediaDatabase::new(&db_path)
+        .await
+        .inspect_err(|e| tracing::error!("Cannot open database at {:?}: {}", db_path, e))?;
+    info!("Database initialized at {:?}", db_path);
 
     // Check FFmpeg availability
     if whatson::utils::ffmpeg::check_ffmpeg_available() {
