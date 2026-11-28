@@ -27,8 +27,9 @@ jobs:
       run:
         shell: bash
     steps:
+      # ffmpeg is for the server smoke test at this job's end.
       - name: System tools
-        run: pacman -Syu --noconfirm --needed git rustup curl unzip
+        run: pacman -Syu --noconfirm --needed git rustup curl unzip ffmpeg
 
       - uses: actions/checkout@v7
 
@@ -77,6 +78,14 @@ jobs:
 
       - name: Run the gate
         run: bash ci/check.sh
+
+      # #297: start the server with the frontend that the gate built, and
+      # fetch what a client fetches. A hosted runner has no VAAPI device, so
+      # streams here come from libx264.
+      - name: Server smoke test
+        run: |
+          cargo build --bin whatson
+          bash ci/server-smoke.sh target/debug/whatson target/dx/whatson-web/release/web/public
 
   # #149: prove both client artifacts build for this tree — split per
   # platform so the two release builds run in parallel and each installs
