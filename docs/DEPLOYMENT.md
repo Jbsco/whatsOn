@@ -269,8 +269,10 @@ writes a `.sha256` file beside every artifact.
 `.github/workflows/aur.yml` keeps the package at the latest release. Nightly
 and on demand, it compares the latest release with the AUR package's version
 and runs `packaging/aur.sh`, which sets `pkgver` and the checksums, writes
-`.SRCINFO`, builds the package as a check, commits and pushes. Two settings
-turn it on:
+`.SRCINFO`, builds the package as a check, commits and pushes. It skips a
+release that changed nothing the package installs since the packaged version
+(`packaging/aur-changed.sh` lists what counts), so a documents-only merge
+publishes no update. Two settings turn it on:
 
 - repository variable `AUR_PACKAGE`: the package's name
 - environment `aur` with secret `AUR_SSH_PRIVATE_KEY`: a key registered with
