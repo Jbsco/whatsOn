@@ -4,7 +4,7 @@ version = "2.0.0"
 edition = "2021"
 authors = ["Jacob Seman"]
 description = "TV Scheduler - Television broadcast station emulator"
-license = "MIT"
+license = "AGPL-3.0-or-later"
 repository = "https://github.com/Jbsco/WhatsOn"
 default-run = "whatson"
 
