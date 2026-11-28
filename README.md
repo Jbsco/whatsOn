@@ -133,6 +133,11 @@ elsewhere needs a drop-in. See
 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md#arch-linux-package) for that and for
 what the package sets up.
 
+With a server running, the easiest way to install the native client on a
+Linux or Windows machine is from that page, in a browser on that machine: its
+home page has a copy-able install line for each platform. See
+[Native desktop client](#native-desktop-client).
+
 ### From source
 
 Requirements: the Rust toolchain (`rust-toolchain.toml` pins the version),
