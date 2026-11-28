@@ -88,6 +88,7 @@ jobs:
       - name: Update the AUR package
         env:
           AUR_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+          OWNER_ID: ${{ github.repository_owner_id }}
           PACKAGE: ${{ vars.AUR_PACKAGE }}
           VERSION: ${{ needs.check.outputs.version }}
           SERVER: ${{ needs.check.outputs.server }}
@@ -104,7 +105,7 @@ jobs:
           export GIT_SSH_COMMAND="ssh -i $work/key -o IdentitiesOnly=yes -o UserKnownHostsFile=$work/known_hosts -o StrictHostKeyChecking=yes"
           umask 022
           git clone -q "ssh://aur@aur.archlinux.org/$PACKAGE.git" "$work/package"
-          git -C "$work/package" config user.name "$GITHUB_REPOSITORY_OWNER"
-          git -C "$work/package" config user.email "$GITHUB_REPOSITORY_OWNER@users.noreply.github.com"
+          git -C "$work/package" config user.name "${GITHUB_REPOSITORY_OWNER,,}"
+          git -C "$work/package" config user.email "$OWNER_ID+$GITHUB_REPOSITORY_OWNER@users.noreply.github.com"
           git -C "$work/package" config commit.gpgsign false
           bash packaging/aur.sh "$work/package" "${VERSION#v}" "$SERVER" "$LINUX" "$WINDOWS" --push
