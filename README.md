@@ -9,8 +9,8 @@ whatsOn turns a carefully kept library into a broadcast-style experience
 without getting in the library's way: files are never renamed, moved, or
 re-encoded, and everything serves over the local network to any device with
 a browser. Program serialized shows into weekly timeslots, run movie
-marathons and re-runs, anchor a broadcast day the way classic television
-did, or skip the schedule and queue anything from the library for immediate
+marathons and re-runs, anchor a broadcast day the way linear television
+does, or skip the schedule and queue anything from the library for immediate
 VOD watching.
 
 ![Channel guide: four channels in a timeline grid, with Channel 1 tuned in the preview player](docs/screenshots/guide.png)
