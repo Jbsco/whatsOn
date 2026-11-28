@@ -81,8 +81,8 @@ the next patch version and publishes a rolling release.
 - Contributions: unless you state otherwise, any contribution you submit
   for inclusion in whatsOn is licensed under the MIT License, with no
   further terms. The project as a whole is distributed under
-  AGPL-3.0-or-later. MIT on incoming changes lets its owner relicense
-  later without asking each contributor again.
+  AGPL-3.0-or-later. MIT on incoming changes allows a later licence
+  change without asking each contributor again.
 
 ## Issues
 
