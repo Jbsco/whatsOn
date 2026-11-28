@@ -37,7 +37,7 @@ jobs:
           git rustup gtk3 webkit2gtk-4.1 mpv xdotool
           clang lld llvm 7zip github-cli python curl unzip
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0 # git describe needs tag reach
 
@@ -60,13 +60,13 @@ jobs:
           cache-on-failure: true
 
       - name: Cache bundled mpv
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/whatson-mpv-win
           key: mpv-win-arch-fa0dd286b24e9c927203b2a5eaa2e1948891d69eb22e9826120d4ce7fc2bc4c4
       - name: Cache cargo-xwin
         id: cache-xwin
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cargo/bin/cargo-xwin
           key: cargo-xwin-0.23.1-arch
@@ -78,14 +78,14 @@ jobs:
         run: cargo binstall --no-confirm cargo-xwin@0.23.1
 
       - name: Cache xwin SDK
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/cargo-xwin
           key: xwin-sdk-arch
 
       - name: Cache dx
         id: cache-dx
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cargo/bin/dx
           key: dx-0.7.3-arch

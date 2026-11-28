@@ -52,7 +52,7 @@ jobs:
       HOMEBREW_NO_AUTO_UPDATE: '1'
       HOMEBREW_NO_INSTALL_CLEANUP: '1'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # rust-toolchain.toml pins the version; `rustup show` installs it.
       - name: Install pinned toolchain
@@ -68,7 +68,7 @@ jobs:
       # dx builds the web frontend. Same pinned version as ci.yml.
       - name: Cache dx
         id: cache-dx
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cargo/bin/dx
           key: dx-0.7.3-${{ runner.os }}-${{ runner.arch }}
