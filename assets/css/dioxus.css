@@ -1709,3 +1709,16 @@ main.config {
     background: var(--bg, #111); border: 1px solid var(--border, #333);
     border-radius: 4px; color: var(--text, #eee);
 }
+
+/* #120: a follower's queue page */
+.queue-following-note {
+    margin: 0.25rem 0 0.5rem; padding: 0.4rem 0.6rem; font-size: 0.85rem;
+    border: 1px solid var(--border, #333); border-radius: 6px; color: var(--text-secondary, #aaa);
+}
+.queue-member { margin-right: 0.6rem; white-space: nowrap; }
+.queue-following .queue-picker,
+.queue-following .queue-list button,
+.queue-following .queue-controls button,
+.queue-following .queue-item-handle {
+    pointer-events: none; opacity: 0.45;
+}
