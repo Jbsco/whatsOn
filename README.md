@@ -90,10 +90,10 @@ Watching with the native desktop client (Linux and Windows):
 
 Operations:
 
-- A configuration GUI: channel builder with validation, slug-resolution
-  preview against the indexed library, config snapshots and export, and one
-  Apply button that saves a change and restarts the server once nobody is
-  watching.
+- A configuration GUI: channel builder with hover help on every field,
+  validation, slug-resolution preview against the indexed library, config
+  snapshots and export, and one Apply button that saves a change and
+  restarts the server once nobody is watching.
 - Optional current weather on the guide page, from Open-Meteo: off by
   default, set up in the config file or the GUI with a place search.
 - `/health` reports build identity, active viewers (stream sessions plus
