@@ -199,6 +199,7 @@ pub fn App() -> Element {
     }
 }
 
+mod config_fields;
 mod route;
 pub use route::Route;
 
@@ -2499,21 +2500,18 @@ fn ChannelCard(index: usize, cfg: Signal<Option<crate::core::config::AppConfig>>
                     if ttype != "movies" {
                         div { class: "cc-row",
                             label { "Block" }
-                            input {
-                                value: "{block_dur}",
+                            components::TypedField {
+                                model: block_dur.clone(),
                                 placeholder: "auto or 30m",
                                 title: "auto = sequential natural durations (recommended)",
-                                oninput: move |e| {
+                                read: move |text: String| {
+                                    let parsed = config_fields::parse_block(&text);
+                                    (config_fields::block_text(parsed.unwrap_or(None)), parsed.is_ok())
+                                },
+                                on_edit: move |text: String| {
                                     if let Some(c) = cfg.write().as_mut() {
                                         if let Some(ch) = c.channels.get_mut(index) {
-                                            let v = e.value();
-                                            let parsed = if v.trim() == "auto" || v.trim().is_empty() {
-                                                None
-                                            } else {
-                                                v.trim().strip_suffix('m')
-                                                    .and_then(|n| n.parse::<i64>().ok())
-                                                    .map(chrono::Duration::minutes)
-                                            };
+                                            let parsed = config_fields::parse_block(&text).unwrap_or(None);
                                             match &mut ch.template {
                                                 ScheduleTemplate::Serialized { block_duration, .. }
                                                 | ScheduleTemplate::Marathon { block_duration, .. } => {
@@ -2527,14 +2525,18 @@ fn ChannelCard(index: usize, cfg: Signal<Option<crate::core::config::AppConfig>>
                             }
                             if ttype == "serialized" {
                                 label { "Sign-on" }
-                                input {
-                                    value: "{sched_start}",
+                                components::TypedField {
+                                    model: sched_start.clone(),
                                     placeholder: "07:00 (blank = midnight)",
-                                    oninput: move |e| {
+                                    read: move |text: String| {
+                                        let parsed = config_fields::parse_sign_on(&text);
+                                        (config_fields::sign_on_text(parsed.unwrap_or(None)), parsed.is_ok())
+                                    },
+                                    on_edit: move |text: String| {
                                         if let Some(c) = cfg.write().as_mut() {
                                             if let Some(ch) = c.channels.get_mut(index) {
                                                 if let ScheduleTemplate::Serialized { schedule_start, .. } = &mut ch.template {
-                                                    *schedule_start = chrono::NaiveTime::parse_from_str(&e.value(), "%H:%M").ok();
+                                                    *schedule_start = config_fields::parse_sign_on(&text).unwrap_or(None);
                                                 }
                                             }
                                         }
@@ -2548,13 +2550,16 @@ fn ChannelCard(index: usize, cfg: Signal<Option<crate::core::config::AppConfig>>
                     // become excludes of the source above them
                     div { class: "cc-col",
                         label { "Media sources (one path per line; \"!text\" lines exclude paths containing text)" }
-                        textarea {
+                        components::TypedField {
                             rows: 4,
-                            value: sources_to_text(&snapshot.media_sources),
-                            oninput: move |e| {
+                            model: config_fields::sources_text(&snapshot.media_sources),
+                            read: move |text: String| {
+                                (config_fields::sources_text(&config_fields::parse_sources(&text, &[])), true)
+                            },
+                            on_edit: move |text: String| {
                                 if let Some(c) = cfg.write().as_mut() {
                                     if let Some(ch) = c.channels.get_mut(index) {
-                                        ch.media_sources = text_to_sources(&e.value());
+                                        ch.media_sources = config_fields::parse_sources(&text, &ch.media_sources);
                                     }
                                 }
                             },
@@ -2564,27 +2569,33 @@ fn ChannelCard(index: usize, cfg: Signal<Option<crate::core::config::AppConfig>>
                     // Bump pool
                     div { class: "cc-row",
                         label { "Bump pool" }
-                        input {
-                            value: snapshot.commercial_config.pools.first()
+                        components::TypedField {
+                            model: snapshot.commercial_config.pools.first()
                                 .map(|p| p.path.to_string_lossy().to_string())
                                 .unwrap_or_default(),
                             placeholder: "/media/bumps (blank = none)",
-                            oninput: move |e| {
+                            read: move |text: String| {
+                                let path = config_fields::parse_path(&text);
+                                (path.map(|p| p.to_string_lossy().to_string()).unwrap_or_default(), true)
+                            },
+                            on_edit: move |text: String| {
                                 if let Some(c) = cfg.write().as_mut() {
                                     if let Some(ch) = c.channels.get_mut(index) {
-                                        let v = e.value();
-                                        if v.trim().is_empty() {
-                                            ch.commercial_config.pools.clear();
-                                        } else if let Some(p) = ch.commercial_config.pools.first_mut() {
-                                            p.path = std::path::PathBuf::from(v.trim());
-                                        } else {
-                                            ch.commercial_config.pools.push(
-                                                crate::core::channel::CommercialPool {
-                                                    path: std::path::PathBuf::from(v.trim()),
-                                                    weight: 1.0,
-                                                    tags: Vec::new(),
-                                                },
-                                            );
+                                        match config_fields::parse_path(&text) {
+                                            None => ch.commercial_config.pools.clear(),
+                                            Some(path) => {
+                                                if let Some(p) = ch.commercial_config.pools.first_mut() {
+                                                    p.path = path;
+                                                } else {
+                                                    ch.commercial_config.pools.push(
+                                                        crate::core::channel::CommercialPool {
+                                                            path,
+                                                            weight: 1.0,
+                                                            tags: Vec::new(),
+                                                        },
+                                                    );
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -2620,18 +2631,18 @@ fn ChannelCard(index: usize, cfg: Signal<Option<crate::core::config::AppConfig>>
                                 rsx! {
                                     div { class: "cc-col",
                                         label { "{label}" }
-                                        textarea {
+                                        components::TypedField {
                                             rows: 2,
                                             placeholder: "slugs separated by spaces",
-                                            value: "{text}",
-                                            oninput: move |e| {
+                                            model: text.clone(),
+                                            read: move |typed: String| {
+                                                (config_fields::slugs_text(&config_fields::parse_slugs(&typed)), true)
+                                            },
+                                            on_edit: move |typed: String| {
                                                 if let Some(c) = cfg.write().as_mut() {
                                                     if let Some(ch) = c.channels.get_mut(index) {
                                                         if let ScheduleTemplate::Serialized { schedule, .. } = &mut ch.template {
-                                                            let slugs: Vec<String> = e.value()
-                                                                .split_whitespace()
-                                                                .map(String::from)
-                                                                .collect();
+                                                            let slugs = config_fields::parse_slugs(&typed);
                                                             if slugs.is_empty() {
                                                                 schedule.remove(&day);
                                                             } else {
@@ -2685,42 +2696,6 @@ fn ChannelCard(index: usize, cfg: Signal<Option<crate::core::config::AppConfig>>
             }
         }
     }
-}
-
-/// Render sources as editable text: path lines, "!exclude" lines beneath
-fn sources_to_text(sources: &[crate::core::media::MediaSource]) -> String {
-    let mut out = String::new();
-    for s in sources {
-        out.push_str(&s.path.to_string_lossy());
-        out.push('\n');
-        for e in &s.exclude {
-            out.push('!');
-            out.push_str(e);
-            out.push('\n');
-        }
-    }
-    out
-}
-
-/// Parse the textarea back into sources
-fn text_to_sources(text: &str) -> Vec<crate::core::media::MediaSource> {
-    let mut out: Vec<crate::core::media::MediaSource> = Vec::new();
-    for line in text.lines() {
-        let line = line.trim();
-        if line.is_empty() {
-            continue;
-        }
-        if let Some(excl) = line.strip_prefix('!') {
-            if let Some(last) = out.last_mut() {
-                last.exclude.push(excl.trim().to_string());
-            }
-        } else {
-            out.push(crate::core::media::MediaSource::new(
-                std::path::PathBuf::from(line),
-            ));
-        }
-    }
-    out
 }
 
 #[cfg(test)]

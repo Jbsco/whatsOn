@@ -3,6 +3,8 @@
 use crate::core::config::{AppConfig, TemperatureUnits, WeatherSettings};
 use crate::core::weather::{Place, ATTRIBUTION};
 use crate::frontend::api;
+use crate::frontend::components::TypedField;
+use crate::frontend::config_fields;
 use dioxus::prelude::*;
 
 fn update(mut cfg: Signal<Option<AppConfig>>, change: impl FnOnce(&mut WeatherSettings)) {
@@ -16,8 +18,15 @@ fn update(mut cfg: Signal<Option<AppConfig>>, change: impl FnOnce(&mut WeatherSe
     }
 }
 
-fn coordinate(text: &str) -> Option<f64> {
-    text.trim().parse::<f64>().ok().filter(|v| v.is_finite())
+/// Minutes between readings when that field is empty or not a number.
+const REFRESH_DEFAULT: u32 = 15;
+
+fn read_coordinate(text: String) -> (String, bool) {
+    let parsed = config_fields::parse_coordinate(&text);
+    (
+        config_fields::coordinate_text(parsed.unwrap_or(None)),
+        parsed.is_ok(),
+    )
 }
 
 /// Switch, place search, coordinates and units. Edits go into the config
@@ -34,8 +43,8 @@ pub fn WeatherSettingsCard(cfg: Signal<Option<AppConfig>>) -> Element {
         .and_then(|c| c.app.weather.clone())
         .unwrap_or_default();
     let problem = weather.problem();
-    let latitude = weather.latitude.map(|v| v.to_string()).unwrap_or_default();
-    let longitude = weather.longitude.map(|v| v.to_string()).unwrap_or_default();
+    let latitude = config_fields::coordinate_text(weather.latitude);
+    let longitude = config_fields::coordinate_text(weather.longitude);
     let location = weather.location.clone().unwrap_or_default();
     let fahrenheit = weather.units == TemperatureUnits::Fahrenheit;
     let refresh = weather.refresh_minutes;
@@ -137,22 +146,22 @@ pub fn WeatherSettingsCard(cfg: Signal<Option<AppConfig>>) -> Element {
             div {
                 class: "cc-row",
                 label { "Latitude" }
-                input {
-                    r#type: "text",
+                TypedField {
                     inputmode: "decimal",
-                    value: "{latitude}",
-                    oninput: move |e| {
-                        let value = coordinate(&e.value());
+                    model: latitude,
+                    read: read_coordinate,
+                    on_edit: move |text: String| {
+                        let value = config_fields::parse_coordinate(&text).unwrap_or(None);
                         update(cfg, |w| w.latitude = value);
                     },
                 }
                 label { "Longitude" }
-                input {
-                    r#type: "text",
+                TypedField {
                     inputmode: "decimal",
-                    value: "{longitude}",
-                    oninput: move |e| {
-                        let value = coordinate(&e.value());
+                    model: longitude,
+                    read: read_coordinate,
+                    on_edit: move |text: String| {
+                        let value = config_fields::parse_coordinate(&text).unwrap_or(None);
                         update(cfg, |w| w.longitude = value);
                     },
                 }
@@ -170,14 +179,16 @@ pub fn WeatherSettingsCard(cfg: Signal<Option<AppConfig>>) -> Element {
                     option { value: "fahrenheit", selected: fahrenheit, "Fahrenheit, mph" }
                 }
                 label { "Refresh (min)" }
-                input {
-                    r#type: "text",
+                TypedField {
                     inputmode: "numeric",
-                    value: "{refresh}",
-                    oninput: move |e| {
-                        if let Ok(minutes) = e.value().trim().parse::<u32>() {
-                            update(cfg, |w| w.refresh_minutes = minutes);
-                        }
+                    model: refresh.to_string(),
+                    read: move |text: String| {
+                        let (minutes, parsed) = config_fields::parse_count(&text, REFRESH_DEFAULT);
+                        (minutes.to_string(), parsed)
+                    },
+                    on_edit: move |text: String| {
+                        let (minutes, _) = config_fields::parse_count(&text, REFRESH_DEFAULT);
+                        update(cfg, |w| w.refresh_minutes = minutes);
                     },
                 }
             }
