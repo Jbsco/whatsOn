@@ -84,6 +84,15 @@ pub struct TranscodeSettings {
     /// so going higher is for an operator to decide.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hardware_most: Option<u32>,
+    /// One encode for every viewer of a channel (#121). Viewers who pick
+    /// another audio track, other subtitles or another height still get an
+    /// encode of their own. Off unless set.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub share_channel_encodes: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// Where and how the guide page's weather is read (#305).

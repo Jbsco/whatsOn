@@ -659,6 +659,8 @@ pub struct CapacityStatus {
     pub report: Option<CapacityReport>,
     /// A self-test is running now.
     pub testing: bool,
+    /// Encodes that viewers of one channel share right now (#121).
+    pub shared_encodes: usize,
 }
 
 /// GET /api/transcode/capacity
@@ -668,6 +670,7 @@ pub async fn get_capacity(State(state): State<AppState>) -> Json<CapacityStatus>
         slots: state.transcode.slots(),
         report: state.capacity_report.read().await.clone(),
         testing: state.capacity_testing.load(Ordering::SeqCst),
+        shared_encodes: state.shared_encodes.running(),
     })
 }
 

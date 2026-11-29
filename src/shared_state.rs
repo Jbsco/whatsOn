@@ -85,6 +85,8 @@ pub struct SharedAppState {
     pub capacity_report: Arc<RwLock<Option<crate::web::capacity::CapacityReport>>>,
     /// #324: a capacity self-test is running.
     pub capacity_testing: Arc<std::sync::atomic::AtomicBool>,
+    /// #121: encodes that several viewers of one channel read from.
+    pub shared_encodes: Arc<crate::web::shared_encode::SharedEncodes>,
 
     /// Broadcast channel for real-time updates
     pub update_tx: broadcast::Sender<StateUpdate>,
@@ -476,6 +478,7 @@ impl SharedAppState {
             )),
             capacity_report: Arc::new(RwLock::new(None)),
             capacity_testing: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            shared_encodes: Arc::new(crate::web::shared_encode::SharedEncodes::default()),
             update_tx,
         }
     }
