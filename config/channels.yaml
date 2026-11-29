@@ -187,10 +187,12 @@ app:
   #   latitude: 51.48
   #   longitude: 0.0
   #   units: celsius
-  # Transcoded streams wanted at once. With this set, the server tests itself
-  # and sizes its encoder limits. See docs/CONFIG_REFERENCE.md.
+  # Hardware and software encodes wanted at once. With a number set, the
+  # server tests itself and sizes its encoder limits. See
+  # docs/CONFIG_REFERENCE.md.
   # transcode:
-  #   streams: 4
+  #   hardware: 2
+  #   software: 5
   # OPTIONAL management-network fence: networks from which the mutating
   # API (config edits, apply, queue changes) is reachable at all.
   # Empty/absent = off (the norm, account auth is the preferred
