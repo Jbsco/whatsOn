@@ -581,6 +581,79 @@ pub async fn validate_config(
         .map_err(|e| ApiError::Parse(e.to_string()))
 }
 
+/// Encoder slots as the server reports them (#324).
+#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+pub struct SlotsInfo {
+    pub hardware: usize,
+    pub software: usize,
+    pub total: usize,
+}
+
+/// What a capacity self-test found.
+#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+pub struct CapacityReportInfo {
+    pub enough: bool,
+    pub summary: String,
+}
+
+/// What GET /api/transcode/capacity answers.
+#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+pub struct CapacityInfo {
+    pub wanted: Option<u32>,
+    pub slots: SlotsInfo,
+    pub report: Option<CapacityReportInfo>,
+    #[serde(default)]
+    pub testing: bool,
+}
+
+/// The server's encoder slots and its last self-test result (#324).
+pub async fn get_capacity() -> Result<CapacityInfo, ApiError> {
+    let client = reqwest::Client::new();
+    let url = format!("{}/api/transcode/capacity", api_base_url());
+    let response = client
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| ApiError::Request(e.to_string()))?;
+    if !response.status().is_success() {
+        return Err(ApiError::Request(format!("status: {}", response.status())));
+    }
+    response
+        .json::<CapacityInfo>()
+        .await
+        .map_err(|e| ApiError::Parse(e.to_string()))
+}
+
+/// Runs the server's capacity self-test for its running configuration and
+/// answers with the result's summary, or with why it did not run.
+pub async fn run_capacity_test() -> Result<String, String> {
+    let client = reqwest::Client::new();
+    let url = format!("{}/api/transcode/selftest", api_base_url());
+    let response = client
+        .post(&url)
+        .json(&serde_json::json!({}))
+        .send()
+        .await
+        .map_err(|e| format!("The test did not start: {e}"))?;
+    if response.status().as_u16() == 409 {
+        return Err(
+            "The test did not run: someone is watching, or a test is already running. Try again when the server is idle."
+                .to_string(),
+        );
+    }
+    if !response.status().is_success() {
+        return Err(format!(
+            "The test did not run: status {}",
+            response.status()
+        ));
+    }
+    response
+        .json::<CapacityReportInfo>()
+        .await
+        .map(|report| report.summary)
+        .map_err(|e| format!("The test ran, and its answer could not be read: {e}"))
+}
+
 /// The configuration file as saved on the server, and whether it differs
 /// from what the server runs (#316).
 pub async fn get_saved_config() -> Result<(crate::core::config::AppConfig, bool), ApiError> {
