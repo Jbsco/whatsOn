@@ -34,6 +34,45 @@ pub async fn get_config(State(state): State<AppState>) -> Json<AppConfig> {
     Json(state.config.clone())
 }
 
+/// What the Channel Builder edits (#316): the configuration in the file,
+/// which is what the next restart loads.
+#[derive(Serialize)]
+pub struct SavedConfigResponse {
+    pub config: AppConfig,
+    /// The file differs from the configuration that is running, so a
+    /// restart is still to come.
+    pub pending_restart: bool,
+}
+
+/// Whether two configurations are the same. Compared as JSON values, whose
+/// maps are sorted, so the order of keys never counts.
+fn same_config(a: &AppConfig, b: &AppConfig) -> bool {
+    match (serde_json::to_value(a), serde_json::to_value(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
+
+/// GET /api/config/saved — the configuration file as it is now, and whether
+/// it differs from what runs. Without a readable file it answers with the
+/// running configuration and nothing pending.
+pub async fn get_saved_config(State(state): State<AppState>) -> Json<SavedConfigResponse> {
+    let saved = match &state.config_path {
+        Some(path) => AppConfig::load(path).await.ok(),
+        None => None,
+    };
+    Json(match saved {
+        Some(config) => SavedConfigResponse {
+            pending_restart: !same_config(&config, &state.config),
+            config,
+        },
+        None => SavedConfigResponse {
+            config: state.config.clone(),
+            pending_restart: false,
+        },
+    })
+}
+
 #[derive(Serialize)]
 pub struct ValidateResponse {
     pub ok: bool,
@@ -294,4 +333,70 @@ pub async fn slug_preview(
         rank,
         dirs,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::indexer::database::MediaDatabase;
+    use crate::shared_state::SharedAppState;
+
+    const YAML: &str = r#"
+channels:
+  - id: "some-channel"
+    name: "Some Channel"
+    template:
+      type: marathon
+      block_duration: "auto"
+      order: listed
+    media_sources:
+      - path: "/media/shows"
+"#;
+
+    #[test]
+    fn test_same_config_ignores_how_the_yaml_is_written() {
+        // #316: a save rewrites the file, so only content may count.
+        let a = AppConfig::from_yaml_str(YAML).unwrap();
+        let rewritten = serde_yaml::to_string(&a).unwrap();
+        let b = AppConfig::from_yaml_str(&rewritten).unwrap();
+        assert!(same_config(&a, &b));
+
+        let mut renamed = b.clone();
+        renamed.channels[0].name = "Another Name".into();
+        assert!(!same_config(&a, &renamed));
+    }
+
+    #[tokio::test]
+    async fn test_saved_config_reports_a_pending_restart() {
+        let dir = std::env::temp_dir().join(format!("whatson-saved-config-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("channels.yaml");
+        std::fs::write(&path, YAML).unwrap();
+
+        let running = AppConfig::from_yaml_str(YAML).unwrap();
+        let db = MediaDatabase::new_in_memory().await.unwrap();
+        let mut state = SharedAppState::new(running.clone(), db);
+        state.config_path = Some(path.clone());
+
+        // File and running configuration agree: nothing is pending.
+        let Json(answer) = get_saved_config(State(state.clone())).await;
+        assert!(!answer.pending_restart);
+
+        // A save changes the file. The server still runs the old values, and
+        // the answer is the file.
+        let mut edited = running.clone();
+        edited.channels[0].name = "Saved Name".into();
+        std::fs::write(&path, serde_yaml::to_string(&edited).unwrap()).unwrap();
+        let Json(answer) = get_saved_config(State(state.clone())).await;
+        assert!(answer.pending_restart);
+        assert_eq!(answer.config.channels[0].name, "Saved Name");
+
+        // No readable file: the running configuration, nothing pending.
+        std::fs::remove_file(&path).unwrap();
+        let Json(answer) = get_saved_config(State(state)).await;
+        assert!(!answer.pending_restart);
+        assert_eq!(answer.config.channels[0].name, "Some Channel");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -1622,7 +1622,17 @@ main.config {
     margin-bottom: 0.75rem;
 }
 .builder-toolbar h2 { margin-right: auto; }
-.builder-status { color: var(--text-muted, #999); font-size: 0.85rem; }
+.builder-status { color: var(--text-muted, #999); font-size: 0.85rem; margin: 0.25rem 0 0.5rem; }
+.builder-state { color: var(--text-muted, #999); font-size: 0.85rem; }
+.builder-toolbar .btn-primary {
+    background-color: var(--accent);
+    border-color: var(--accent);
+    color: white;
+    font-weight: 600;
+    padding: 0.3rem 0.9rem;
+}
+.builder-toolbar .btn:disabled { opacity: 0.45; cursor: default; }
+.builder-toolbar .btn-primary:disabled { background-color: var(--bg-card); border-color: var(--border); color: var(--text-secondary); transform: none; }
 .builder-issues {
     background: rgba(255, 180, 0, 0.08);
     border: 1px solid rgba(255, 180, 0, 0.4);

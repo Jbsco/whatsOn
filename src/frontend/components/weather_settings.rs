@@ -21,7 +21,7 @@ fn coordinate(text: &str) -> Option<f64> {
 }
 
 /// Switch, place search, coordinates and units. Edits go into the config
-/// draft, and the page's own Save and Apply carry them to the server.
+/// draft, and the page's Apply button takes them to the server.
 #[component]
 pub fn WeatherSettingsCard(cfg: Signal<Option<AppConfig>>) -> Element {
     let mut query = use_signal(String::new);

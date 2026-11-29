@@ -178,10 +178,12 @@ sudo systemctl enable --now whatson-index.timer
 - **What's deployed:** `readlink /opt/whatson/current`, cross-checked against the
   `/health` `version`.
 - **Config changes:** edit `/etc/whatson/channels.yaml` and validate with
-  `--check-config`, or use the in-GUI channel builder (Config tab), Save writes
-  the config (backed up and atomically replaced), Apply triggers the same
-  viewer-guarded self-restart to load it. Config and the database live outside
-  the release tree, so deploys and rollbacks never touch them.
+  `--check-config`, or use the in-GUI channel builder (Config tab). Its Apply
+  button checks the config, writes it (backed up and atomically replaced) and
+  triggers the same viewer-guarded self-restart to load it. With viewers
+  watching, the change is saved and waits: the page shows "Saved, waiting for
+  a restart" until Apply is pressed again. Config and the database live
+  outside the release tree, so deploys and rollbacks never touch them.
 
 ## Native client distribution
 
