@@ -253,9 +253,9 @@ media defects from pipeline bugs when playback misbehaves.
 bash ci/check.sh
 ```
 
-The gate runs formatting, clippy with warnings denied, the test suite, and
-the WASM build; CI runs the identical script, plus release builds of both
-native clients. Native-player code paths build with
+The gate runs formatting, clippy with warnings denied, the test suite, a
+type-check for both Apple targets, and the WASM build; CI runs the identical
+script, plus release builds of both native clients. Native-player code paths build with
 `cargo clippy --bin whatson-desktop --features desktop,native-embed`
 (Linux embed) and cross-compile for Windows with `cargo xwin`.
 
