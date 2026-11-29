@@ -56,6 +56,29 @@ ffmpeg -v error -f lavfi -i "testsrc2=duration=120:size=320x240:rate=1" \
     -f lavfi -i "sine=frequency=330:duration=120" \
     -c:v libx264 -preset ultrafast -pix_fmt yuv420p -c:a aac -shortest \
     "$T/slow/Slow Card.mkv" < /dev/null
+# #344: a program with a bitmap (PGS) subtitle track: one white box, kept
+# here as base64 so that this test needs nothing to draw it.
+mkdir -p "$T/boxed"
+base64 -d > "$T/box.sup" <<'SUP'
+UEcAAK/IAACvyBYAEwFAAPAQAACAAAABAAAAAABQAHhQRwAAr8gAAK/IFwAKAQAAUAB4AKAAPFBH
+AACvyAAAr8gUAAwAAAHrgID/AiiAgP9QRwAAr8gAAK/IFQHrAAAAwAAB5ACgADwAwKABAAAAwKAB
+AAAAwKABAAAAwKABAAAAwKABAAAAwKABAAAAwKABAAAAwKABAAAAwKABAAAAwKABAAAAwKABAAAA
+wKABAAAAwKABAAAAwKABAAAAwKABAAAAwKABAAAAwKABAAAAwKABAAAAwKABAAAAwKABAAAAqAEA
+wFACAKgBAAAAqAEAwFACAKgBAAAAqAEAwFACAKgBAAAAqAEAwFACAKgBAAAAqAEAwFACAKgBAAAA
+qAEAwFACAKgBAAAAqAEAwFACAKgBAAAAqAEAwFACAKgBAAAAqAEAwFACAKgBAAAAqAEAwFACAKgB
+AAAAqAEAwFACAKgBAAAAqAEAwFACAKgBAAAAqAEAwFACAKgBAAAAqAEAwFACAKgBAAAAqAEAwFAC
+AKgBAAAAqAEAwFACAKgBAAAAqAEAwFACAKgBAAAAqAEAwFACAKgBAAAAqAEAwFACAKgBAAAAqAEA
+wFACAKgBAAAAwKABAAAAwKABAAAAwKABAAAAwKABAAAAwKABAAAAwKABAAAAwKABAAAAwKABAAAA
+wKABAAAAwKABAAAAwKABAAAAwKABAAAAwKABAAAAwKABAAAAwKABAAAAwKABAAAAwKABAAAAwKAB
+AAAAwKABAAAAwKABAABQRwAAr8gAAK/IgAAAUEcABM54AATOeBYACwFAAPAQAAEAAAAAUEcABM54
+AATOeBcACgEAAFAAeACgADxQRwAEzngABM54gAAA
+SUP
+# 25 frames a second, for the reason given at the HDR program below.
+ffmpeg -v error -f lavfi -i "testsrc2=duration=60:size=320x240:rate=25" \
+    -f lavfi -i "sine=frequency=330:duration=60" -f sup -i "$T/box.sup" \
+    -map 0:v -map 1:a -map 2:s -c:v libx264 -preset ultrafast -pix_fmt yuv420p -c:a aac \
+    -c:s copy -metadata:s:s:0 language=eng -t 60 \
+    "$T/boxed/Boxed Card.mkv" < /dev/null
 # #131: an HDR10 program, when this ffmpeg can make one (libx265) and can
 # tone-map it (zscale).
 HDR=""
@@ -96,6 +119,16 @@ channels:
       order: listed
     media_sources:
       - path: "$T/slow"
+        recursive: true
+  - id: "boxed"
+    name: "Boxed"
+    subtitle_language: "eng"
+    template:
+      type: marathon
+      block_duration: "auto"
+      order: listed
+    media_sources:
+      - path: "$T/boxed"
         recursive: true
 EOF
 if [ -n "$HDR" ]; then
@@ -152,8 +185,8 @@ step "start the server"
 start_server
 cat "$T/health.json"; echo
 grep -q '"status":"ok"' "$T/health.json" || fail "health status"
-items=2
-[ -n "$HDR" ] && items=3
+items=3
+[ -n "$HDR" ] && items=4
 grep -q "\"library_items\":$items[,}]" "$T/health.json" || fail "expected $items library items"
 
 step "web root and API"
@@ -177,6 +210,24 @@ echo "status $code, $bytes bytes in up to 20 s"
 [ "$bytes" -gt 20000 ] || fail "stream too short"
 ffprobe -v error -show_entries stream=codec_type -of csv=p=0 "$T/stream.mp4" | grep -q video \
     || fail "stream has no video track"
+
+# #344: a bitmap subtitle is laid over the picture by a complex filtergraph,
+# and ffmpeg takes no simple filter beside one.
+step "program with a bitmap subtitle track"
+# A fetch that lands in a program's last moments gets no picture, so a
+# second one follows.
+tracks=""
+for _ in 1 2; do
+    code="$(curl -s -m 10 -o "$T/boxed.mp4" -w '%{http_code}' "$BASE/api/stream/boxed" || true)"
+    bytes="$(size_of "$T/boxed.mp4")"
+    echo "status $code, $bytes bytes in up to 10 s"
+    [ "$code" = 200 ] || fail "bitmap subtitle stream status $code"
+    tracks="$(ffprobe -v error -show_entries stream=codec_type -of csv=p=0 "$T/boxed.mp4" 2> /dev/null || true)"
+    case "$tracks" in *video*) break ;; esac
+    sleep 2
+done
+grep -E "Streaming .* for channel 'boxed'" "$T/server.log" | tail -n 1 | sed -E 's/.*(video=.*)/\1/'
+case "$tracks" in *video*) ;; *) fail "bitmap subtitle stream has no video track" ;; esac
 
 # #131: an HDR picture reaches a browser tone-mapped. Untouched, the red bar
 # of this test card comes out brown, near 117 68 45.
