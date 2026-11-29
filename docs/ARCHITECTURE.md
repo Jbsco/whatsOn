@@ -48,10 +48,16 @@ splits its fragmented MP4 into header and fragments and keeps the last few.
 Each viewer gets fragments from a recent key frame on, with decode times
 moved to start at zero.
 
-The ad-hoc queue is the deliberate exception: a single shared VOD playlist
+The ad-hoc queue is the deliberate exception: a VOD playlist
 (`shared_state.rs`, `PlaylistQueue`) where the playhead belongs to the
 client. Items advance only on a reported end or an explicit skip, never on
-the wall clock. Each change to the queue is saved to `queue.json` beside the
+the wall clock. Each client also has a session of its own with its own queue
+(`src/web/sessions.rs`): every queue endpoint and the queue stream take
+`?session=<client id>`, and without it they mean the queue that everyone
+shares, which is the session named "Everyone". Client sessions with items
+are kept in `sessions.json` for thirty days after their last use.
+
+Each change to the queue is saved to `queue.json` beside the
 database, and a playing queue saves its position every ten seconds. A
 restart brings the queue back paused, so nothing plays until someone
 presses start, and the head resumes from its saved position.
