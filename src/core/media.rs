@@ -225,14 +225,50 @@ impl MediaSource {
         out
     }
 
-    /// True if `path` trips one of this source's exclude strings
+    /// True if `path` trips one of this source's excludes. An exclude is
+    /// text found anywhere in the full path, without regard to case. With
+    /// `*` (any run of characters) or `?` (any one character) in it, it is a
+    /// pattern found anywhere in the path (#318).
     pub fn is_excluded(&self, path: &std::path::Path) -> bool {
         if self.exclude.is_empty() {
             return false;
         }
         let p = path.to_string_lossy().to_lowercase();
-        self.exclude.iter().any(|e| p.contains(&e.to_lowercase()))
+        self.exclude.iter().any(|e| {
+            let e = e.to_lowercase();
+            if e.contains(['*', '?']) {
+                wildcard_found(&p, &e)
+            } else {
+                p.contains(&e)
+            }
+        })
     }
+}
+
+/// Whether `pattern` matches somewhere inside `text`. `*` stands for any run
+/// of characters, an empty one included, and `?` for exactly one character.
+fn wildcard_found(text: &str, pattern: &str) -> bool {
+    let text: Vec<char> = text.chars().collect();
+    let mut from = 0;
+    // Pieces between stars have to turn up in order. Taking each at its
+    // first possible place leaves the most text for those that follow.
+    for piece in pattern.split('*').filter(|piece| !piece.is_empty()) {
+        let piece: Vec<char> = piece.chars().collect();
+        let Some(end) = (from..=text.len().saturating_sub(piece.len()))
+            .filter(|start| start + piece.len() <= text.len())
+            .find(|start| {
+                piece
+                    .iter()
+                    .zip(&text[*start..])
+                    .all(|(want, have)| *want == '?' || want == have)
+            })
+            .map(|start| start + piece.len())
+        else {
+            return false;
+        };
+        from = end;
+    }
+    true
 }
 
 fn default_true() -> bool {
@@ -456,5 +492,42 @@ mod tests {
             ]
         );
         let _ = std::fs::remove_file(&pl);
+    }
+    #[test]
+    fn test_exclude_takes_plain_text_and_wildcards() {
+        // #318
+        let mut source = MediaSource::new(PathBuf::from("/media/shows"));
+        let reboot = std::path::Path::new("/media/shows/Some Show Reboot/Season 01/S01E02.mkv");
+        let original = std::path::Path::new("/media/shows/Some Show/Season 01/S01E02.mkv");
+
+        source.exclude = vec!["reboot".into()];
+        assert!(source.is_excluded(reboot));
+        assert!(!source.is_excluded(original));
+
+        // Any run of characters, in order, anywhere in the path.
+        source.exclude = vec!["Reboot*S01E0?".into()];
+        assert!(source.is_excluded(reboot));
+        assert!(!source.is_excluded(original));
+
+        // One character each, so a two-digit episode does not match "E?.".
+        source.exclude = vec!["S01E?.mkv".into()];
+        assert!(!source.is_excluded(reboot));
+        source.exclude = vec!["S01E??.mkv".into()];
+        assert!(source.is_excluded(reboot));
+
+        // Pieces have to come in that order.
+        source.exclude = vec!["Season*Reboot".into()];
+        assert!(!source.is_excluded(reboot));
+    }
+
+    #[test]
+    fn test_wildcard_found_edge_cases() {
+        assert!(wildcard_found("abc", "*"));
+        assert!(wildcard_found("abc", "a*c"));
+        assert!(wildcard_found("abc", "?b?"));
+        assert!(!wildcard_found("abc", "????"));
+        assert!(!wildcard_found("", "?"));
+        assert!(wildcard_found("aXbXc", "a*b*c"));
+        assert!(!wildcard_found("acb", "a*b*c"));
     }
 }
