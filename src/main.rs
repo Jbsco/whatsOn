@@ -149,6 +149,9 @@ async fn main() -> anyhow::Result<()> {
     let mut state = SharedAppState::new(config.clone(), db.clone());
     state.config_path = Some(config_path.clone());
 
+    // #305: readings for the guide page, when weather is enabled.
+    whatson::web::weather_api::spawn(config.app.weather.clone(), state.weather.clone());
+
     // #100: warm start — prime the media cache and restore persisted
     // schedules (fingerprint-checked) so a deploy/apply restart serves the
     // guide instantly instead of opening a bar-less regeneration window.

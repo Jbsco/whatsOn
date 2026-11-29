@@ -76,6 +76,48 @@ pub async fn get_admin_check() -> bool {
     v["admin"].as_bool().unwrap_or(true)
 }
 
+/// #305: the guide page's weather, when the server has it enabled.
+pub async fn get_weather() -> Result<crate::core::weather::WeatherStatus, ApiError> {
+    let client = reqwest::Client::new();
+    let url = format!("{}/api/weather", api_base_url());
+    let response = client
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| ApiError::Request(e.to_string()))?;
+    if !response.status().is_success() {
+        return Err(ApiError::Request(format!(
+            "Backend returned status: {}",
+            response.status()
+        )));
+    }
+    response
+        .json()
+        .await
+        .map_err(|e| ApiError::Parse(e.to_string()))
+}
+
+/// #305: places that match a name, for the config page's weather search.
+pub async fn find_places(name: &str) -> Result<Vec<crate::core::weather::Place>, ApiError> {
+    let client = reqwest::Client::new();
+    let url = format!("{}/api/weather/places", api_base_url());
+    let response = client
+        .get(&url)
+        .query(&[("q", name)])
+        .send()
+        .await
+        .map_err(|e| ApiError::Request(e.to_string()))?;
+    if !response.status().is_success() {
+        let status = response.status();
+        let detail = response.text().await.unwrap_or_default();
+        return Err(ApiError::Request(format!("{status} {detail}")));
+    }
+    response
+        .json()
+        .await
+        .map_err(|e| ApiError::Parse(e.to_string()))
+}
+
 /// Get all channels from the backend
 pub async fn get_channels() -> Result<Vec<ChannelInfo>, ApiError> {
     let client = reqwest::Client::new();

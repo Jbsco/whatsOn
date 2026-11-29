@@ -90,6 +90,8 @@ Operations:
 - A configuration GUI: channel builder with validation, slug-resolution
   preview against the indexed library, config snapshots and export, and a
   viewer-guarded apply.
+- Optional current weather on the guide page, from Open-Meteo: off by
+  default, set up in the config file or the GUI with a place search.
 - `/health` reports build identity, active viewers (stream sessions plus
   viewing leases), channel count, and library freshness; deploy
   tooling refuses to restart the service while anyone is watching.

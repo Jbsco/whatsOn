@@ -179,6 +179,14 @@ app:
   # Default track languages for the ad-hoc queue (it has no channel config):
   # queue_audio_language: "jpn"
   # queue_subtitle_language: "eng"
+  # Weather on the guide page, from Open-Meteo. Off unless enabled here or on
+  # the config page. See docs/CONFIG_REFERENCE.md.
+  # weather:
+  #   enabled: true
+  #   location: "Greenwich, England"
+  #   latitude: 51.48
+  #   longitude: 0.0
+  #   units: celsius
   # OPTIONAL management-network fence: networks from which the mutating
   # API (config edits, apply, queue changes) is reachable at all.
   # Empty/absent = off (the norm, account auth is the preferred

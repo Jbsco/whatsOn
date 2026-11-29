@@ -61,6 +61,141 @@ pub struct AppSettings {
     /// Loopback always passes; watch endpoints are never fenced.
     #[serde(default)]
     pub management_networks: Vec<String>,
+    /// Weather on the guide page (#305). Absent or disabled, the server
+    /// contacts no weather service.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weather: Option<WeatherSettings>,
+}
+
+/// Where and how the guide page's weather is read (#305).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WeatherSettings {
+    #[serde(default)]
+    pub enabled: bool,
+    /// Place name shown with the reading. With no coordinates set, the
+    /// server looks this name up when it starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latitude: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub longitude: Option<f64>,
+    #[serde(default)]
+    pub units: TemperatureUnits,
+    /// Open-Meteo's forecast API, or a self-hosted one.
+    #[serde(
+        default = "default_weather_endpoint",
+        skip_serializing_if = "is_default_weather_endpoint"
+    )]
+    pub endpoint: String,
+    /// Open-Meteo's geocoding API, which finds a place by name.
+    #[serde(
+        default = "default_geocoding_endpoint",
+        skip_serializing_if = "is_default_geocoding_endpoint"
+    )]
+    pub geocoding_endpoint: String,
+    /// Minutes between readings.
+    #[serde(
+        default = "default_weather_refresh",
+        skip_serializing_if = "is_default_weather_refresh"
+    )]
+    pub refresh_minutes: u32,
+}
+
+/// Fewest minutes between readings that the server accepts.
+pub const WEATHER_REFRESH_FLOOR: u32 = 5;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TemperatureUnits {
+    #[default]
+    Celsius,
+    Fahrenheit,
+}
+
+impl Default for WeatherSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            location: None,
+            latitude: None,
+            longitude: None,
+            units: TemperatureUnits::default(),
+            endpoint: default_weather_endpoint(),
+            geocoding_endpoint: default_geocoding_endpoint(),
+            refresh_minutes: default_weather_refresh(),
+        }
+    }
+}
+
+impl WeatherSettings {
+    /// Coordinates, when both are set.
+    pub fn coordinates(&self) -> Option<(f64, f64)> {
+        self.latitude.zip(self.longitude)
+    }
+
+    /// Place name, when one is set and not blank.
+    pub fn place_name(&self) -> Option<&str> {
+        self.location
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    }
+
+    /// Why these settings cannot give a reading, in words for a person.
+    /// None when they can, and when weather is off.
+    pub fn problem(&self) -> Option<String> {
+        if !self.enabled {
+            return None;
+        }
+        if self.refresh_minutes < WEATHER_REFRESH_FLOOR {
+            return Some(format!(
+                "weather refresh_minutes is {}, and the least is {WEATHER_REFRESH_FLOOR}",
+                self.refresh_minutes
+            ));
+        }
+        match (self.latitude, self.longitude) {
+            (Some(lat), Some(lon)) => {
+                if !(-90.0..=90.0).contains(&lat) {
+                    return Some(format!("weather latitude {lat} is outside -90 to 90"));
+                }
+                if !(-180.0..=180.0).contains(&lon) {
+                    return Some(format!("weather longitude {lon} is outside -180 to 180"));
+                }
+                None
+            }
+            (None, None) if self.place_name().is_some() => None,
+            (None, None) => {
+                Some("weather is enabled without a location or coordinates".to_string())
+            }
+            _ => Some("weather needs latitude and longitude together".to_string()),
+        }
+    }
+}
+
+fn default_weather_endpoint() -> String {
+    "https://api.open-meteo.com".to_string()
+}
+
+fn is_default_weather_endpoint(s: &str) -> bool {
+    s == default_weather_endpoint()
+}
+
+fn default_geocoding_endpoint() -> String {
+    "https://geocoding-api.open-meteo.com".to_string()
+}
+
+fn is_default_geocoding_endpoint(s: &str) -> bool {
+    s == default_geocoding_endpoint()
+}
+
+fn default_weather_refresh() -> u32 {
+    15
+}
+
+fn is_default_weather_refresh(minutes: &u32) -> bool {
+    *minutes == default_weather_refresh()
 }
 
 impl Default for AppSettings {
@@ -74,6 +209,7 @@ impl Default for AppSettings {
             queue_audio_language: None,
             queue_subtitle_language: None,
             management_networks: Vec::new(),
+            weather: None,
         }
     }
 }
@@ -248,6 +384,73 @@ impl Default for ConfigBuilder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_weather_is_absent_by_default_and_not_written() {
+        let config = AppConfig::default_with_channels(Vec::new());
+        assert!(config.app.weather.is_none());
+        let yaml = serde_yaml::to_string(&config).unwrap();
+        assert!(!yaml.contains("weather"), "{yaml}");
+    }
+
+    #[test]
+    fn test_weather_settings_read_from_yaml() {
+        let config: AppConfig = serde_yaml::from_str(
+            r#"
+channels: []
+app:
+  weather:
+    enabled: true
+    location: "Greenwich, England"
+    latitude: 51.48
+    longitude: 0.0
+    units: fahrenheit
+"#,
+        )
+        .unwrap();
+        let weather = config.app.weather.unwrap();
+        assert!(weather.enabled);
+        assert_eq!(weather.coordinates(), Some((51.48, 0.0)));
+        assert_eq!(weather.place_name(), Some("Greenwich, England"));
+        assert_eq!(weather.units, TemperatureUnits::Fahrenheit);
+        assert_eq!(weather.endpoint, "https://api.open-meteo.com");
+        assert_eq!(weather.refresh_minutes, 15);
+        assert_eq!(weather.problem(), None);
+        // Default endpoints stay out of a saved file.
+        let yaml = serde_yaml::to_string(&weather).unwrap();
+        assert!(!yaml.contains("endpoint"), "{yaml}");
+        assert!(!yaml.contains("refresh_minutes"), "{yaml}");
+    }
+
+    #[test]
+    fn test_weather_problem_names_what_is_missing() {
+        let mut weather = WeatherSettings {
+            enabled: true,
+            ..WeatherSettings::default()
+        };
+        assert!(weather.problem().unwrap().contains("without a location"));
+        weather.location = Some("  ".into());
+        assert!(weather.problem().is_some());
+        weather.location = Some("Greenwich".into());
+        assert_eq!(weather.problem(), None);
+        weather.latitude = Some(51.48);
+        assert!(weather.problem().unwrap().contains("together"));
+        weather.longitude = Some(200.0);
+        assert!(weather.problem().unwrap().contains("longitude"));
+        weather.longitude = Some(0.0);
+        weather.refresh_minutes = 4;
+        assert!(weather.problem().unwrap().contains("refresh_minutes"));
+        weather.enabled = false;
+        assert_eq!(weather.problem(), None);
+    }
+
+    #[test]
+    fn test_unknown_weather_key_is_rejected() {
+        let parsed: Result<AppConfig, _> = serde_yaml::from_str(
+            "channels: []\napp:\n  weather:\n    enabled: true\n    city: x\n",
+        );
+        assert!(parsed.is_err());
+    }
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]

@@ -2189,6 +2189,7 @@ pub fn Config() -> Element {
                     Some(config) => {
                         let channels = config.channels.clone();
                         rsx! {
+                            components::WeatherSettingsCard { cfg }
                             // Slug preview scratchpad (checks against channel 0's sources
                             // unless a channel card's own checker is used)
                             div {

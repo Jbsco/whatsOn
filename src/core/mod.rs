@@ -10,6 +10,7 @@ pub mod filler;
 pub mod media;
 pub mod time;
 pub mod types;
+pub mod weather;
 
 pub use channel::*;
 pub use commercial::*;

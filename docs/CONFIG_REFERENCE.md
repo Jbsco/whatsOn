@@ -416,6 +416,57 @@ shipped systemd units the server can write only in `/var/lib/whatson` and
 The ad-hoc queue has no channel configuration, so `queue_audio_language`
 and `queue_subtitle_language` supply its default track selection.
 
+### Weather
+
+The guide page can show current weather for one place. It is off unless
+configured, and the config page has the same settings with a place search.
+
+```yaml
+app:
+  weather:
+    enabled: true
+    location: "Greenwich, England"   # shown with the reading
+    latitude: 51.48
+    longitude: 0.0
+    units: celsius                   # or fahrenheit
+    # refresh_minutes: 15
+```
+
+| Key | Meaning |
+|---|---|
+| `enabled` | `true` shows the weather section. Default `false`. |
+| `location` | Place name shown with the reading. |
+| `latitude`, `longitude` | Where the reading is for. Set both or neither. |
+| `units` | `celsius` (default), with wind in km/h, or `fahrenheit`, with wind in mph. |
+| `refresh_minutes` | Minutes between readings. Default 15, least 5. |
+| `endpoint` | Forecast API. Default `https://api.open-meteo.com`. |
+| `geocoding_endpoint` | Place search API. Default `https://geocoding-api.open-meteo.com`. |
+
+With `location` set and no coordinates, the server looks that name up when it
+starts, takes its first match and logs which place that was. Set coordinates
+when a name has several matches.
+
+Each deployment picks its own units: a server set to `units: fahrenheit`
+shows Fahrenheit and mph to every client. A reading has temperature,
+conditions, and wind speed with its direction.
+
+Open-Meteo bases current conditions on 15-minute model data, so a shorter
+`refresh_minutes` mostly fetches a reading that has not changed. Its free API
+allows fewer than 10,000 requests a day, and a 5-minute interval makes 288.
+
+Readings come from [Open-Meteo](https://open-meteo.com/), which needs no key
+or account and covers every country. Its server is open source, so both
+endpoints can point at a self-hosted one. Open-Meteo's free API is for
+non-commercial use and asks for attribution, which the weather section shows.
+
+What enabling it sends: the server asks the forecast API for those
+coordinates once every `refresh_minutes`. It asks the place search API for a name
+when one is searched on the config page or has to be looked up at start.
+Browsers and native clients never contact either API. With weather off, the
+server contacts neither.
+
+A change takes effect when the config is applied, as for every setting.
+
 ## Global Media Paths
 
 ```yaml

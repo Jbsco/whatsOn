@@ -14,6 +14,7 @@ pub mod handlers;
 pub mod library_search;
 pub mod queue;
 pub mod streaming;
+pub mod weather_api;
 pub mod websocket;
 
 use axum::{
@@ -92,6 +93,7 @@ fn create_router(state: AppState) -> Router {
             axum::routing::post(config_api::slug_preview),
         )
         .route("/api/config/export", get(config_api::export_config))
+        .route("/api/weather/places", get(weather_api::find_places))
         .route("/api/queue", axum::routing::post(queue::enqueue))
         .route(
             "/api/queue/files",
@@ -117,6 +119,7 @@ fn create_router(state: AppState) -> Router {
     // API + WebSocket routes (these take priority over static files)
     let mut router = Router::new()
         .route("/health", get(api::health))
+        .route("/api/weather", get(weather_api::get_weather))
         .route("/api/admin/check", get(admin::admin_check))
         .route("/api/channels", get(api::list_channels))
         .route("/api/channels/:channel_id/schedule", get(api::get_schedule))

@@ -42,9 +42,41 @@ pub fn TimeDisplay() -> Element {
     }
 }
 
-/// Weather display (placeholder)
+/// Weather for the configured place (#305). Renders nothing while the
+/// server has weather off.
 #[component]
 pub fn WeatherDisplay() -> Element {
+    let mut status = use_signal(|| Option::<crate::core::weather::WeatherStatus>::None);
+
+    use_effect(move || {
+        spawn(async move {
+            loop {
+                if let Ok(answer) = crate::frontend::api::get_weather().await {
+                    status.set(Some(answer));
+                }
+                platform::sleep_secs(300).await;
+            }
+        });
+    });
+
+    let Some(weather) = status.read().clone().filter(|w| w.enabled) else {
+        return rsx! {};
+    };
+    let (temperature, description, wind, place) = match &weather.reading {
+        Some(reading) => (
+            reading.temperature_label(),
+            reading.description.clone(),
+            reading.wind_label().unwrap_or_default(),
+            reading.location.clone().unwrap_or_default(),
+        ),
+        None => (
+            "--°".to_string(),
+            "No data".to_string(),
+            String::new(),
+            String::new(),
+        ),
+    };
+
     rsx! {
         div {
             class: "status-section weather-section",
@@ -53,12 +85,28 @@ pub fn WeatherDisplay() -> Element {
                 class: "weather-display",
                 span {
                     class: "weather-temp",
-                    "--°"
+                    "{temperature}"
                 }
             }
             div {
                 class: "weather-desc",
-                "No data"
+                "{description}"
+            }
+            if !wind.is_empty() {
+                div {
+                    class: "weather-desc",
+                    "Wind {wind}"
+                }
+            }
+            if !place.is_empty() {
+                div {
+                    class: "weather-desc",
+                    "{place}"
+                }
+            }
+            div {
+                class: "weather-credit",
+                "{weather.attribution}"
             }
         }
     }

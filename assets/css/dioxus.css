@@ -463,6 +463,13 @@ main.guide {
     color: var(--text-secondary);
 }
 
+.weather-credit {
+    margin-top: 0.3rem;
+    font-size: 0.65rem;
+    color: var(--text-secondary);
+    opacity: 0.7;
+}
+
 .current-channel {
     font-weight: bold;
     color: var(--accent);
@@ -1627,6 +1634,19 @@ main.config {
 }
 .builder-slugcheck input { flex: 0 0 260px; }
 .builder-preview { font-size: 0.82rem; color: var(--text-muted, #aaa); }
+.builder-weather {
+    background: var(--surface, #1a1a1a);
+    border: 1px solid var(--border, #333);
+    border-radius: 8px; margin-bottom: 1rem; padding: 0.7rem 0.8rem;
+}
+.builder-weather .builder-weather-switch { min-width: 0; font-size: 0.9rem; color: var(--text, #eee); }
+.builder-weather .builder-weather-switch input { flex: 0 0 auto; min-width: 0; }
+.builder-weather select {
+    padding: 0.35rem 0.5rem; background: var(--bg, #111);
+    border: 1px solid var(--border, #333); border-radius: 4px; color: var(--text, #eee);
+}
+.builder-weather-match span { font-size: 0.85rem; }
+.builder-weather-problem { color: var(--danger, #e66); }
 .channel-card {
     background: var(--surface, #1a1a1a);
     border: 1px solid var(--border, #333);
