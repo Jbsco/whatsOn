@@ -1153,23 +1153,6 @@ main.config {
         flex-direction: column;
     }
     
-    .status-frame {
-        grid-template-columns: 1fr;
-        grid-template-rows: repeat(4, 1fr);
-    }
-    
-    .status-section {
-        border-right: none;
-    }
-    
-    .status-section:nth-child(n+3) {
-        border-bottom: 1px solid var(--border);
-    }
-    
-    .status-section:last-child {
-        border-bottom: none;
-    }
-    
     .channel-col,
     .channel-info {
         width: 100px;
@@ -1721,4 +1704,43 @@ main.config {
 .queue-following .queue-controls button,
 .queue-following .queue-item-handle {
     pointer-events: none; opacity: 0.45;
+}
+
+/* #341: on phone sizes the guide's player, status and schedule stack, and the page scrolls when a screen is too short for all three */
+@media (max-width: 768px), (max-height: 500px) and (max-width: 950px) {
+    main.guide {
+        display: flex;
+        flex-direction: column;
+        overflow-y: auto;
+    }
+    .guide-upper {
+        display: block;
+        flex: none;
+        overflow: visible;
+    }
+    .guide-player-slot {
+        height: auto;
+        aspect-ratio: 16 / 9;
+        max-height: 60vh;
+    }
+    .status-frame {
+        grid-template-rows: auto auto;
+        overflow: visible;
+    }
+    .guide-lower {
+        flex: 1 0 260px;
+    }
+}
+@media (max-height: 500px) and (min-width: 600px) and (max-width: 950px) {
+    .status-frame {
+        grid-template-columns: repeat(4, 1fr);
+        grid-template-rows: auto;
+    }
+    .status-section {
+        border-bottom: none;
+        border-right: 1px solid var(--border);
+    }
+    .status-section:last-child {
+        border-right: none;
+    }
 }
