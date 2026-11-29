@@ -1699,3 +1699,13 @@ main.config {
     padding: 0.4rem 0.5rem;
 }
 .builder-note { color: var(--text-muted, #888); font-size: 0.8rem; margin-top: 1rem; }
+
+/* #120: whose queue the queue page shows */
+.queue-session { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; margin: 0.25rem 0 0.5rem; }
+.queue-session label { font-size: 0.78rem; color: var(--text-muted, #999); }
+.queue-session select { padding: 0.25rem 0.4rem; }
+.queue-session input {
+    padding: 0.3rem 0.5rem; max-width: 14rem;
+    background: var(--bg, #111); border: 1px solid var(--border, #333);
+    border-radius: 4px; color: var(--text, #eee);
+}
