@@ -42,6 +42,12 @@ the wall clock, computed by the schedule executor. There are no per-viewer chann
 channel sees the same content at the same offset, and restarting the server
 resumes mid-program with no state file.
 
+With `app.transcode.share_channel_encodes` on, viewers of one channel who
+need a transcode read from one ffmpeg (`src/web/shared_encode.rs`). A hub
+splits its fragmented MP4 into header and fragments and keeps the last few.
+Each viewer gets fragments from a recent key frame on, with decode times
+moved to start at zero.
+
 The ad-hoc queue is the deliberate exception: a single shared VOD playlist
 (`shared_state.rs`, `PlaylistQueue`) where the playhead belongs to the
 client. Items advance only on a reported end or an explicit skip, never on

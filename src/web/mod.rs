@@ -14,6 +14,7 @@ pub mod config_api;
 pub mod handlers;
 pub mod library_search;
 pub mod queue;
+pub mod shared_encode;
 pub mod streaming;
 pub mod weather_api;
 pub mod websocket;

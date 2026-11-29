@@ -841,6 +841,47 @@ pub async fn stream_channel(
     // filter, so subtitles are preserved.
     let has_subs = subtitle_info.is_some();
 
+    // #121: viewers of one channel watch one program at one moment, so one
+    // encode can feed them all. The key names everything that changes the
+    // encoded bytes; a viewer with other tracks, subtitles or height gets
+    // an encode of its own. The queue is not shared: its playhead belongs
+    // to each client.
+    let share_key = (state
+        .config
+        .app
+        .transcode
+        .as_ref()
+        .is_some_and(|t| t.share_channel_encodes)
+        && !is_queue
+        && needs_video_transcode
+        && params.format.as_deref().unwrap_or("mp4") == "mp4")
+        .then(|| {
+            format!(
+                "{}|{}|audio={}|subs={:?}|height={:?}|hdr={}",
+                channel_id,
+                file_path.display(),
+                audio_map,
+                subtitle_info,
+                max_height,
+                hdr.is_some()
+            )
+        });
+    if let Some(hub) = share_key
+        .as_deref()
+        .and_then(|key| state.shared_encodes.find(key))
+    {
+        info!(
+            "Streaming '{}' for channel '{}': joins a shared encode with {} viewer(s)",
+            block.primary_media.display_name(),
+            channel_id,
+            hub.viewers()
+        );
+        if let Some(link) = sub_symlink {
+            let _ = tokio::fs::remove_file(&link).await;
+        }
+        return Ok(shared_response(&state, &params, &hub));
+    }
+
     // Try to acquire a VAAPI slot; fall back to CPU if all slots are in use.
     // The permits are held until the ffmpeg process exits (moved into the reaper task).
     let vaapi_permit = if vaapi_available && !has_subs {
@@ -937,9 +978,12 @@ pub async fn stream_channel(
     // a VOD client is supposed to buffer ahead, fire `ended` naturally, and
     // seek by opening a fresh session at ?start.
     if !is_queue {
+        // #121: no single viewer's buffer paces a shared encode, so it
+        // reads at realtime after its opening burst.
+        let rate = if share_key.is_some() { "1.0" } else { "1.1" };
         args.extend_from_slice(&[
             "-readrate".into(),
-            "1.1".into(),
+            rate.into(),
             "-readrate_initial_burst".into(),
             "10".into(),
         ]);
@@ -1115,6 +1159,18 @@ pub async fn stream_channel(
         args.extend_from_slice(&["-c:v".into(), "copy".into()]);
     }
 
+    // #121: a key frame every few seconds starts a fragment each time, and
+    // a viewer can join a shared encode at any fragment.
+    if share_key.is_some() {
+        args.extend_from_slice(&[
+            "-force_key_frames".into(),
+            format!(
+                "expr:gte(t,n_forced*{})",
+                crate::web::shared_encode::KEY_FRAME_SECONDS
+            ),
+        ]);
+    }
+
     // Audio codec
     if needs_audio_transcode {
         // #93: force stereo. Browser MSE reliably decodes stereo AAC;
@@ -1212,11 +1268,6 @@ pub async fn stream_channel(
             StatusCode::INTERNAL_SERVER_ERROR
         })?;
 
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?;
-
     // Log ffmpeg stderr in background for diagnostics
     if let Some(stderr) = child.stderr.take() {
         let ch_id = channel_id.clone();
@@ -1234,6 +1285,23 @@ pub async fn stream_channel(
             }
         });
     }
+
+    // #121: a shared encode belongs to its hub, which keeps the encoder
+    // slots and the subtitle link until ffmpeg ends, and stops ffmpeg once
+    // nobody reads from it.
+    if let Some(key) = share_key {
+        let held = (vaapi_permit, cpu_permit, RemoveOnDrop(sub_symlink.clone()));
+        let hub = state
+            .shared_encodes
+            .start(key, child, held)
+            .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?;
+        return Ok(shared_response(&state, &params, &hub));
+    }
+
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?;
 
     // Count this as an active client stream for the duration of the ffmpeg
     // process — deploy tooling reads this to avoid restarting mid-stream.
@@ -1412,6 +1480,39 @@ pub async fn serve_raw(
             .body(Body::from_stream(stream))
             .unwrap())
     }
+}
+
+/// Removes a file when dropped: the subtitle link of an encode that a hub
+/// owns.
+struct RemoveOnDrop(Option<std::path::PathBuf>);
+
+impl Drop for RemoveOnDrop {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+/// #121: one viewer's response from a shared encode. The viewer counts as
+/// an active stream while it reads, unless a viewing lease counts it.
+fn shared_response(
+    state: &AppState,
+    params: &StreamParams,
+    hub: &std::sync::Arc<crate::web::shared_encode::Hub>,
+) -> Response {
+    let leased = params
+        .viewing
+        .as_deref()
+        .is_some_and(|uid| state.has_viewing_lease(uid));
+    let guard =
+        (!leased).then(|| crate::shared_state::StreamGuard::new(state.active_streams.clone()));
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "video/mp4")
+        .header(header::CACHE_CONTROL, "no-store")
+        .body(Body::from_stream(hub.subscribe(guard)))
+        .unwrap()
 }
 
 /// Test signal: generates a short SMPTE color bars video to a temp file

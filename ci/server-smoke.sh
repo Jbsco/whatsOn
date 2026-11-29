@@ -232,6 +232,8 @@ uid="$(curl -fs -m 10 "$BASE/api/queue" | grep -o '"uid":[0-9]*' | sed -n 1p | c
 [ -n "$uid" ] || fail "no queue item before the restart"
 kill "$PID"; wait "$PID" 2>/dev/null || true
 PID=""
+# #121: shared encodes are on from this restart, for the step after this one.
+printf '  transcode:\n    share_channel_encodes: true\n' >> "$T/channels.yaml"
 start_server
 curl -fs -m 10 "$BASE/api/queue" > "$T/queue.json" || fail "queue after the restart"
 cat "$T/queue.json"; echo
@@ -239,6 +241,41 @@ grep -q "\"uid\":$uid[,}]" "$T/queue.json" || fail "queue item $uid is gone afte
 grep -q '"playing":false' "$T/queue.json" || fail "restored queue is not paused"
 curl -fs -m 10 -X POST "$BASE/api/queue/start" | grep -q '"playing":true' \
     || fail "restored queue does not start"
+
+# #121: two viewers of one transcoded channel read from one ffmpeg. The proof
+# is the server's own line for the second viewer, "joins a shared encode".
+# An encode ends with its program, and the server sends ten seconds at once,
+# so a pair that meets a program's last ten seconds finds nothing to join.
+# Twelve seconds later the next program has started, and the pair is tried
+# again.
+if [ -n "$HDR" ]; then
+    step "two viewers share one encode"
+    joins() { grep -c 'joins a shared encode' "$T/server.log" || true; }
+    joined=""
+    for _ in 1 2 3; do
+        before="$(joins)"
+        curl -s -m 8 -o "$T/share1.mp4" "$BASE/api/stream/hdr" &
+        one=$!
+        sleep 2
+        curl -s -m 5 -o "$T/share2.mp4" "$BASE/api/stream/hdr" &
+        two=$!
+        wait "$one" "$two" || true
+        ok=1
+        for f in share1 share2; do
+            packets="$(ffprobe -v error -select_streams v:0 -show_entries packet=pts_time -of csv=p=0 \
+                "$T/$f.mp4" 2> /dev/null || true)"
+            [ -n "$packets" ] || ok=""
+        done
+        [ "$(joins)" -gt "$before" ] && joined=1
+        [ -n "$joined" ] && [ -n "$ok" ] && break
+        echo "no clean pair this time (joined: ${joined:-no}, both with video: ${ok:-no}), trying again"
+        joined=""
+        sleep 12
+    done
+    echo "second viewer joined the first one's encode: ${joined:-no}; viewers got $(size_of "$T/share1.mp4") and $(size_of "$T/share2.mp4") bytes"
+    [ -n "$joined" ] || fail "two viewers did not share one encode"
+    [ -n "$ok" ] || fail "a viewer of the shared encode got no picture"
+fi
 
 step "server still running, then stop it"
 kill -0 "$PID" 2>/dev/null || fail "server exited during the checks"
