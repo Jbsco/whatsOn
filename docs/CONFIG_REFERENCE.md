@@ -481,44 +481,55 @@ A change takes effect when the config is applied, as for every setting.
 ```yaml
 app:
   transcode:
-    streams: 4          # Optional: transcoded streams wanted at once
-    hardware_most: 2    # Optional: most hardware encodes the self-test tries
+    hardware: 2         # Optional: hardware encodes wanted at once
+    software: 5         # Optional: software encodes wanted at once
     share_channel_encodes: true  # Optional: one encode for a channel's viewers
 ```
 
-Without `streams`, the server runs at most 2 encodes on its hardware
-encoder and 3 on its CPU, and it starts no test by itself.
+Without either number, the server runs at most 2 encodes on its hardware
+encoder and 3 on its CPU, and it starts no test by itself. A number that is
+left out is that built-in one.
 
-With `streams` set, the server tests itself. It makes one 1080p test clip
+With a number set, the server tests itself. It makes one 1080p test clip
 and encodes it several times at once with the encoders that streams use:
 first on the hardware encoder alone, then on the CPU alone, then both
 together. A count passes when its slowest encode runs at 1.3 times realtime
 or better. From that it sets three limits: hardware encodes, software
-encodes, and both together. The result is kept in `transcode_capacity.json`
-beside the database, so a restart does not test again. Another `streams`
-or `hardware_most`, or another ffmpeg version, makes it test again.
+encodes, and both together.
+
+The result is kept in `transcode_capacity.json` beside the database, so a
+restart does not test again. Other numbers, or another ffmpeg version, make
+it test again. Until a result exists, the built-in limits apply, and never
+more of a kind than its number.
 
 The test runs a few seconds after a start that has no result for the
 configured numbers, and never while someone is watching. It takes from ten
-seconds to about two minutes. Run it by hand with:
+seconds to a few minutes. Run it by hand with:
 
 ```sh
 whatson --config /etc/whatson/channels.yaml --self-test
 ```
 
 That prints the result, keeps it, and exits 1 when the machine cannot run
-that many streams. `--self-test 6` tests for 6 whatever the config says. The
-Config page shows the last result and has a "Test now" button. Without
-`streams`, that button tests for 5 streams, and its result is used from then
-on, restarts included.
+what is asked. `--self-test 2 6` tests for 2 hardware and 6 software encodes
+whatever the config says.
 
-Streams with burned-in subtitles always use the CPU, so the software limit
-is also the most such streams at once. Streams that are copied without
-transcoding take no slot.
+The Config page shows the last result. Its "Test now" button tests the
+numbers in its fields, applied or not, so they can be tried first. When
+those numbers are applied later, that result is used without another test.
 
-`hardware_most` is 2 unless set. Some GPU drivers fail or crash when asked
-for more encode sessions than they have, so the test does not go past that
-number. Raise it only for a GPU that is known to take more.
+Streams with burned-in subtitles always use the CPU, so `software` is also
+the most such streams at once. Streams that are copied without transcoding
+take no slot.
+
+The test never starts more hardware encodes than `hardware`. Some GPU
+drivers fail or crash when asked for more encode sessions than they have, so
+raise it past 2 only for a GPU that is known to take more. `hardware: 0`
+turns hardware encodes off. A machine with no hardware encoder runs every
+transcode on its CPU.
+
+Configs from earlier releases still load: `streams` is read as `software`,
+and `hardware_most` as `hardware`.
 
 What the test does not measure: sources above 1080p, HEVC decoding, and HDR
 tone-mapping all cost more than its test clip.

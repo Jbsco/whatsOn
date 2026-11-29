@@ -6,8 +6,9 @@ use crate::frontend::components::TypedField;
 use crate::frontend::{config_fields, platform};
 use dioxus::prelude::*;
 
-/// Hardware encodes a self-test tries at once when the field is empty.
-const HARDWARE_MOST_DEFAULT: u32 = 2;
+/// Built-in numbers, which an empty field stands for.
+const HARDWARE_BUILT_IN: u32 = 2;
+const SOFTWARE_BUILT_IN: u32 = 3;
 
 fn update(mut cfg: Signal<Option<AppConfig>>, change: impl FnOnce(&mut TranscodeSettings)) {
     if let Some(config) = cfg.write().as_mut() {
@@ -43,9 +44,9 @@ fn parse_optional_count(text: &str) -> Option<u32> {
     }
 }
 
-/// How many transcoded streams the server should carry, and what its
-/// self-test found. The numbers go into the config draft, and the page's
-/// Apply button takes them to the server, which then tests itself.
+/// How many hardware and software encodes the server should run at once,
+/// and what its self-test found. "Test now" tries the numbers in the fields.
+/// They go into the config draft, and the page's Apply button saves them.
 #[component]
 pub fn TranscodeSettingsCard(cfg: Signal<Option<AppConfig>>) -> Element {
     let mut status = use_signal(|| Option::<api::CapacityInfo>::None);
@@ -83,7 +84,14 @@ pub fn TranscodeSettingsCard(cfg: Signal<Option<AppConfig>>) -> Element {
             if s.testing {
                 text.push_str(" It is testing itself right now.");
             } else if let Some(report) = &s.report {
-                text.push_str(&format!(" Last test: {}", report.summary));
+                if s.report_in_use {
+                    text.push_str(&format!(" Last test: {}", report.summary));
+                } else {
+                    text.push_str(&format!(
+                        " Last test, for numbers that are not applied yet: {}",
+                        report.summary
+                    ));
+                }
             } else if s.wanted.is_some() {
                 text.push_str(" Its self-test has not run yet.");
             }
@@ -102,44 +110,45 @@ pub fn TranscodeSettingsCard(cfg: Signal<Option<AppConfig>>) -> Element {
             div {
                 class: "cc-row",
                 label {
-                    title: "How many viewers the server should be able to transcode for at once. Streams that are copied as they are do not count.",
-                    "Streams wanted"
+                    title: "Encodes wanted at once on the hardware encoder (GPU)",
+                    "Hardware"
                 }
                 TypedField {
                     inputmode: "numeric",
-                    model: count_text(settings.streams),
-                    placeholder: "empty = 2 hardware and 3 software, as built in",
-                    title: "How many viewers the server should be able to transcode for at once. After Apply the server tests itself for this number and sets its limits from what it measures.",
+                    model: count_text(settings.hardware),
+                    placeholder: "empty = {HARDWARE_BUILT_IN}",
+                    title: "Encodes wanted at once on the hardware encoder (GPU). The self-test never starts more than this. Some GPU drivers fail or crash past their session limit, so raise it only for a GPU that is known to take more. 0 turns hardware encodes off.",
                     read: read_count,
                     on_edit: move |text: String| {
                         let value = parse_optional_count(&text);
-                        update(cfg, |t| t.streams = value);
+                        update(cfg, |t| t.hardware = value);
                     },
                 }
                 label {
-                    title: "Most encodes the self-test starts on the hardware encoder at once",
-                    "Hardware at most"
+                    title: "Encodes wanted at once on the CPU",
+                    "Software"
                 }
                 TypedField {
                     inputmode: "numeric",
-                    model: count_text(settings.hardware_most),
-                    placeholder: "empty = {HARDWARE_MOST_DEFAULT}",
-                    title: "Most encodes the self-test starts on the hardware encoder at once. Some GPU drivers fail or crash past their session limit, so raise this only for a GPU that is known to take more.",
+                    model: count_text(settings.software),
+                    placeholder: "empty = {SOFTWARE_BUILT_IN}",
+                    title: "Encodes wanted at once on the CPU. Streams with burned-in subtitles always use the CPU, so this is also the most such streams at once. Streams that are copied as they are take no encode.",
                     read: read_count,
                     on_edit: move |text: String| {
                         let value = parse_optional_count(&text);
-                        update(cfg, |t| t.hardware_most = value);
+                        update(cfg, |t| t.software = value);
                     },
                 }
                 button {
                     class: "btn btn-small",
                     disabled: busy(),
-                    title: "Run the self-test again for the configuration that is running. It loads the server for up to a minute or two, and does not run while someone is watching.",
+                    title: "Test the numbers in these fields now, applied or not. It loads the server for up to a few minutes, and does not run while someone is watching.",
                     onclick: move |_| {
+                        let (hardware, software) = (settings.hardware, settings.software);
                         spawn(async move {
                             busy.set(true);
-                            note.set("Testing. This takes up to a minute or two…".to_string());
-                            match api::run_capacity_test().await {
+                            note.set("Testing. This takes up to a few minutes…".to_string());
+                            match api::run_capacity_test(hardware, software).await {
                                 Ok(summary) => note.set(summary),
                                 Err(e) => note.set(e),
                             }
@@ -177,7 +186,7 @@ pub fn TranscodeSettingsCard(cfg: Signal<Option<AppConfig>>) -> Element {
             }
             div {
                 class: "builder-preview",
-                "Apply saves these numbers. The server then encodes a test clip several times at once, takes what it measures as its limits, and shows the result here."
+                "Test now encodes a test clip that many times at once and shows what the server can run. Apply saves the numbers, and the server then runs with what its test measured."
             }
         }
     }
