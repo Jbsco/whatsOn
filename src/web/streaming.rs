@@ -23,22 +23,16 @@ use serde::Deserialize;
 use std::collections::HashMap;
 use std::path::Path as FilePath;
 use std::process::Stdio;
-use std::sync::LazyLock;
 use tokio::process::Command;
-use tokio::sync::Semaphore;
 use tokio_util::io::ReaderStream;
 use tracing::{info, warn};
 
 use crate::web::AppState;
 
-/// Limit concurrent VAAPI hardware encode sessions to avoid crashing the
-/// GPU driver (mesa/radeonsi VCN has a low session limit, typically 2-3).
-/// Streams beyond this limit fall back to CPU (libx264) encoding.
-static VAAPI_SLOTS: LazyLock<Semaphore> = LazyLock::new(|| Semaphore::new(2));
-
-/// Limit total concurrent CPU transcode sessions to prevent resource exhaustion.
-/// Each 1080p libx264 encode uses significant CPU and ~1-2GB RAM.
-static CPU_TRANSCODE_SLOTS: LazyLock<Semaphore> = LazyLock::new(|| Semaphore::new(3));
+// Encoder slots live in the state's TranscodeGate (#324). Hardware sessions
+// are few: a GPU driver refuses or crashes past its limit, and streams over
+// that fall back to the CPU. Software encodes are limited too, since each
+// 1080p libx264 encode takes several cores and 1 to 2 GB of memory.
 
 /// Query parameters for the stream endpoint
 #[derive(Debug, Deserialize, Default)]
@@ -759,7 +753,7 @@ pub async fn stream_channel(
 
     // Detect VAAPI early so we can log it
     let vaapi_available =
-        needs_video_transcode && std::path::Path::new("/dev/dri/renderD128").exists();
+        needs_video_transcode && std::path::Path::new(crate::web::capacity::VAAPI_DEVICE).exists();
 
     // ── Build ffmpeg command ─────────────────────────────────────────────
 
@@ -850,7 +844,7 @@ pub async fn stream_channel(
     // Try to acquire a VAAPI slot; fall back to CPU if all slots are in use.
     // The permits are held until the ffmpeg process exits (moved into the reaper task).
     let vaapi_permit = if vaapi_available && !has_subs {
-        VAAPI_SLOTS.try_acquire().ok()
+        state.transcode.try_hardware()
     } else {
         None
     };
@@ -859,9 +853,9 @@ pub async fn stream_channel(
     // Acquire CPU transcode slot when not using VAAPI (or not transcoding).
     // Copy-mode streams don't need a slot. Returns 503 if overloaded.
     let cpu_permit = if needs_video_transcode && !use_vaapi {
-        match CPU_TRANSCODE_SLOTS.try_acquire() {
-            Ok(permit) => Some(permit),
-            Err(_) => {
+        match state.transcode.try_software() {
+            Some(permit) => Some(permit),
+            None => {
                 warn!(
                     "All transcode slots full for channel '{}', returning 503",
                     channel_id
@@ -915,7 +909,10 @@ pub async fn stream_channel(
 
     // Initialize VAAPI device before input when hardware encoding
     if use_vaapi {
-        args.extend_from_slice(&["-vaapi_device".into(), "/dev/dri/renderD128".into()]);
+        args.extend_from_slice(&[
+            "-vaapi_device".into(),
+            crate::web::capacity::VAAPI_DEVICE.into(),
+        ]);
     }
 
     // Always use fast input seeking (-ss before -i) for instant startup.

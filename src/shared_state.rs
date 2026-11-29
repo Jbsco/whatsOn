@@ -79,6 +79,13 @@ pub struct SharedAppState {
     /// Last weather reading (#305); None until a fetch succeeds.
     pub weather: Arc<RwLock<Option<crate::core::weather::WeatherReading>>>,
 
+    /// #324: encoder slots that stream requests take from.
+    pub transcode: Arc<crate::web::capacity::TranscodeGate>,
+    /// #324: result of the last capacity self-test, if one ran.
+    pub capacity_report: Arc<RwLock<Option<crate::web::capacity::CapacityReport>>>,
+    /// #324: a capacity self-test is running.
+    pub capacity_testing: Arc<std::sync::atomic::AtomicBool>,
+
     /// Broadcast channel for real-time updates
     pub update_tx: broadcast::Sender<StateUpdate>,
 }
@@ -464,6 +471,11 @@ impl SharedAppState {
             media_load_lock: Arc::new(tokio::sync::Mutex::new(())),
             generate_lock: Arc::new(tokio::sync::Mutex::new(())),
             weather: Arc::new(RwLock::new(None)),
+            transcode: Arc::new(crate::web::capacity::TranscodeGate::new(
+                crate::web::capacity::DEFAULT_SLOTS,
+            )),
+            capacity_report: Arc::new(RwLock::new(None)),
+            capacity_testing: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             update_tx,
         }
     }

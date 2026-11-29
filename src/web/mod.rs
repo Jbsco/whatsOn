@@ -8,6 +8,7 @@
 pub mod admin;
 pub mod api;
 pub mod browse;
+pub mod capacity;
 pub mod clients;
 pub mod config_api;
 pub mod handlers;
@@ -94,6 +95,11 @@ fn create_router(state: AppState) -> Router {
         )
         .route("/api/config/export", get(config_api::export_config))
         .route("/api/config/saved", get(config_api::get_saved_config))
+        .route("/api/transcode/capacity", get(capacity::get_capacity))
+        .route(
+            "/api/transcode/selftest",
+            axum::routing::post(capacity::post_selftest),
+        )
         .route("/api/weather/places", get(weather_api::find_places))
         .route("/api/queue", axum::routing::post(queue::enqueue))
         .route(

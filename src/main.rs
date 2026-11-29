@@ -36,6 +36,13 @@ struct Cli {
     #[arg(long)]
     check_config: bool,
 
+    /// Test how many transcodes this machine runs at once, keep the result
+    /// beside the database, and exit. Takes the number of streams to test
+    /// for; without one, `app.transcode.streams` from the configuration.
+    /// Exits 1 when the machine cannot carry that number.
+    #[arg(long, value_name = "STREAMS", num_args = 0..=1, default_missing_value = "0")]
+    self_test: Option<u32>,
+
     /// Display schedule for a channel
     #[arg(long, value_name = "CHANNEL")]
     show_schedule: Option<String>,
@@ -129,6 +136,41 @@ async fn main() -> anyhow::Result<()> {
         warn!("FFmpeg/ffprobe not found in PATH. Media metadata extraction will fail.");
     }
 
+    if let Some(asked) = cli.self_test {
+        use whatson::web::capacity;
+        let configured = config.app.transcode.as_ref().and_then(|t| t.streams);
+        let wanted = match (asked, configured) {
+            (0, Some(streams)) => streams,
+            (0, None) => anyhow::bail!(
+                "--self-test needs a number of streams, or app.transcode.streams in the configuration"
+            ),
+            (streams, _) => streams,
+        };
+        let asked = capacity::Asked::new(
+            wanted,
+            config.app.transcode.as_ref().and_then(|t| t.hardware_most),
+        );
+        println!(
+            "Testing for {} transcoded stream(s), with up to {} on the hardware encoder at once. This takes up to a minute or two.",
+            asked.streams, asked.hardware_most
+        );
+        let report = capacity::self_test(asked).await;
+        println!("{}", report.summary);
+        println!(
+            "Slots: {} hardware, {} software, {} in all.",
+            report.slots.hardware, report.slots.software, report.slots.total
+        );
+        if let Some(path) = capacity::report_file(&db_path) {
+            capacity::save_report(&path, &report).await;
+            println!("Result kept in {}", path.display());
+        }
+        db.close().await;
+        if !report.enough {
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+
     if cli.index_only {
         info!("Running in index-only mode...");
         whatson::indexer::run::index_media(&config, &db, cli.index_full).await?;
@@ -148,6 +190,10 @@ async fn main() -> anyhow::Result<()> {
     // Create shared application state
     let mut state = SharedAppState::new(config.clone(), db.clone());
     state.config_path = Some(config_path.clone());
+
+    // #324: encoder slots from the last self-test, or a self-test when the
+    // configured number of streams has no result yet.
+    whatson::web::capacity::start(&state).await;
 
     // #305: readings for the guide page, when weather is enabled.
     whatson::web::weather_api::spawn(config.app.weather.clone(), state.weather.clone());
