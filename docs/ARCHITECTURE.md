@@ -57,6 +57,9 @@ the wall clock. Each client also has a session of its own with its own queue
 shares, which is the session named "Everyone". Client sessions with items
 are kept in `sessions.json` for thirty days after their last use.
 
+A client makes its id once and keeps it in local storage with its nickname
+and its choice between its own queue, the default, and "Everyone".
+
 Each change to the queue is saved to `queue.json` beside the
 database, and a playing queue saves its position every ten seconds. A
 restart brings the queue back paused, so nothing plays until someone
