@@ -139,6 +139,15 @@ start_server() {
     [ -n "$up" ] || fail "no answer from $BASE/health"
 }
 
+# #324: one software encode of the test clip, faster than realtime. The
+# result file is not used by the server below, whose config asks for no
+# number of streams.
+step "capacity self-test for one stream"
+"$BIN" --config "$T/channels.yaml" --self-test 1 --web-port 0 > "$T/selftest.log" 2>&1 \
+    || { tail -n 12 "$T/selftest.log"; fail "self-test for one stream"; }
+grep -E 'This machine runs|Slots:' "$T/selftest.log"
+[ -s "$T/state/transcode_capacity.json" ] || fail "no self-test result file"
+
 step "start the server"
 start_server
 cat "$T/health.json"; echo
