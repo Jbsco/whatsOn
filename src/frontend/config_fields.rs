@@ -1,7 +1,6 @@
 //! Text forms of Channel Builder values (#317): how each field's text is
 //! read into the configuration and written back.
 
-use crate::core::media::MediaSource;
 use chrono::{Duration, NaiveTime};
 use std::path::PathBuf;
 
@@ -88,52 +87,33 @@ pub fn parse_coordinate(text: &str) -> Result<Option<f64>, ()> {
         .ok_or(())
 }
 
-/// Sources as editable text: one path a line, with "!text" lines beneath a
-/// path for its excludes.
-pub fn sources_text(sources: &[MediaSource]) -> String {
-    let mut out = String::new();
-    for source in sources {
-        out.push_str(&source.path.to_string_lossy());
-        out.push('\n');
-        for exclude in &source.exclude {
-            out.push('!');
-            out.push_str(exclude);
-            out.push('\n');
-        }
-    }
-    out
+/// Excludes as text, one a line.
+pub fn excludes_text(excludes: &[String]) -> String {
+    excludes.join("\n")
 }
 
-/// Reads that text back. A path that `before` already had keeps that
-/// source's other settings (`recursive`, `patterns`); its excludes come
-/// from the text.
-pub fn parse_sources(text: &str, before: &[MediaSource]) -> Vec<MediaSource> {
-    let mut unused: Vec<&MediaSource> = before.iter().collect();
-    let mut out: Vec<MediaSource> = Vec::new();
-    for line in text.lines() {
-        let line = line.trim();
-        if line.is_empty() {
-            continue;
+/// Reads excludes: one a line, with blank lines and outer spaces dropped.
+pub fn parse_excludes(text: &str) -> Vec<String> {
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(String::from)
+        .collect()
+}
+
+/// One or two sentences on what a channel type does, shown under its choice.
+pub fn type_help(template: &str) -> &'static str {
+    match template {
+        "marathon" => {
+            "Marathon plays every program found in its media sources, one after \
+             another, around the clock. Nothing else needs setting up."
         }
-        if let Some(exclude) = line.strip_prefix('!') {
-            let exclude = exclude.trim();
-            if let (Some(last), false) = (out.last_mut(), exclude.is_empty()) {
-                last.exclude.push(exclude.to_string());
-            }
-            continue;
+        "serialized" => {
+            "Serialized follows a weekly timetable. Each day lists shows by slug in \
+             slot order, and every airing plays that show's next episode."
         }
-        let path = PathBuf::from(line);
-        let mut source = match unused.iter().position(|s| s.path == path) {
-            Some(at) => unused.remove(at).clone(),
-            None => MediaSource::new(path.clone()),
-        };
-        // Paths compare by their parts, so "/media/" finds "/media". The
-        // text has to come back as it was typed, trailing slash included.
-        source.path = path;
-        source.exclude.clear();
-        out.push(source);
+        _ => "Movies plays films of any length back to back.",
     }
-    out
 }
 
 #[cfg(test)]
@@ -181,58 +161,16 @@ mod tests {
     }
 
     #[test]
-    fn test_sources_keep_other_settings_of_a_path_that_stays() {
-        let mut shows = MediaSource::new(PathBuf::from("/media/shows"));
-        shows.recursive = false;
-        shows.patterns = vec!["*.mkv".into()];
-        shows.exclude = vec!["Reboot".into()];
-        let before = vec![shows, MediaSource::new(PathBuf::from("/media/films"))];
-        assert_eq!(
-            sources_text(&before),
-            "/media/shows\n!Reboot\n/media/films\n"
-        );
-
-        // One exclude added, one path added, a path with a space in it.
-        let after = parse_sources(
-            "/media/shows\n!Reboot\n!Special\n/media/films\n/media/My Shows\n",
-            &before,
-        );
-        assert_eq!(after.len(), 3);
-        assert!(!after[0].recursive);
-        assert_eq!(after[0].patterns, vec!["*.mkv"]);
-        assert_eq!(after[0].exclude, vec!["Reboot", "Special"]);
-        assert_eq!(after[2].path, PathBuf::from("/media/My Shows"));
-        assert!(after[2].recursive);
+    fn test_excludes_are_one_a_line() {
+        assert_eq!(parse_excludes(" Reboot \n\nS01E0?\n"), ["Reboot", "S01E0?"]);
+        assert_eq!(excludes_text(&parse_excludes("a b\n")), "a b");
     }
 
     #[test]
-    fn test_sources_text_never_depends_on_what_was_there_before() {
-        // The field compares the text of a fresh read with the text of the
-        // configuration. Both must agree, whatever the sources were before.
-        let before = vec![MediaSource::new(PathBuf::from("/media"))];
-        for typed in [
-            "/media/\n",
-            "/media/My Shows\n!Reboot\n",
-            "/media\n/media\n",
-        ] {
-            assert_eq!(
-                sources_text(&parse_sources(typed, &before)),
-                sources_text(&parse_sources(typed, &[])),
-                "typed {typed:?}"
-            );
+    fn test_each_type_has_help() {
+        for template in ["marathon", "serialized", "movies"] {
+            assert!(type_help(template).len() > 20);
         }
-        assert_eq!(
-            sources_text(&parse_sources("/media/", &before)),
-            "/media/\n"
-        );
-    }
-
-    #[test]
-    fn test_sources_text_survives_typing_states() {
-        // A trailing space or an empty "!" line is how typing looks midway:
-        // it must read as what is already there.
-        let before = vec![MediaSource::new(PathBuf::from("/media/shows"))];
-        let midway = parse_sources("/media/shows \n!\n", &before);
-        assert_eq!(sources_text(&midway), sources_text(&before));
+        assert_ne!(type_help("marathon"), type_help("serialized"));
     }
 }

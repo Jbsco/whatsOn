@@ -2392,6 +2392,11 @@ fn ChannelCard(index: usize, cfg: Signal<Option<crate::core::config::AppConfig>>
         ),
         ScheduleTemplate::Movies { .. } => ("movies", String::new(), String::new(), None),
     };
+    let marathon_order = match &snapshot.template {
+        ScheduleTemplate::Marathon { order, .. } => Some(*order),
+        _ => None,
+    };
+    let type_help = config_fields::type_help(ttype);
 
     rsx! {
         section {
@@ -2410,8 +2415,9 @@ fn ChannelCard(index: usize, cfg: Signal<Option<crate::core::config::AppConfig>>
                     class: "channel-card-body",
 
                     div { class: "cc-row",
-                        label { "Name" }
+                        label { title: "Shown in the guide and in channel lists", "Name" }
                         input {
+                            title: "Shown in the guide and in channel lists",
                             value: "{snapshot.name}",
                             oninput: move |e| {
                                 if let Some(c) = cfg.write().as_mut() {
@@ -2419,8 +2425,9 @@ fn ChannelCard(index: usize, cfg: Signal<Option<crate::core::config::AppConfig>>
                                 }
                             },
                         }
-                        label { "Id" }
+                        label { title: "Short name used in addresses. Lower-case letters, digits and hyphens. Each channel needs its own.", "Id" }
                         input {
+                            title: "Short name used in addresses. Lower-case letters, digits and hyphens. Each channel needs its own.",
                             value: "{snapshot.id.0}",
                             oninput: move |e| {
                                 if let Some(c) = cfg.write().as_mut() {
@@ -2439,7 +2446,7 @@ fn ChannelCard(index: usize, cfg: Signal<Option<crate::core::config::AppConfig>>
                             span { class: "cc-type", "movies" }
                         } else {
                             select {
-                                title: "Switching resets type-specific settings (day schedules / play order)",
+                                title: "Marathon plays everything in its sources back to back. Serialized follows a weekly timetable of shows. Switching resets the settings that only one type has: day schedules, play order.",
                                 value: "{ttype}",
                                 onchange: move |e| {
                                     if let Some(c) = cfg.write().as_mut() {
@@ -2468,9 +2475,36 @@ fn ChannelCard(index: usize, cfg: Signal<Option<crate::core::config::AppConfig>>
                             }
                         }
                     }
+                    div { class: "cc-help", "{type_help}" }
+                    if let Some(order) = marathon_order {
+                        div { class: "cc-row",
+                            label { title: "In which order a marathon channel plays its programs", "Order" }
+                            select {
+                                title: "Listed plays the sources in the order given here, each by file path. Rotate sorts everything by path as one pool and starts at another point each day.",
+                                value: if order == crate::core::channel::MarathonOrder::Listed { "listed" } else { "rotate" },
+                                onchange: move |e| {
+                                    let picked = if e.value() == "rotate" {
+                                        crate::core::channel::MarathonOrder::Rotate
+                                    } else {
+                                        crate::core::channel::MarathonOrder::Listed
+                                    };
+                                    if let Some(c) = cfg.write().as_mut() {
+                                        if let Some(ch) = c.channels.get_mut(index) {
+                                            if let ScheduleTemplate::Marathon { order, .. } = &mut ch.template {
+                                                *order = picked;
+                                            }
+                                        }
+                                    }
+                                },
+                                option { value: "listed", selected: order == crate::core::channel::MarathonOrder::Listed, "listed" }
+                                option { value: "rotate", selected: order == crate::core::channel::MarathonOrder::Rotate, "rotate" }
+                            }
+                        }
+                    }
                     div { class: "cc-row",
-                        label { "Audio lang" }
+                        label { title: "Audio track to prefer, as a three-letter language code such as jpn or eng. Empty plays a file's first track.", "Audio lang" }
                         input {
+                            title: "Audio track to prefer, as a three-letter language code such as jpn or eng. Empty plays a file's first track.",
                             value: snapshot.audio_language.clone().unwrap_or_default(),
                             placeholder: "jpn (blank = first track)",
                             oninput: move |e| {
@@ -2482,8 +2516,9 @@ fn ChannelCard(index: usize, cfg: Signal<Option<crate::core::config::AppConfig>>
                                 }
                             },
                         }
-                        label { "Sub lang" }
+                        label { title: "Subtitles to draw into the picture, as a three-letter language code such as eng. Empty shows none.", "Sub lang" }
                         input {
+                            title: "Subtitles to draw into the picture, as a three-letter language code such as eng. Empty shows none.",
                             value: snapshot.subtitle_language.clone().unwrap_or_default(),
                             placeholder: "eng (blank = none)",
                             oninput: move |e| {
@@ -2499,11 +2534,11 @@ fn ChannelCard(index: usize, cfg: Signal<Option<crate::core::config::AppConfig>>
 
                     if ttype != "movies" {
                         div { class: "cc-row",
-                            label { "Block" }
+                            label { title: "Length of one slot. auto gives each program its own length, with no gaps. A number of minutes, such as 30m, makes fixed slots.", "Block" }
                             components::TypedField {
                                 model: block_dur.clone(),
                                 placeholder: "auto or 30m",
-                                title: "auto = sequential natural durations (recommended)",
+                                title: "Length of one slot. auto gives each program its own length, with no gaps. A number of minutes, such as 30m, makes fixed slots.",
                                 read: move |text: String| {
                                     let parsed = config_fields::parse_block(&text);
                                     (config_fields::block_text(parsed.unwrap_or(None)), parsed.is_ok())
@@ -2524,10 +2559,11 @@ fn ChannelCard(index: usize, cfg: Signal<Option<crate::core::config::AppConfig>>
                                 },
                             }
                             if ttype == "serialized" {
-                                label { "Sign-on" }
+                                label { title: "When a day's list begins, as HH:MM on the server's clock. Hours before it still belong to the day before. Empty starts days at midnight UTC.", "Sign-on" }
                                 components::TypedField {
                                     model: sched_start.clone(),
                                     placeholder: "07:00 (blank = midnight)",
+                                    title: "When a day's list begins, as HH:MM on the server's clock. Hours before it still belong to the day before. Empty starts days at midnight UTC.",
                                     read: move |text: String| {
                                         let parsed = config_fields::parse_sign_on(&text);
                                         (config_fields::sign_on_text(parsed.unwrap_or(None)), parsed.is_ok())
@@ -2546,30 +2582,107 @@ fn ChannelCard(index: usize, cfg: Signal<Option<crate::core::config::AppConfig>>
                         }
                     }
 
-                    // Media sources: one path per line; lines starting with "!"
-                    // become excludes of the source above them
+                    // #318: media sources as a list, each with its excludes
                     div { class: "cc-col",
-                        label { "Media sources (one path per line; \"!text\" lines exclude paths containing text)" }
-                        components::TypedField {
-                            rows: 4,
-                            model: config_fields::sources_text(&snapshot.media_sources),
-                            read: move |text: String| {
-                                (config_fields::sources_text(&config_fields::parse_sources(&text, &[])), true)
-                            },
-                            on_edit: move |text: String| {
+                        label {
+                            title: "Where this channel's programs come from. A source is a folder, one media file, or an .m3u playlist.",
+                            "Media sources"
+                        }
+                        for (si, source) in snapshot.media_sources.iter().enumerate() {
+                            div { class: "cc-source", key: "{si}",
+                                div { class: "cc-row",
+                                    label { "Path" }
+                                    components::TypedField {
+                                        model: source.path.to_string_lossy().to_string(),
+                                        placeholder: "/media/shows",
+                                        title: "A folder, one media file, or an .m3u playlist, as the server sees it",
+                                        read: move |text: String| {
+                                            let path = text.trim().to_string();
+                                            let filled = !path.is_empty();
+                                            (path, filled)
+                                        },
+                                        on_edit: move |text: String| {
+                                            if let Some(c) = cfg.write().as_mut() {
+                                                if let Some(s) = c.channels.get_mut(index).and_then(|ch| ch.media_sources.get_mut(si)) {
+                                                    s.path = std::path::PathBuf::from(text.trim());
+                                                }
+                                            }
+                                        },
+                                    }
+                                    label {
+                                        class: "cc-check",
+                                        title: "Also take files from folders inside this one",
+                                        input {
+                                            r#type: "checkbox",
+                                            checked: source.recursive,
+                                            onchange: move |e| {
+                                                let on = e.checked();
+                                                if let Some(c) = cfg.write().as_mut() {
+                                                    if let Some(s) = c.channels.get_mut(index).and_then(|ch| ch.media_sources.get_mut(si)) {
+                                                        s.recursive = on;
+                                                    }
+                                                }
+                                            },
+                                        }
+                                        " Subfolders"
+                                    }
+                                    button {
+                                        class: "btn btn-small btn-ghost",
+                                        title: "Take this source off the channel",
+                                        onclick: move |_| {
+                                            if let Some(c) = cfg.write().as_mut() {
+                                                if let Some(ch) = c.channels.get_mut(index) {
+                                                    if si < ch.media_sources.len() {
+                                                        ch.media_sources.remove(si);
+                                                    }
+                                                }
+                                            }
+                                        },
+                                        "Remove"
+                                    }
+                                }
+                                div { class: "cc-row",
+                                    label { "Exclude" }
+                                    components::TypedField {
+                                        rows: 2,
+                                        model: config_fields::excludes_text(&source.exclude),
+                                        placeholder: "One per line. Text found anywhere in a file's path, or a pattern with * and ?",
+                                        title: "Files whose path matches a line stay off this channel. Other channels and the queue still have them. Case does not count. * stands for any run of characters and ? for one, so Reboot*S01 excludes season 1 of a reboot.",
+                                        read: move |text: String| {
+                                            (config_fields::excludes_text(&config_fields::parse_excludes(&text)), true)
+                                        },
+                                        on_edit: move |text: String| {
+                                            if let Some(c) = cfg.write().as_mut() {
+                                                if let Some(s) = c.channels.get_mut(index).and_then(|ch| ch.media_sources.get_mut(si)) {
+                                                    s.exclude = config_fields::parse_excludes(&text);
+                                                }
+                                            }
+                                        },
+                                    }
+                                }
+                            }
+                        }
+                        button {
+                            class: "btn btn-small",
+                            title: "Add one more folder, file or playlist to this channel",
+                            onclick: move |_| {
                                 if let Some(c) = cfg.write().as_mut() {
                                     if let Some(ch) = c.channels.get_mut(index) {
-                                        ch.media_sources = config_fields::parse_sources(&text, &ch.media_sources);
+                                        ch.media_sources.push(crate::core::media::MediaSource::new(
+                                            std::path::PathBuf::new(),
+                                        ));
                                     }
                                 }
                             },
+                            "Add source"
                         }
                     }
 
                     // Bump pool
                     div { class: "cc-row",
-                        label { "Bump pool" }
+                        label { title: "Folder of short clips that play between programs. Empty plays none.", "Bump pool" }
                         components::TypedField {
+                            title: "Folder of short clips that play between programs. Empty plays none.",
                             model: snapshot.commercial_config.pools.first()
                                 .map(|p| p.path.to_string_lossy().to_string())
                                 .unwrap_or_default(),
@@ -2607,7 +2720,7 @@ fn ChannelCard(index: usize, cfg: Signal<Option<crate::core::config::AppConfig>>
                     // (no content-aware rating inference; the channel author
                     // answers once).
                     div { class: "cc-row",
-                        label { "Mature audiences" }
+                        label { title: "Hides this channel on devices with kid mode on", "Mature audiences" }
                         input {
                             r#type: "checkbox",
                             checked: snapshot.mature,
@@ -2630,10 +2743,11 @@ fn ChannelCard(index: usize, cfg: Signal<Option<crate::core::config::AppConfig>>
                                     .unwrap_or_default();
                                 rsx! {
                                     div { class: "cc-col",
-                                        label { "{label}" }
+                                        label { title: "Shows for this day, in slot order", "{label}" }
                                         components::TypedField {
                                             rows: 2,
                                             placeholder: "slugs separated by spaces",
+                                            title: "Show slugs in slot order, separated by spaces. A slug is a show's folder name in lower case with hyphens: Some Show becomes some-show. Every airing plays that show's next episode. A list shorter than the day starts over.",
                                             model: text.clone(),
                                             read: move |typed: String| {
                                                 (config_fields::slugs_text(&config_fields::parse_slugs(&typed)), true)

@@ -1625,6 +1625,11 @@ main.config {
 .builder-status { color: var(--text-muted, #999); font-size: 0.85rem; margin: 0.25rem 0 0.5rem; }
 .builder-state { color: var(--text-muted, #999); font-size: 0.85rem; }
 .config-builder .field-invalid { outline: 1px solid var(--accent); }
+.cc-help { color: var(--text-muted, #999); font-size: 0.8rem; margin: 0 0 0.5rem; }
+.cc-source { border-left: 2px solid var(--border); padding-left: 0.6rem; margin-bottom: 0.5rem; }
+.cc-row label.cc-check { display: inline-flex; align-items: center; gap: 0.35rem; white-space: nowrap; min-width: 0; }
+.cc-row label.cc-check input { flex: none; min-width: 0; margin: 0; }
+.cc-source textarea { flex: 1; min-width: 120px; }
 .builder-toolbar .btn-primary {
     background-color: var(--accent);
     border-color: var(--accent);
