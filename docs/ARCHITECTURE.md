@@ -45,7 +45,10 @@ resumes mid-program with no state file.
 The ad-hoc queue is the deliberate exception: a single shared VOD playlist
 (`shared_state.rs`, `PlaylistQueue`) where the playhead belongs to the
 client. Items advance only on a reported end or an explicit skip, never on
-the wall clock. The queue is ephemeral and clears on restart.
+the wall clock. Each change to the queue is saved to `queue.json` beside the
+database, and a playing queue saves its position every ten seconds. A
+restart brings the queue back paused, so nothing plays until someone
+presses start, and the head resumes from its saved position.
 
 ## Core domain (`src/core/`)
 

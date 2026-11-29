@@ -35,8 +35,12 @@ pub struct SharedAppState {
     /// Current playback states for all channels
     pub playback_states: Arc<RwLock<HashMap<String, ChannelPlaybackState>>>,
 
-    /// Ad-hoc playlist queue (ephemeral — cleared on restart)
+    /// Ad-hoc playlist queue. Saved beside the database on every change
+    /// and restored paused at startup (#115).
     pub queue: Arc<RwLock<PlaylistQueue>>,
+
+    /// #115: one queue save at a time, so two never share the temp file.
+    pub queue_save_lock: Arc<tokio::sync::Mutex<()>>,
 
     /// Count of in-flight client stream sessions (active ffmpeg pipes).
     /// Used by deploy tooling to avoid restarting mid-stream.
@@ -171,7 +175,7 @@ impl Drop for StreamGuard {
 }
 
 /// One enqueued item, identified by a stable uid for removal
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct QueueItem {
     pub uid: u64,
     pub media: MediaItem,
@@ -199,7 +203,61 @@ pub struct PlaylistQueue {
     next_uid: u64,
 }
 
+/// #115: the queue as written to disk.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct SavedQueue {
+    version: u32,
+    next_uid: u64,
+    items: Vec<QueueItem>,
+    /// Seconds into the head when saved. None while building.
+    head_elapsed_seconds: Option<i64>,
+}
+
+const SAVED_QUEUE_VERSION: u32 = 1;
+
+/// #115: how often a playing queue saves its position. A restart resumes
+/// at most this far behind where the server's estimate stood.
+pub const QUEUE_SAVE_EVERY: std::time::Duration = std::time::Duration::from_secs(10);
+
 impl PlaylistQueue {
+    /// #115: what a restart needs to bring this queue back.
+    pub fn to_saved(&self, now: DateTime<Utc>) -> SavedQueue {
+        let head_elapsed = if self.playing {
+            self.current_started
+                .map(|started| (now - started).max(Duration::zero()))
+        } else {
+            self.paused_elapsed
+        };
+        SavedQueue {
+            version: SAVED_QUEUE_VERSION,
+            next_uid: self.next_uid,
+            items: self.items.iter().cloned().collect(),
+            head_elapsed_seconds: head_elapsed.map(|d| d.num_seconds()),
+        }
+    }
+
+    /// #115: a queue from its saved form, or None for a form this build does
+    /// not read. It comes back paused: nothing plays until start(), which
+    /// resumes the head where the save left it.
+    pub fn from_saved(saved: SavedQueue) -> Option<Self> {
+        if saved.version != SAVED_QUEUE_VERSION {
+            return None;
+        }
+        let items: VecDeque<QueueItem> = saved.items.into();
+        let highest_uid = items.iter().map(|i| i.uid).max().unwrap_or(0);
+        let paused_elapsed = saved
+            .head_elapsed_seconds
+            .filter(|_| !items.is_empty())
+            .map(|secs| Duration::seconds(secs.max(0)));
+        Some(Self {
+            items,
+            current_started: None,
+            paused_elapsed,
+            playing: false,
+            next_uid: saved.next_uid.max(highest_uid),
+        })
+    }
+
     /// Append media to the queue. Never starts playback — the queue is in
     /// its building state until start() is called explicitly.
     pub fn enqueue(&mut self, media: MediaItem) -> u64 {
@@ -397,6 +455,7 @@ impl SharedAppState {
             config_path: None,
             playback_states: Arc::new(RwLock::new(HashMap::new())),
             queue: Arc::new(RwLock::new(PlaylistQueue::default())),
+            queue_save_lock: Arc::new(tokio::sync::Mutex::new(())),
             active_streams: Arc::new(AtomicUsize::new(0)),
             viewing_leases: Arc::new(std::sync::Mutex::new(HashMap::new())),
             schedule_refresh: Arc::new(tokio::sync::Notify::new()),
@@ -537,6 +596,77 @@ impl SharedAppState {
             channels,
             blocks
         );
+    }
+
+    /// #115: where the queue is saved: beside the database, as the schedule
+    /// cache is.
+    fn queue_file(&self) -> Option<std::path::PathBuf> {
+        self.config
+            .app
+            .resolved_database_path()
+            .parent()
+            .map(|p| p.join("queue.json"))
+    }
+
+    /// #115: write the queue to disk (temp + rename). Called after every
+    /// change to it. Failures warn and never affect serving.
+    pub async fn persist_queue(&self) {
+        let Some(path) = self.queue_file() else {
+            return;
+        };
+        let _one_at_a_time = self.queue_save_lock.lock().await;
+        let saved = self.queue.read().await.to_saved(Utc::now());
+        let Ok(json) = serde_json::to_vec(&saved) else {
+            return;
+        };
+        let tmp = path.with_extension("json.tmp");
+        if let Err(e) = tokio::fs::write(&tmp, &json).await {
+            tracing::warn!("queue save failed: {}", e);
+            return;
+        }
+        if let Err(e) = tokio::fs::rename(&tmp, &path).await {
+            tracing::warn!("queue save rename failed: {}", e);
+        }
+    }
+
+    /// #115: bring the saved queue back at startup, paused. A missing file
+    /// is a first start; a file this build cannot read leaves the queue
+    /// empty.
+    pub async fn load_persisted_queue(&self) {
+        let Some(path) = self.queue_file() else {
+            return;
+        };
+        let Ok(bytes) = tokio::fs::read(&path).await else {
+            return;
+        };
+        let restored = serde_json::from_slice::<SavedQueue>(&bytes)
+            .ok()
+            .and_then(PlaylistQueue::from_saved);
+        let Some(queue) = restored else {
+            tracing::warn!("saved queue unreadable: starting with an empty queue");
+            return;
+        };
+        let count = queue.items.len();
+        if count == 0 {
+            return;
+        }
+        *self.queue.write().await = queue;
+        tracing::info!("restored the queue: {} item(s), paused", count);
+    }
+
+    /// #115: while the queue plays, save its position every
+    /// QUEUE_SAVE_EVERY, so a restart resumes close to it.
+    pub fn spawn_queue_saver(&self) {
+        let state = self.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(QUEUE_SAVE_EVERY);
+            loop {
+                tick.tick().await;
+                if state.queue.read().await.is_playing() {
+                    state.persist_queue().await;
+                }
+            }
+        });
     }
 
     /// Get playback state for a channel
@@ -1025,6 +1155,102 @@ mod tests {
         let snap = q.snapshot();
         let ids: Vec<&str> = snap.iter().map(|i| i.media.id.0.as_str()).collect();
         assert_eq!(ids, vec!["c", "a", "b"], "no pinned head while building");
+    }
+
+    #[test]
+    fn saved_queue_comes_back_paused_at_its_position() {
+        // #115: playing for 40 s, then saved and restored.
+        let t0 = Utc::now();
+        let mut q = PlaylistQueue::default();
+        let a = q.enqueue(item("a", 600));
+        let b = q.enqueue(item("b", 300));
+        q.start(t0);
+        let saved = q.to_saved(t0 + Duration::seconds(40));
+
+        let json = serde_json::to_vec(&saved).unwrap();
+        let mut back = PlaylistQueue::from_saved(serde_json::from_slice(&json).unwrap()).unwrap();
+        assert!(!back.is_playing());
+        assert!(back.current_block().is_none());
+        let uids: Vec<u64> = back.snapshot().iter().map(|i| i.uid).collect();
+        assert_eq!(uids, vec![a, b]);
+
+        // start() resumes the head 40 s in, whenever it is pressed.
+        let later = t0 + Duration::hours(3);
+        assert!(back.start(later));
+        assert_eq!(back.started_at(), Some(later - Duration::seconds(40)));
+        // New items never reuse a uid from before the restart.
+        assert!(back.enqueue(item("c", 60)) > b);
+    }
+
+    #[test]
+    fn saved_queue_keeps_building_and_paused_states() {
+        let t0 = Utc::now();
+        let mut q = PlaylistQueue::default();
+        q.enqueue(item("a", 600));
+        // Building: no position to resume from.
+        let mut back = PlaylistQueue::from_saved(q.to_saved(t0)).unwrap();
+        assert!(back.start(t0));
+        assert_eq!(back.started_at(), Some(t0));
+
+        // Paused 25 s in: saved later, it still resumes at 25 s.
+        q.start(t0);
+        q.pause(t0 + Duration::seconds(25));
+        let mut back = PlaylistQueue::from_saved(q.to_saved(t0 + Duration::hours(1))).unwrap();
+        let later = t0 + Duration::hours(2);
+        assert!(back.start(later));
+        assert_eq!(back.started_at(), Some(later - Duration::seconds(25)));
+    }
+
+    #[test]
+    fn saved_queue_of_another_version_is_refused() {
+        let mut q = PlaylistQueue::default();
+        q.enqueue(item("a", 600));
+        let mut saved = q.to_saved(Utc::now());
+        saved.version += 1;
+        assert!(PlaylistQueue::from_saved(saved).is_none());
+    }
+
+    #[tokio::test]
+    async fn test_queue_persistence_round_trip() {
+        // #115: a second state on that same database directory, as a
+        // restarted server has, sees the queue that the first one saved.
+        let dir =
+            std::env::temp_dir().join(format!("whatson-queue-persist-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut config = AppConfig {
+            app: Default::default(),
+            channels: Vec::new(),
+            media_paths: Vec::new(),
+        };
+        config.app.database_path = dir.join("whatson.db");
+        let db = MediaDatabase::new_in_memory().await.unwrap();
+        let state = SharedAppState::new(config.clone(), db.clone());
+        let uid = state.queue.write().await.enqueue(item("a", 600));
+        state.queue.write().await.start(Utc::now());
+        state.persist_queue().await;
+
+        let restarted = SharedAppState::new(config.clone(), db.clone());
+        restarted.load_persisted_queue().await;
+        {
+            let q = restarted.queue.read().await;
+            assert!(!q.is_playing());
+            assert_eq!(q.snapshot().first().map(|i| i.uid), Some(uid));
+        }
+
+        // An emptied queue is saved too: nothing comes back after it.
+        state.queue.write().await.remove(uid, Utc::now());
+        state.persist_queue().await;
+        let emptied = SharedAppState::new(config.clone(), db.clone());
+        emptied.load_persisted_queue().await;
+        assert!(emptied.queue.read().await.snapshot().is_empty());
+
+        // A damaged file leaves the queue empty instead of stopping startup.
+        std::fs::write(dir.join("queue.json"), b"{ not json").unwrap();
+        let damaged = SharedAppState::new(config, db);
+        damaged.load_persisted_queue().await;
+        assert!(damaged.queue.read().await.snapshot().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

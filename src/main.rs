@@ -161,6 +161,10 @@ async fn main() -> anyhow::Result<()> {
     }
     state.load_persisted_schedule_cache().await;
 
+    // #115: bring back the queue that the last run saved, paused.
+    state.load_persisted_queue().await;
+    state.spawn_queue_saver();
+
     // Backfill the index in the background: an incremental scan probes only
     // files not yet in the DB (a no-op walk when nothing changed), then nudges
     // the executor so new media — e.g. a freshly configured channel's source

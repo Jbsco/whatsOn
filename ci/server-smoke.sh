@@ -90,17 +90,21 @@ step "index"
     || { cat "$T/index.log"; fail "index run"; }
 [ -s "$T/state/whatson.db" ] || fail "no database at $T/state/whatson.db"
 
+start_server() {
+    (cd "$T" && exec "$BIN" --config "$T/channels.yaml" --web-root "$WEB" --web-port "$PORT") \
+        >> "$T/server.log" 2>&1 &
+    PID=$!
+    up=""
+    for _ in $(seq 1 60); do
+        if curl -fs -m 2 "$BASE/health" > "$T/health.json" 2>/dev/null; then up=1; break; fi
+        kill -0 "$PID" 2>/dev/null || fail "server exited during startup"
+        sleep 0.5
+    done
+    [ -n "$up" ] || fail "no answer from $BASE/health"
+}
+
 step "start the server"
-(cd "$T" && exec "$BIN" --config "$T/channels.yaml" --web-root "$WEB" --web-port "$PORT") \
-    > "$T/server.log" 2>&1 &
-PID=$!
-up=""
-for _ in $(seq 1 60); do
-    if curl -fs -m 2 "$BASE/health" > "$T/health.json" 2>/dev/null; then up=1; break; fi
-    kill -0 "$PID" 2>/dev/null || fail "server exited during startup"
-    sleep 0.5
-done
-[ -n "$up" ] || fail "no answer from $BASE/health"
+start_server
 cat "$T/health.json"; echo
 grep -q '"status":"ok"' "$T/health.json" || fail "health status"
 grep -q '"library_items":2[,}]' "$T/health.json" || fail "expected two library items"
@@ -147,6 +151,20 @@ bad="$(ffmpeg -v error -i "$T/queue.mp4" -f null - 2>&1 | grep -c 'Invalid NAL' 
 echo "$(size_of "$T/queue.mp4") bytes, $keys key frames, $bad invalid NAL lines"
 [ "$keys" -ge 1 ] || fail "queue stream has no key frame"
 [ "$bad" = 0 ] || fail "queue stream does not decode"
+
+# #115: the queue is saved at every change and comes back paused.
+step "queue survives a restart"
+uid="$(curl -fs -m 10 "$BASE/api/queue" | grep -o '"uid":[0-9]*' | sed -n 1p | cut -d: -f2)"
+[ -n "$uid" ] || fail "no queue item before the restart"
+kill "$PID"; wait "$PID" 2>/dev/null || true
+PID=""
+start_server
+curl -fs -m 10 "$BASE/api/queue" > "$T/queue.json" || fail "queue after the restart"
+cat "$T/queue.json"; echo
+grep -q "\"uid\":$uid[,}]" "$T/queue.json" || fail "queue item $uid is gone after the restart"
+grep -q '"playing":false' "$T/queue.json" || fail "restored queue is not paused"
+curl -fs -m 10 -X POST "$BASE/api/queue/start" | grep -q '"playing":true' \
+    || fail "restored queue does not start"
 
 step "server still running, then stop it"
 kill -0 "$PID" 2>/dev/null || fail "server exited during the checks"
