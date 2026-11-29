@@ -211,6 +211,10 @@ async fn main() -> anyhow::Result<()> {
     state.load_persisted_queue().await;
     state.spawn_queue_saver();
 
+    // #120: each client's own session and queue, kept the same way.
+    whatson::web::sessions::load(&state).await;
+    whatson::web::sessions::spawn_saver(&state);
+
     // Backfill the index in the background: an incremental scan probes only
     // files not yet in the DB (a no-op walk when nothing changed), then nudges
     // the executor so new media — e.g. a freshly configured channel's source

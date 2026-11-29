@@ -57,6 +57,9 @@ pub struct StreamParams {
     /// #113: the viewing-lease uid of a web queue viewer. While that lease
     /// is fresh the viewer is counted by it, and this stream takes no guard.
     pub viewing: Option<String>,
+    /// #120: whose queue the queue channel means. Without it, the queue
+    /// that everyone shares.
+    pub session: Option<String>,
     /// #119: the build identity of the web bundle that asks. A bundle from
     /// another build than this server is refused; requests without the tag
     /// (other players, command-line tools) are served as before.
@@ -432,10 +435,13 @@ fn parse_resolution(res: &str) -> Option<u32> {
 async fn resolve_current_block(
     state: &AppState,
     channel_id: &str,
+    session: Option<&str>,
     now: chrono::DateTime<Utc>,
 ) -> Option<crate::schedule_engine::generator::ScheduleBlock> {
     if channel_id == crate::shared_state::QUEUE_CHANNEL_ID {
-        return state.queue.read().await.current_block();
+        let queue = crate::web::sessions::queue_for(state, session).await?;
+        let block = queue.read().await.current_block();
+        return block;
     }
     let cached = state
         .schedule_cache
@@ -484,9 +490,10 @@ pub struct TracksResponse {
 pub async fn stream_tracks(
     State(state): State<AppState>,
     Path(channel_id): Path<String>,
+    Query(which): Query<crate::web::queue::SessionParam>,
 ) -> Result<axum::Json<TracksResponse>, StatusCode> {
     let now = Utc::now();
-    let block = resolve_current_block(&state, &channel_id, now)
+    let block = resolve_current_block(&state, &channel_id, which.session.as_deref(), now)
         .await
         .ok_or(StatusCode::NOT_FOUND)?;
     let streams = probe_streams(&block.primary_media.path).await;
@@ -574,7 +581,7 @@ pub async fn stream_channel(
     // reload after `ended` — which returned dead blocks and flashed
     // "please stand by" between programs. The cache is always exact.)
     let now = Utc::now();
-    let block = resolve_current_block(&state, &channel_id, now)
+    let block = resolve_current_block(&state, &channel_id, params.session.as_deref(), now)
         .await
         .ok_or(StatusCode::NOT_FOUND)?;
 
@@ -1322,12 +1329,14 @@ pub async fn stream_channel(
     let child_pid = child.id();
     let cleanup_symlink = sub_symlink.clone();
     let watchdog_state = if channel_id == crate::shared_state::QUEUE_CHANNEL_ID {
-        Some((state.clone(), block.primary_media.path.clone()))
+        crate::web::sessions::queue_for(&state, params.session.as_deref())
+            .await
+            .map(|queue| (queue, block.primary_media.path.clone()))
     } else {
         None
     };
     tokio::spawn(async move {
-        if let Some((wd_state, streamed_path)) = watchdog_state {
+        if let Some((watched_queue, streamed_path)) = watchdog_state {
             let mut ticker = tokio::time::interval(std::time::Duration::from_secs(1));
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             loop {
@@ -1340,7 +1349,7 @@ pub async fn stream_channel(
                         break;
                     }
                     _ = ticker.tick() => {
-                        let head = wd_state.queue.read().await.current_block();
+                        let head = watched_queue.read().await.current_block();
                         let superseded = match head {
                             Some(b) => b.primary_media.path != streamed_path,
                             None => true, // queue emptied
@@ -1416,12 +1425,13 @@ impl<S: futures::Stream + Unpin> futures::Stream for GuardedStream<S> {
 pub async fn serve_raw(
     State(state): State<AppState>,
     Path(channel_id): Path<String>,
+    Query(which): Query<crate::web::queue::SessionParam>,
     headers: axum::http::HeaderMap,
 ) -> Result<Response, StatusCode> {
     use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
     let now = Utc::now();
-    let block = resolve_current_block(&state, &channel_id, now)
+    let block = resolve_current_block(&state, &channel_id, which.session.as_deref(), now)
         .await
         .ok_or(StatusCode::NOT_FOUND)?;
     let path = block.primary_media.path.clone();

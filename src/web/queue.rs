@@ -17,8 +17,28 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 
 use crate::core::types::{MediaId, MediaType};
+use crate::shared_state::PlaylistQueue;
 use crate::web::library_search;
+use crate::web::sessions;
 use crate::web::AppState;
+
+/// Which session's queue a request means (#120). Without one it is the
+/// queue that everyone shares, which is what clients from before sessions
+/// ask for.
+#[derive(Debug, Deserialize, Default)]
+pub struct SessionParam {
+    pub session: Option<String>,
+}
+
+/// That queue, or 404 for a session that does not exist.
+async fn queue_of(
+    state: &AppState,
+    which: &SessionParam,
+) -> Result<std::sync::Arc<tokio::sync::RwLock<PlaylistQueue>>, StatusCode> {
+    sessions::queue_for(state, which.session.as_deref())
+        .await
+        .ok_or(StatusCode::NOT_FOUND)
+}
 
 /// Library search parameters
 #[derive(Debug, Deserialize, Default)]
@@ -146,9 +166,13 @@ pub async fn list_library(
 }
 
 /// GET /api/queue — current item + pending items
-pub async fn get_queue(State(state): State<AppState>) -> Json<QueueResponse> {
+pub async fn get_queue(
+    State(state): State<AppState>,
+    Query(which): Query<SessionParam>,
+) -> Result<Json<QueueResponse>, StatusCode> {
     let now = Utc::now();
-    let queue = state.queue.read().await;
+    let queue = queue_of(&state, &which).await?;
+    let queue = queue.read().await;
 
     let started = queue.started_at();
     let playing = queue.is_playing();
@@ -176,20 +200,24 @@ pub async fn get_queue(State(state): State<AppState>) -> Json<QueueResponse> {
         })
         .collect();
 
-    Json(QueueResponse {
+    Ok(Json(QueueResponse {
         current,
         items: pending,
         playing,
-    })
+    }))
 }
 
 /// POST /api/queue/start — begin (or resume) playback. Anchors the clock at
 /// press time, so item 1 plays from 0:00 no matter how long the list took to
 /// build (#59). No-op (returns playing:false) on an empty queue.
-pub async fn start(State(state): State<AppState>) -> Json<serde_json::Value> {
-    let playing = state.queue.write().await.start(Utc::now());
-    state.persist_queue().await;
-    Json(serde_json::json!({ "playing": playing }))
+pub async fn start(
+    State(state): State<AppState>,
+    Query(which): Query<SessionParam>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    let queue = queue_of(&state, &which).await?;
+    let playing = queue.write().await.start(Utc::now());
+    sessions::persist_for(&state, which.session.as_deref()).await;
+    Ok(Json(serde_json::json!({ "playing": playing })))
 }
 
 /// POST /api/queue/advance — the player reports that the head item ended
@@ -202,10 +230,12 @@ pub struct AdvanceRequest {
 
 pub async fn advance(
     State(state): State<AppState>,
+    Query(which): Query<SessionParam>,
     Json(req): Json<AdvanceRequest>,
-) -> Json<serde_json::Value> {
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    let queue = queue_of(&state, &which).await?;
     let (advanced, playing, next) = {
-        let mut q = state.queue.write().await;
+        let mut q = queue.write().await;
         let advanced = q.advance(req.uid, Utc::now());
         // #73: hand the player the next head so it can declare the new
         // duration to MSE before opening the session (no 3 s poll lag).
@@ -218,13 +248,13 @@ pub async fn advance(
         (advanced, q.is_playing(), next)
     };
     if advanced {
-        state.persist_queue().await;
+        sessions::persist_for(&state, which.session.as_deref()).await;
     }
-    Json(serde_json::json!({
+    Ok(Json(serde_json::json!({
         "advanced": advanced,
         "playing": playing,
         "next": next,
-    }))
+    })))
 }
 
 /// POST /api/queue/diag — #105: the VOD player's self-diagnostics land in
@@ -333,17 +363,23 @@ pub async fn diag(
 }
 
 /// POST /api/queue/pause — freeze playback, retaining the head's position.
-pub async fn pause(State(state): State<AppState>) -> Json<serde_json::Value> {
-    state.queue.write().await.pause(Utc::now());
-    state.persist_queue().await;
-    Json(serde_json::json!({ "playing": false }))
+pub async fn pause(
+    State(state): State<AppState>,
+    Query(which): Query<SessionParam>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    let queue = queue_of(&state, &which).await?;
+    queue.write().await.pause(Utc::now());
+    sessions::persist_for(&state, which.session.as_deref()).await;
+    Ok(Json(serde_json::json!({ "playing": false })))
 }
 
 /// POST /api/queue — enqueue an indexed media item
 pub async fn enqueue(
     State(state): State<AppState>,
+    Query(which): Query<SessionParam>,
     Json(req): Json<EnqueueRequest>,
 ) -> Result<Json<EnqueueResponse>, StatusCode> {
+    let queue = queue_of(&state, &which).await?;
     let media = state
         .db
         .get_media(&MediaId::new(&req.media_id))
@@ -351,8 +387,8 @@ pub async fn enqueue(
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
         .ok_or(StatusCode::NOT_FOUND)?;
 
-    let uid = state.queue.write().await.enqueue(media);
-    state.persist_queue().await;
+    let uid = queue.write().await.enqueue(media);
+    sessions::persist_for(&state, which.session.as_deref()).await;
     Ok(Json(EnqueueResponse { uid }))
 }
 
@@ -363,8 +399,10 @@ pub async fn enqueue(
 /// duration. Files that fail any check are reported in `failed`, not fatal.
 pub async fn enqueue_files(
     State(state): State<AppState>,
+    Query(which): Query<SessionParam>,
     Json(req): Json<EnqueueFilesRequest>,
-) -> Json<EnqueueFilesResponse> {
+) -> Result<Json<EnqueueFilesResponse>, StatusCode> {
+    let queue = queue_of(&state, &which).await?;
     use crate::core::media::MediaItem;
     use crate::indexer::metadata::MetadataExtractor;
     use crate::indexer::scanner::MediaScanner;
@@ -405,28 +443,42 @@ pub async fn enqueue_files(
         let media_type = MediaScanner::get_media_type(&canon).unwrap_or(MediaType::Video);
         let mut item = MediaItem::new(MediaId::generate(), canon.clone(), duration, media_type);
         item.metadata = metadata;
-        let uid = state.queue.write().await.enqueue(item);
+        let uid = queue.write().await.enqueue(item);
         uids.push(uid);
     }
     if !uids.is_empty() {
-        state.persist_queue().await;
+        sessions::persist_for(&state, which.session.as_deref()).await;
     }
 
-    Json(EnqueueFilesResponse { uids, failed })
+    Ok(Json(EnqueueFilesResponse { uids, failed }))
 }
 
 /// PUT /api/queue/order — reorder the pending items to the given uid order
-pub async fn reorder(State(state): State<AppState>, Json(req): Json<ReorderRequest>) -> StatusCode {
-    state.queue.write().await.set_pending_order(&req.order);
-    state.persist_queue().await;
+pub async fn reorder(
+    State(state): State<AppState>,
+    Query(which): Query<SessionParam>,
+    Json(req): Json<ReorderRequest>,
+) -> StatusCode {
+    let Ok(queue) = queue_of(&state, &which).await else {
+        return StatusCode::NOT_FOUND;
+    };
+    queue.write().await.set_pending_order(&req.order);
+    sessions::persist_for(&state, which.session.as_deref()).await;
     StatusCode::NO_CONTENT
 }
 
 /// DELETE /api/queue/:uid — remove an item (removing the playing item skips it)
-pub async fn remove(State(state): State<AppState>, Path(uid): Path<u64>) -> StatusCode {
-    let removed = state.queue.write().await.remove(uid, Utc::now());
+pub async fn remove(
+    State(state): State<AppState>,
+    Path(uid): Path<u64>,
+    Query(which): Query<SessionParam>,
+) -> StatusCode {
+    let Ok(queue) = queue_of(&state, &which).await else {
+        return StatusCode::NOT_FOUND;
+    };
+    let removed = queue.write().await.remove(uid, Utc::now());
     if removed {
-        state.persist_queue().await;
+        sessions::persist_for(&state, which.session.as_deref()).await;
         StatusCode::NO_CONTENT
     } else {
         StatusCode::NOT_FOUND

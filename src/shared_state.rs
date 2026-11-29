@@ -87,6 +87,9 @@ pub struct SharedAppState {
     pub capacity_testing: Arc<std::sync::atomic::AtomicBool>,
     /// #121: encodes that several viewers of one channel read from.
     pub shared_encodes: Arc<crate::web::shared_encode::SharedEncodes>,
+    /// #120: each client's own session and queue. `queue` above is the
+    /// session that everyone shares.
+    pub sessions: Arc<crate::web::sessions::Sessions>,
 
     /// Broadcast channel for real-time updates
     pub update_tx: broadcast::Sender<StateUpdate>,
@@ -223,6 +226,13 @@ pub struct SavedQueue {
 }
 
 const SAVED_QUEUE_VERSION: u32 = 1;
+
+impl SavedQueue {
+    /// Whether there is nothing in it to keep.
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+}
 
 /// #115: how often a playing queue saves its position. A restart resumes
 /// at most this far behind where the server's estimate stood.
@@ -479,6 +489,7 @@ impl SharedAppState {
             capacity_report: Arc::new(RwLock::new(None)),
             capacity_testing: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             shared_encodes: Arc::new(crate::web::shared_encode::SharedEncodes::default()),
+            sessions: Arc::new(crate::web::sessions::Sessions::default()),
             update_tx,
         }
     }
