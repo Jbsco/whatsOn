@@ -94,6 +94,9 @@ Operations:
   validation, slug-resolution preview against the indexed library, config
   snapshots and export, and one Apply button that saves a change and
   restarts the server once nobody is watching.
+- Capacity self-test: say how many transcoded streams the server should
+  run at once, and it measures its encoders and sets its limits, or reports
+  how many it can run.
 - Optional current weather on the guide page, from Open-Meteo: off by
   default, set up in the config file or the GUI with a place search.
 - `/health` reports build identity, active viewers (stream sessions plus

@@ -476,6 +476,50 @@ server contacts neither.
 
 A change takes effect when the config is applied, as for every setting.
 
+### Transcode capacity
+
+```yaml
+app:
+  transcode:
+    streams: 4          # Optional: transcoded streams wanted at once
+    hardware_most: 2    # Optional: most hardware encodes the self-test tries
+```
+
+Without `transcode`, the server runs at most 2 encodes on its hardware
+encoder and 3 on its CPU.
+
+With `streams` set, the server tests itself. It makes one 1080p test clip
+and encodes it several times at once with the encoders that streams use:
+first on the hardware encoder alone, then on the CPU alone, then both
+together. A count passes when its slowest encode runs at 1.3 times realtime
+or better. From that it sets three limits: hardware encodes, software
+encodes, and both together. The result is kept in `transcode_capacity.json`
+beside the database, so a restart does not test again. Another `streams`
+or `hardware_most`, or another ffmpeg version, makes it test again.
+
+The test runs a few seconds after a start that has no result for the
+configured numbers, and never while someone is watching. It takes from ten
+seconds to about two minutes. Run it by hand with:
+
+```sh
+whatson --config /etc/whatson/channels.yaml --self-test
+```
+
+That prints the result, keeps it, and exits 1 when the machine cannot run
+that many streams. `--self-test 6` tests for 6 whatever the config says. The
+Config page shows the last result and has a "Test now" button.
+
+Streams with burned-in subtitles always use the CPU, so the software limit
+is also the most such streams at once. Streams that are copied without
+transcoding take no slot.
+
+`hardware_most` is 2 unless set. Some GPU drivers fail or crash when asked
+for more encode sessions than they have, so the test does not go past that
+number. Raise it only for a GPU that is known to take more.
+
+What the test does not measure: sources above 1080p, HEVC decoding, and HDR
+tone-mapping all cost more than its test clip.
+
 ## Global Media Paths
 
 ```yaml
