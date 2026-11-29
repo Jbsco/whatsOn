@@ -22,7 +22,8 @@ channels:
     media_sources:              # Required: Where to find media
     audio_language: "jpn"       # Optional: Preferred audio language (ISO 639-2/3)
     subtitle_language: "eng"    # Optional: Burn-in subtitle language (ISO 639-2/3)
-    transcode_resolution: "720p" # Optional: Max height when transcoding (1080p/720p/480p...)
+    transcode_resolution: "720p" # Optional: Max height when transcoding (1080p/720p/480p...).
+                                 # HDR sources are tone-mapped at 1080p or below in any case.
     mature: false               # Optional: hidden by the client-side kid-mode filter
     commercials:                # Optional: bump/commercial pools (see below)
     timing:                     # Optional: Timing settings

@@ -59,6 +59,8 @@ Watching in a browser:
 - MSE-based player with automatic codec handling per file: compatible media
   is transmuxed (no re-encode), everything else is transcoded, VAAPI-
   accelerated with CPU fallback, including subtitle burn-in.
+- HDR sources (HDR10 and HLG) are tone-mapped to SDR for the browser, at
+  1080p or below.
 - Audio and subtitle track selection, with the channel's configured languages
   applied by default.
 - An ad-hoc queue: browse or search the library, queue anything, and watch it

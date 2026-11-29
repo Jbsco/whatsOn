@@ -127,6 +127,10 @@ struct ProbeStream {
     #[serde(default)]
     pix_fmt: Option<String>,
     #[serde(default)]
+    color_transfer: Option<String>,
+    #[serde(default)]
+    height: Option<u32>,
+    #[serde(default)]
     channels: Option<u32>,
     #[serde(default)]
     tags: HashMap<String, String>,
@@ -144,7 +148,7 @@ async fn probe_streams(path: &std::path::Path) -> Vec<ProbeStream> {
             "-v",
             "quiet",
             "-show_entries",
-            "stream=index,codec_type,codec_name,pix_fmt,channels:stream_tags=language,title",
+            "stream=index,codec_type,codec_name,pix_fmt,color_transfer,height,channels:stream_tags=language,title",
             "-of",
             "json",
         ])
@@ -198,6 +202,109 @@ fn analyze_transcode_needs(streams: &[ProbeStream]) -> (bool, bool) {
         .unwrap_or(true);
 
     (needs_video, needs_audio)
+}
+
+// ── HDR sources (#131) ──────────────────────────────────────────────────────
+
+/// Tallest picture a tone-mapped stream is encoded at. Tone-mapping works
+/// on float RGB frames, and at 2160p that runs far below realtime.
+const HDR_MAX_HEIGHT: u32 = 1080;
+
+/// BT.2020 PQ or HLG in, BT.709 SDR out. Linear light is scaled so that
+/// 203 nits, HDR reference white, lands on SDR white. Mobius leaves
+/// everything below about 60 nits as it is and rolls highlights off above.
+const TONEMAP_CHAIN: &str = "zscale=t=linear:npl=203,format=gbrpf32le,zscale=p=bt709,\
+tonemap=tonemap=mobius:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p";
+
+/// The video stream is HDR: its transfer is PQ (HDR10, HDR10+, Dolby Vision
+/// with an HDR10 base) or HLG. Shown to a browser as it is, such a picture
+/// is dim and washed out.
+fn is_hdr(streams: &[ProbeStream]) -> bool {
+    streams
+        .iter()
+        .find(|s| s.codec_type == "video")
+        .and_then(|s| s.color_transfer.as_deref())
+        .is_some_and(|t| matches!(t, "smpte2084" | "arib-std-b67"))
+}
+
+/// Whether `ffmpeg -filters` output lists every named filter.
+fn lists_filters(listing: &str, names: &[&str]) -> bool {
+    names.iter().all(|name| {
+        listing
+            .lines()
+            .any(|line| line.split_whitespace().nth(1) == Some(name))
+    })
+}
+
+/// Whether this machine's ffmpeg can tone-map: it needs the zscale filter
+/// (libzimg) and the tonemap filter. Asked once.
+async fn tonemap_available() -> bool {
+    static AVAILABLE: tokio::sync::OnceCell<bool> = tokio::sync::OnceCell::const_new();
+    *AVAILABLE
+        .get_or_init(|| async {
+            let listing = Command::new("ffmpeg")
+                .args(["-hide_banner", "-filters"])
+                .output()
+                .await
+                .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+                .unwrap_or_default();
+            let found = lists_filters(&listing, &["zscale", "tonemap"]);
+            if !found {
+                warn!(
+                    "ffmpeg has no zscale or tonemap filter: HDR sources stream with wrong colours"
+                );
+            }
+            found
+        })
+        .await
+}
+
+/// What runs first on an HDR picture, before subtitles and encoding.
+#[derive(Debug, PartialEq)]
+struct HdrPlan {
+    /// A scale down when the source is taller than the output, then
+    /// TONEMAP_CHAIN.
+    filters: String,
+    /// (output height, source height) when a scale is part of `filters` and
+    /// the source height is known: bitmap subtitles shrink by that ratio.
+    shrink: Option<(u32, u32)>,
+}
+
+/// Plan for an HDR source `source_height` tall, with the output height that
+/// the channel or the client asked for. The picture is scaled before it is
+/// tone-mapped, since the cost of tone-mapping follows the pixel count.
+fn hdr_plan(source_height: Option<u32>, max_height: Option<u32>) -> HdrPlan {
+    let cap = max_height.map_or(HDR_MAX_HEIGHT, |h| h.min(HDR_MAX_HEIGHT));
+    let scale_to = match (max_height, source_height) {
+        (None, Some(h)) if h <= cap => None,
+        _ => Some(cap),
+    };
+    match scale_to {
+        Some(to) => HdrPlan {
+            filters: format!("scale=-2:{to},{TONEMAP_CHAIN}"),
+            shrink: source_height.filter(|h| *h != to).map(|h| (to, h)),
+        },
+        None => HdrPlan {
+            filters: TONEMAP_CHAIN.to_string(),
+            shrink: None,
+        },
+    }
+}
+
+/// `overlay` is "[0:v:0][0:N]overlay[vout]". With an HDR plan the picture is
+/// tone-mapped first, so subtitles are drawn on SDR frames, and a subtitle
+/// picture made for the source size shrinks with it.
+fn hdr_overlay(overlay: &str, plan: &HdrPlan) -> String {
+    let Some(rest) = overlay.strip_prefix("[0:v:0]") else {
+        return overlay.to_string();
+    };
+    match (plan.shrink, rest.split_once("overlay")) {
+        (Some((to, from)), Some((sub_pad, tail))) => format!(
+            "[0:v:0]{}[hdr];{sub_pad}scale=iw*{to}/{from}:ih*{to}/{from}[sub];[hdr][sub]overlay{tail}",
+            plan.filters
+        ),
+        _ => format!("[0:v:0]{}[hdr];[hdr]{rest}", plan.filters),
+    }
 }
 
 // ── Track selection ─────────────────────────────────────────────────────────
@@ -634,6 +741,22 @@ pub async fn stream_channel(
         needs_video_transcode = true;
     }
 
+    // #131: an HDR source is tone-mapped to SDR, which also means a
+    // transcode. Without the filters for it, the stream goes out as before.
+    let hdr_source = is_hdr(&streams);
+    let hdr = if hdr_source && tonemap_available().await {
+        let source_height = streams
+            .iter()
+            .find(|s| s.codec_type == "video")
+            .and_then(|s| s.height);
+        Some(hdr_plan(source_height, max_height))
+    } else {
+        None
+    };
+    if hdr.is_some() {
+        needs_video_transcode = true;
+    }
+
     // Detect VAAPI early so we can log it
     let vaapi_available =
         needs_video_transcode && std::path::Path::new("/dev/dri/renderD128").exists();
@@ -770,8 +893,13 @@ pub async fn stream_channel(
     let res_mode = max_height
         .map(|h| format!("{}p", h))
         .unwrap_or_else(|| "native".into());
+    let hdr_mode = match (&hdr, hdr_source) {
+        (Some(_), _) => "tone-mapped",
+        (None, true) => "untouched",
+        (None, false) => "no",
+    };
     info!(
-        "Streaming '{}' for channel '{}': offset={:.1}s, duration={:.0}s, video={}, audio={}, subs={}, res={}",
+        "Streaming '{}' for channel '{}': offset={:.1}s, duration={:.0}s, video={}, audio={}, subs={}, res={}, hdr={}",
         block.primary_media.display_name(),
         channel_id,
         offset,
@@ -780,6 +908,7 @@ pub async fn stream_channel(
         audio_mode,
         sub_mode,
         res_mode,
+        hdr_mode,
     );
 
     let mut args: Vec<String> = vec!["-nostdin".into(), "-loglevel".into(), "error".into()];
@@ -825,12 +954,20 @@ pub async fn stream_channel(
         file_str.to_string(),
     ]);
 
-    // Scale filter: scale=-2:H keeps aspect ratio (width divisible by 2)
-    let scale_filter = max_height.map(|h| format!("scale=-2:{}", h));
+    // Scale filter: scale=-2:H keeps aspect ratio (width divisible by 2).
+    // An HDR plan scales by itself, before it tone-maps.
+    let scale_filter = match hdr {
+        Some(_) => None,
+        None => max_height.map(|h| format!("scale=-2:{}", h)),
+    };
 
     if uses_filter_complex {
         // Bitmap subs or unsafe-path text subs: filter_complex with overlay
         if let Some(SubStrategy::OverlayComplex(ref filter)) = sub_strategy {
+            let filter = &match hdr {
+                Some(ref plan) => hdr_overlay(filter, plan),
+                None => filter.clone(),
+            };
             // With VAAPI: overlay -> [scale] -> format nv12 -> hwupload -> [vout]
             let scale_part = scale_filter
                 .as_deref()
@@ -888,6 +1025,9 @@ pub async fn stream_channel(
             // Filter chain: [setpts+] -> [subs] -> [setpts-] -> [scale] -> nv12 -> hwupload
             let vf_parts: Vec<String> = {
                 let mut parts = Vec::new();
+                if let (Some(plan), false) = (&hdr, uses_filter_complex) {
+                    parts.push(plan.filters.clone());
+                }
                 if let Some(ref pre) = setpts_pre {
                     parts.push(pre.clone());
                 }
@@ -953,8 +1093,11 @@ pub async fn stream_channel(
                 ]);
             }
 
-            // Build -vf chain: [setpts+] -> [subs] -> [setpts-] -> [scale]
+            // Build -vf chain: [hdr] -> [setpts+] -> [subs] -> [setpts-] -> [scale]
             let mut vf_parts: Vec<String> = Vec::new();
+            if let (Some(plan), false) = (&hdr, uses_filter_complex) {
+                vf_parts.push(plan.filters.clone());
+            }
             if let Some(ref pre) = setpts_pre {
                 vf_parts.push(pre.clone());
             }
@@ -1473,6 +1616,8 @@ mod tests {
                 codec_type: "video".into(),
                 codec_name: Some("h264".into()),
                 pix_fmt: None,
+                color_transfer: None,
+                height: None,
                 channels: None,
                 tags: HashMap::new(),
             },
@@ -1481,6 +1626,8 @@ mod tests {
                 codec_type: "audio".into(),
                 codec_name: Some("aac".into()),
                 pix_fmt: None,
+                color_transfer: None,
+                height: None,
                 channels: None,
                 tags: [("language".into(), "eng".into())].into(),
             },
@@ -1489,6 +1636,8 @@ mod tests {
                 codec_type: "audio".into(),
                 codec_name: Some("flac".into()),
                 pix_fmt: None,
+                color_transfer: None,
+                height: None,
                 channels: None,
                 tags: [("language".into(), "jpn".into())].into(),
             },
@@ -1506,6 +1655,8 @@ mod tests {
                 codec_type: "subtitle".into(),
                 codec_name: Some("ass".into()),
                 pix_fmt: None,
+                color_transfer: None,
+                height: None,
                 channels: None,
                 tags: [("language".into(), "eng".into())].into(),
             },
@@ -1514,6 +1665,8 @@ mod tests {
                 codec_type: "subtitle".into(),
                 codec_name: Some("hdmv_pgs_subtitle".into()),
                 pix_fmt: None,
+                color_transfer: None,
+                height: None,
                 channels: None,
                 tags: [("language".into(), "eng".into())].into(),
             },
@@ -1529,6 +1682,8 @@ mod tests {
             codec_type: "subtitle".into(),
             codec_name: Some("hdmv_pgs_subtitle".into()),
             pix_fmt: None,
+            color_transfer: None,
+            height: None,
             channels: None,
             tags: [("language".into(), "eng".into())].into(),
         }];
@@ -1544,6 +1699,8 @@ mod tests {
                 codec_type: "video".into(),
                 codec_name: None,
                 pix_fmt: None,
+                color_transfer: None,
+                height: None,
                 channels: None,
                 tags: HashMap::new(),
             },
@@ -1552,6 +1709,8 @@ mod tests {
                 codec_type: "audio".into(),
                 codec_name: None,
                 pix_fmt: None,
+                color_transfer: None,
+                height: None,
                 channels: None,
                 tags: HashMap::new(),
             },
@@ -1560,6 +1719,8 @@ mod tests {
                 codec_type: "subtitle".into(),
                 codec_name: Some("ass".into()),
                 pix_fmt: None,
+                color_transfer: None,
+                height: None,
                 channels: None,
                 tags: [("language".into(), "eng".into())].into(),
             },
@@ -1568,6 +1729,8 @@ mod tests {
                 codec_type: "subtitle".into(),
                 codec_name: Some("ass".into()),
                 pix_fmt: None,
+                color_transfer: None,
+                height: None,
                 channels: None,
                 tags: [("language".into(), "jpn".into())].into(),
             },
@@ -1584,6 +1747,8 @@ mod tests {
                 codec_type: "video".into(),
                 codec_name: Some("h264".into()),
                 pix_fmt: Some("yuv420p".into()),
+                color_transfer: None,
+                height: None,
                 channels: None,
                 tags: HashMap::new(),
             },
@@ -1592,6 +1757,8 @@ mod tests {
                 codec_type: "audio".into(),
                 codec_name: Some("aac".into()),
                 pix_fmt: None,
+                color_transfer: None,
+                height: None,
                 channels: None,
                 tags: HashMap::new(),
             },
@@ -1607,6 +1774,8 @@ mod tests {
                 codec_type: "video".into(),
                 codec_name: Some("h264".into()),
                 pix_fmt: Some("yuv420p10le".into()),
+                color_transfer: None,
+                height: None,
                 channels: None,
                 tags: HashMap::new(),
             },
@@ -1615,6 +1784,8 @@ mod tests {
                 codec_type: "audio".into(),
                 codec_name: Some("flac".into()),
                 pix_fmt: None,
+                color_transfer: None,
+                height: None,
                 channels: None,
                 tags: HashMap::new(),
             },
@@ -1633,6 +1804,8 @@ mod tests {
                 codec_type: "video".into(),
                 codec_name: Some("h264".into()),
                 pix_fmt: Some("yuv420p".into()),
+                color_transfer: None,
+                height: None,
                 channels: None,
                 tags: HashMap::new(),
             },
@@ -1641,6 +1814,8 @@ mod tests {
                 codec_type: "audio".into(),
                 codec_name: Some("aac".into()),
                 pix_fmt: None,
+                color_transfer: None,
+                height: None,
                 channels: Some(6),
                 tags: HashMap::new(),
             },
@@ -1657,6 +1832,8 @@ mod tests {
                 codec_type: "video".into(),
                 codec_name: Some("h264".into()),
                 pix_fmt: Some("yuv420p".into()),
+                color_transfer: None,
+                height: None,
                 channels: None,
                 tags: HashMap::new(),
             },
@@ -1665,10 +1842,90 @@ mod tests {
                 codec_type: "audio".into(),
                 codec_name: Some("aac".into()),
                 pix_fmt: None,
+                color_transfer: None,
+                height: None,
                 channels: Some(2),
                 tags: HashMap::new(),
             },
         ];
         assert_eq!(analyze_transcode_needs(&streams), (false, false));
+    }
+
+    fn video_stream(transfer: Option<&str>, height: Option<u32>) -> ProbeStream {
+        ProbeStream {
+            index: 0,
+            codec_type: "video".into(),
+            codec_name: Some("hevc".into()),
+            pix_fmt: Some("yuv420p10le".into()),
+            color_transfer: transfer.map(str::to_string),
+            height,
+            channels: None,
+            tags: HashMap::new(),
+        }
+    }
+
+    #[test]
+    fn test_hdr_is_read_from_the_video_transfer() {
+        // #131: PQ and HLG are HDR; 10-bit SDR and untagged video are not.
+        assert!(is_hdr(&[video_stream(Some("smpte2084"), Some(2160))]));
+        assert!(is_hdr(&[video_stream(Some("arib-std-b67"), Some(1080))]));
+        assert!(!is_hdr(&[video_stream(Some("bt709"), Some(1080))]));
+        assert!(!is_hdr(&[video_stream(None, Some(1080))]));
+        assert!(!is_hdr(&[]));
+    }
+
+    #[test]
+    fn test_hdr_plan_scales_before_it_tone_maps() {
+        // 2160p with no requested height: capped at 1080p, scale first.
+        let plan = hdr_plan(Some(2160), None);
+        assert_eq!(plan.filters, format!("scale=-2:1080,{TONEMAP_CHAIN}"));
+        assert_eq!(plan.shrink, Some((1080, 2160)));
+        // Already small enough: tone-map only.
+        let plan = hdr_plan(Some(1080), None);
+        assert_eq!(plan.filters, TONEMAP_CHAIN);
+        assert_eq!(plan.shrink, None);
+        // A requested height below the cap wins; one above it does not.
+        assert!(hdr_plan(Some(2160), Some(720))
+            .filters
+            .starts_with("scale=-2:720,"));
+        assert!(hdr_plan(Some(2160), Some(2160))
+            .filters
+            .starts_with("scale=-2:1080,"));
+        // Unknown source height: scale to be safe, nothing to shrink by.
+        let plan = hdr_plan(None, None);
+        assert!(plan.filters.starts_with("scale=-2:1080,"));
+        assert_eq!(plan.shrink, None);
+    }
+
+    #[test]
+    fn test_hdr_overlay_tone_maps_under_the_subtitles() {
+        let overlay = "[0:v:0][0:4]overlay[vout]";
+        let shrunk = hdr_overlay(overlay, &hdr_plan(Some(2160), None));
+        assert_eq!(
+            shrunk,
+            format!(
+                "[0:v:0]scale=-2:1080,{TONEMAP_CHAIN}[hdr];\
+                 [0:4]scale=iw*1080/2160:ih*1080/2160[sub];[hdr][sub]overlay[vout]"
+            )
+        );
+        let same_size = hdr_overlay(overlay, &hdr_plan(Some(1080), None));
+        assert_eq!(
+            same_size,
+            format!("[0:v:0]{TONEMAP_CHAIN}[hdr];[hdr][0:4]overlay[vout]")
+        );
+    }
+
+    #[test]
+    fn test_filter_listing_needs_every_named_filter() {
+        let listing = " .S tonemap           V->V       Conversion to/from different dynamic ranges.\n \
+                       .. tonemap_vaapi     V->V       VAAPI VPP for tone-mapping\n \
+                       .S zscale            V->V       Apply resizing, colorspace and bit depth conversion.\n";
+        assert!(lists_filters(listing, &["zscale", "tonemap"]));
+        assert!(!lists_filters(listing, &["zscale", "libplacebo"]));
+        // A longer name that starts with the wanted one is another filter.
+        assert!(!lists_filters(
+            " .. tonemap_vaapi     V->V       VAAPI VPP for tone-mapping\n",
+            &["tonemap"]
+        ));
     }
 }

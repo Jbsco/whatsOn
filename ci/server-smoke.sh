@@ -56,6 +56,24 @@ ffmpeg -v error -f lavfi -i "testsrc2=duration=120:size=320x240:rate=1" \
     -f lavfi -i "sine=frequency=330:duration=120" \
     -c:v libx264 -preset ultrafast -pix_fmt yuv420p -c:a aac -shortest \
     "$T/slow/Slow Card.mkv" < /dev/null
+# #131: an HDR10 program, when this ffmpeg can make one (libx265) and can
+# tone-map it (zscale).
+HDR=""
+encoders="$(ffmpeg -hide_banner -encoders 2>/dev/null || true)"
+filters="$(ffmpeg -hide_banner -filters 2>/dev/null || true)"
+case "$encoders" in *" libx265 "*)
+    case "$filters" in *" zscale "*) HDR=1 ;; esac ;;
+esac
+if [ -n "$HDR" ]; then
+    mkdir -p "$T/hdr"
+    ffmpeg -v error -f lavfi -i "smptehdbars=duration=60:size=640x360:rate=10" \
+        -f lavfi -i "sine=frequency=330:duration=60" \
+        -vf "zscale=tin=bt709:pin=bt709:min=bt709:rin=tv:t=smpte2084:p=bt2020:m=bt2020nc:r=tv:npl=203,format=yuv420p10le" \
+        -c:v libx265 -preset ultrafast \
+        -x265-params "log-level=error:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc" \
+        -color_primaries bt2020 -color_trc smpte2084 -colorspace bt2020nc -c:a aac -shortest \
+        "$T/hdr/HDR Card.mkv" < /dev/null
+fi
 cat > "$T/channels.yaml" <<EOF
 channels:
   - id: "smoke"
@@ -76,6 +94,21 @@ channels:
     media_sources:
       - path: "$T/slow"
         recursive: true
+EOF
+if [ -n "$HDR" ]; then
+    cat >> "$T/channels.yaml" <<EOF
+  - id: "hdr"
+    name: "HDR"
+    template:
+      type: marathon
+      block_duration: "auto"
+      order: listed
+    media_sources:
+      - path: "$T/hdr"
+        recursive: true
+EOF
+fi
+cat >> "$T/channels.yaml" <<EOF
 app:
   database_path: "$T/state/whatson.db"
   time_sync: false
@@ -107,7 +140,9 @@ step "start the server"
 start_server
 cat "$T/health.json"; echo
 grep -q '"status":"ok"' "$T/health.json" || fail "health status"
-grep -q '"library_items":2[,}]' "$T/health.json" || fail "expected two library items"
+items=2
+[ -n "$HDR" ] && items=3
+grep -q "\"library_items\":$items[,}]" "$T/health.json" || fail "expected $items library items"
 
 step "web root and API"
 curl -fs -m 10 -o "$T/index.out" "$BASE/" || fail "GET /"
@@ -130,6 +165,23 @@ echo "status $code, $bytes bytes in up to 20 s"
 [ "$bytes" -gt 20000 ] || fail "stream too short"
 ffprobe -v error -show_entries stream=codec_type -of csv=p=0 "$T/stream.mp4" | grep -q video \
     || fail "stream has no video track"
+
+# #131: an HDR picture reaches a browser tone-mapped. Untouched, the red bar
+# of this test card comes out brown, near 117 68 45.
+if [ -n "$HDR" ]; then
+    step "HDR10 program is tone-mapped"
+    curl -s -m 10 -o "$T/hdr.mp4" "$BASE/api/stream/hdr" || true
+    rgb="$(ffmpeg -v error -i "$T/hdr.mp4" -vf "crop=8:8:453:86,scale=1:1" -frames:v 1 \
+        -f rawvideo -pix_fmt rgb24 - < /dev/null | od -An -tu1 | tr -s ' ' | sed 's/^ //')"
+    echo "red bar comes out as: $rgb"
+    # shellcheck disable=SC2086
+    set -- $rgb
+    [ "${1:-0}" -ge 150 ] && [ "${2:-255}" -le 60 ] && [ "${3:-255}" -le 60 ] \
+        || fail "HDR red bar is not red"
+else
+    echo
+    echo "(no HDR check: this ffmpeg lacks libx265 or zscale)"
+fi
 
 step "direct play, byte range"
 code="$(curl -s -m 10 -r 0-65535 -o "$T/raw.bin" -w '%{http_code}' "$BASE/api/raw/smoke" || true)"
