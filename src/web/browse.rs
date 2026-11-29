@@ -180,8 +180,8 @@ pub async fn browse(
             });
         }
     }
-    dirs.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
-    media.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    dirs.sort_by_key(|a| a.name.to_lowercase());
+    media.sort_by_key(|a| a.name.to_lowercase());
     let mut entries = dirs;
     entries.extend(media);
 
