@@ -327,15 +327,25 @@ impl Asked {
             hardware_most: hardware_most.unwrap_or(HARDWARE_MOST).min(MOST_STREAMS),
         }
     }
+
+    /// What is asked when no number of streams is set: as many as the
+    /// built-in slots allow.
+    pub fn unset(hardware_most: Option<u32>) -> Self {
+        Self::new(DEFAULT_SLOTS.total as u32, hardware_most)
+    }
+
+    /// What the configuration asks, with or without a number of streams.
+    pub fn of(settings: Option<&crate::core::config::TranscodeSettings>) -> Self {
+        Self::from_settings(settings)
+            .unwrap_or_else(|| Self::unset(settings.and_then(|t| t.hardware_most)))
+    }
 }
 
 /// Slots to run with: a stored result when it answers what is asked with
 /// this ffmpeg and found at least one slot, and the built-in slots otherwise.
-pub fn slots_for(asked: Option<&Asked>, stored: Option<&CapacityReport>, ffmpeg: &str) -> Slots {
-    match (asked, stored) {
-        (Some(asked), Some(report)) if report.answers(asked, ffmpeg) && report.slots.total > 0 => {
-            report.slots
-        }
+pub fn slots_for(asked: &Asked, stored: Option<&CapacityReport>, ffmpeg: &str) -> Slots {
+    match stored {
+        Some(report) if report.answers(asked, ffmpeg) && report.slots.total > 0 => report.slots,
         _ => DEFAULT_SLOTS,
     }
 }
@@ -608,28 +618,31 @@ pub async fn test_and_apply(state: &AppState, asked: Asked) -> Option<CapacityRe
 }
 
 /// At startup: use a stored result that still answers the setting, and run
-/// the self-test in the background when the setting has none yet.
+/// the self-test in the background when a set number of streams has none
+/// yet. With no number set, no test starts.
 pub async fn start(state: &AppState) {
-    let asked = Asked::from_settings(state.config.app.transcode.as_ref());
+    let settings = state.config.app.transcode.as_ref();
+    let configured = Asked::from_settings(settings);
+    let asked = Asked::of(settings);
     let ffmpeg = ffmpeg_version().await;
     let stored = match report_file(&state.config.app.resolved_database_path()) {
         Some(path) => load_report(&path).await,
         None => None,
     };
-    let slots = slots_for(asked.as_ref(), stored.as_ref(), &ffmpeg);
+    let slots = slots_for(&asked, stored.as_ref(), &ffmpeg);
     state.transcode.resize(slots);
     info!(
         "Transcode slots: {} hardware, {} software, {} in all",
         slots.hardware, slots.software, slots.total
     );
-    let Some(asked) = asked else {
-        return;
-    };
     if stored
         .as_ref()
         .is_some_and(|report| report.answers(&asked, &ffmpeg))
     {
         *state.capacity_report.write().await = stored;
+        return;
+    }
+    if configured.is_none() {
         return;
     }
     let state = state.clone();
@@ -692,11 +705,10 @@ pub async fn post_selftest(
         return Err(StatusCode::CONFLICT);
     }
     let settings = state.config.app.transcode.as_ref();
-    let streams = request
-        .streams
-        .or(settings.and_then(|t| t.streams))
-        .unwrap_or(DEFAULT_SLOTS.total as u32);
-    let asked = Asked::new(streams, settings.and_then(|t| t.hardware_most));
+    let asked = match request.streams {
+        Some(streams) => Asked::new(streams, settings.and_then(|t| t.hardware_most)),
+        None => Asked::of(settings),
+    };
     test_and_apply(&state, asked)
         .await
         .map(Json)
@@ -853,6 +865,55 @@ mod tests {
     }
 
     #[test]
+    fn test_no_number_of_streams_asks_for_the_built_in_number() {
+        // #336
+        use crate::core::config::TranscodeSettings;
+        let built_in = Asked {
+            streams: DEFAULT_SLOTS.total as u32,
+            hardware_most: HARDWARE_MOST,
+        };
+        assert_eq!(Asked::of(None), built_in);
+        let sharing_only = TranscodeSettings {
+            share_channel_encodes: true,
+            ..Default::default()
+        };
+        assert_eq!(Asked::of(Some(&sharing_only)), built_in);
+        let limited = TranscodeSettings {
+            hardware_most: Some(1),
+            ..Default::default()
+        };
+        assert_eq!(Asked::of(Some(&limited)).hardware_most, 1);
+        let set = TranscodeSettings {
+            streams: Some(3),
+            ..Default::default()
+        };
+        assert_eq!(Asked::of(Some(&set)), Asked::new(3, None));
+
+        // A result of a test for the built-in number is used with no number set.
+        let report = CapacityReport {
+            wanted: built_in.streams,
+            hardware_most: built_in.hardware_most,
+            slots: Slots {
+                hardware: 2,
+                software: 5,
+                total: 5,
+            },
+            enough: true,
+            summary: String::new(),
+            ffmpeg: "ffmpeg version n9".into(),
+            tested_at: String::new(),
+        };
+        assert_eq!(
+            slots_for(&Asked::of(None), Some(&report), "ffmpeg version n9"),
+            report.slots
+        );
+        assert_eq!(
+            slots_for(&Asked::of(Some(&set)), Some(&report), "ffmpeg version n9"),
+            DEFAULT_SLOTS
+        );
+    }
+
+    #[test]
     fn test_stored_result_is_used_only_for_what_it_measured() {
         let report = CapacityReport {
             wanted: 4,
@@ -869,24 +930,18 @@ mod tests {
         };
         let stored = Some(&report);
         let same = Asked::new(4, Some(3));
-        assert_eq!(
-            slots_for(Some(&same), stored, "ffmpeg version n9"),
-            report.slots
-        );
+        assert_eq!(slots_for(&same, stored, "ffmpeg version n9"), report.slots);
         // Another number wanted, another hardware most, another ffmpeg, or
-        // no setting: built-in slots.
+        // no number set: built-in slots.
         for (asked, ffmpeg) in [
-            (Some(Asked::new(5, Some(3))), "ffmpeg version n9"),
-            (Some(Asked::new(4, Some(2))), "ffmpeg version n9"),
-            (Some(same), "ffmpeg version n10"),
-            (None, "ffmpeg version n9"),
+            (Asked::new(5, Some(3)), "ffmpeg version n9"),
+            (Asked::new(4, Some(2)), "ffmpeg version n9"),
+            (same, "ffmpeg version n10"),
+            (Asked::of(None), "ffmpeg version n9"),
         ] {
-            assert_eq!(slots_for(asked.as_ref(), stored, ffmpeg), DEFAULT_SLOTS);
+            assert_eq!(slots_for(&asked, stored, ffmpeg), DEFAULT_SLOTS);
         }
-        assert_eq!(
-            slots_for(Some(&same), None, "ffmpeg version n9"),
-            DEFAULT_SLOTS
-        );
+        assert_eq!(slots_for(&same, None, "ffmpeg version n9"), DEFAULT_SLOTS);
     }
 
     #[test]

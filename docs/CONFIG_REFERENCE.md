@@ -486,8 +486,8 @@ app:
     share_channel_encodes: true  # Optional: one encode for a channel's viewers
 ```
 
-Without `transcode`, the server runs at most 2 encodes on its hardware
-encoder and 3 on its CPU.
+Without `streams`, the server runs at most 2 encodes on its hardware
+encoder and 3 on its CPU, and it starts no test by itself.
 
 With `streams` set, the server tests itself. It makes one 1080p test clip
 and encodes it several times at once with the encoders that streams use:
@@ -508,7 +508,9 @@ whatson --config /etc/whatson/channels.yaml --self-test
 
 That prints the result, keeps it, and exits 1 when the machine cannot run
 that many streams. `--self-test 6` tests for 6 whatever the config says. The
-Config page shows the last result and has a "Test now" button.
+Config page shows the last result and has a "Test now" button. Without
+`streams`, that button tests for 5 streams, and its result is used from then
+on, restarts included.
 
 Streams with burned-in subtitles always use the CPU, so the software limit
 is also the most such streams at once. Streams that are copied without
