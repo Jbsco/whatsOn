@@ -66,7 +66,10 @@ case "$encoders" in *" libx265 "*)
 esac
 if [ -n "$HDR" ]; then
     mkdir -p "$T/hdr"
-    ffmpeg -v error -f lavfi -i "smptehdbars=duration=60:size=640x360:rate=10" \
+    # 25 frames a second, not 10: the transcode's first fragment ends at its
+    # second key frame, 250 frames in with libx264. At 25 fps that is inside
+    # the 10 s that the server sends at once; at 10 fps it took up to 14 s.
+    ffmpeg -v error -f lavfi -i "smptehdbars=duration=60:size=640x360:rate=25" \
         -f lavfi -i "sine=frequency=330:duration=60" \
         -vf "zscale=tin=bt709:pin=bt709:min=bt709:rin=tv:t=smpte2084:p=bt2020:m=bt2020nc:r=tv:npl=203,format=yuv420p10le" \
         -c:v libx265 -preset ultrafast \
@@ -170,9 +173,19 @@ ffprobe -v error -show_entries stream=codec_type -of csv=p=0 "$T/stream.mp4" | g
 # of this test card comes out brown, near 117 68 45.
 if [ -n "$HDR" ]; then
     step "HDR10 program is tone-mapped"
-    curl -s -m 10 -o "$T/hdr.mp4" "$BASE/api/stream/hdr" || true
-    rgb="$(ffmpeg -v error -i "$T/hdr.mp4" -vf "crop=8:8:453:86,scale=1:1" -frames:v 1 \
-        -f rawvideo -pix_fmt rgb24 - < /dev/null | od -An -tu1 | tr -s ' ' | sed 's/^ //')"
+    # A fetch that lands in a program's last moments gets no picture, so a
+    # second one follows.
+    rgb=""
+    for _ in 1 2; do
+        curl -s -m 10 -o "$T/hdr.mp4" "$BASE/api/stream/hdr" || true
+        rgb="$( (ffmpeg -v error -i "$T/hdr.mp4" -vf "crop=8:8:453:86,scale=1:1" -frames:v 1 \
+            -f rawvideo -pix_fmt rgb24 - < /dev/null 2> /dev/null || true) \
+            | od -An -tu1 | tr -s ' ' | sed 's/^ //')"
+        [ -n "$rgb" ] && break
+        echo "no picture in $(size_of "$T/hdr.mp4") bytes, fetching again"
+        sleep 2
+    done
+    [ -n "$rgb" ] || fail "HDR stream has no picture"
     echo "red bar comes out as: $rgb"
     # shellcheck disable=SC2086
     set -- $rgb
