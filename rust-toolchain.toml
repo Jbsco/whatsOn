@@ -8,5 +8,11 @@
 channel = "1.100.1"
 components = ["rustfmt", "clippy"]
 # wasm32 for the browser client, windows-msvc for the Windows client that
-# packaging/build-clients.sh cross-builds.
-targets = ["wasm32-unknown-unknown", "x86_64-pc-windows-msvc"]
+# packaging/build-clients.sh cross-builds, and both Apple targets for the
+# type-check in ci/check.sh.
+targets = [
+    "wasm32-unknown-unknown",
+    "x86_64-pc-windows-msvc",
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+]
