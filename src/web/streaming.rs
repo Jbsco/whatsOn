@@ -421,6 +421,13 @@ fn is_bitmap_subtitle(codec: &str) -> bool {
     matches!(codec, "hdmv_pgs_subtitle" | "dvd_subtitle" | "dvbsub")
 }
 
+/// The `-vf` chain for a transcode. None when a complex filtergraph already
+/// feeds the video stream and has every filter in it: ffmpeg refuses both
+/// kinds for one stream (#344).
+fn simple_video_filters(uses_filter_complex: bool, parts: Vec<String>) -> Option<String> {
+    (!uses_filter_complex && !parts.is_empty()).then(|| parts.join(","))
+}
+
 /// Parse a resolution string like "720p" or "480p" into a pixel height.
 /// Returns None for unrecognized formats (no scaling applied).
 fn parse_resolution(res: &str) -> Option<u32> {
@@ -1056,12 +1063,13 @@ pub async fn stream_channel(
     // independently and expects original timestamps. Fix: shift PTS up by
     // the seek offset before the subtitle filter, then shift back down after.
     // This gives libass the correct timestamps to match subtitle events.
-    let setpts_pre = if has_subs {
+    let text_subs = matches!(&sub_strategy, Some(SubStrategy::TextFilter(_)));
+    let setpts_pre = if text_subs {
         Some(format!("setpts=PTS+{}/TB", offset_str))
     } else {
         None
     };
-    let setpts_post = if has_subs {
+    let setpts_post = if text_subs {
         Some(format!("setpts=PTS-{}/TB", offset_str))
     } else {
         None
@@ -1092,7 +1100,9 @@ pub async fn stream_channel(
                 parts.push("hwupload".into());
                 parts
             };
-            args.extend_from_slice(&["-vf".into(), vf_parts.join(",")]);
+            if let Some(chain) = simple_video_filters(uses_filter_complex, vf_parts) {
+                args.extend_from_slice(&["-vf".into(), chain]);
+            }
             if is_queue {
                 // #105: queue sessions must OUTRUN realtime sustainably —
                 // CQP spiked past what VAAPI encodes at >1x on complex
@@ -1158,8 +1168,8 @@ pub async fn stream_channel(
             if let Some(ref sf) = scale_filter {
                 vf_parts.push(sf.clone());
             }
-            if !vf_parts.is_empty() {
-                args.extend_from_slice(&["-vf".into(), vf_parts.join(",")]);
+            if let Some(chain) = simple_video_filters(uses_filter_complex, vf_parts) {
+                args.extend_from_slice(&["-vf".into(), chain]);
             }
         }
     } else {
@@ -1620,6 +1630,18 @@ mod tests {
         assert!(stale_bundle(Some("v0.9.9"), "v1.0.0"));
         assert!(stale_bundle(Some("v1.0.0-1-gabcdef01"), "v1.0.0"));
         assert!(stale_bundle(Some(""), "v1.0.0"));
+    }
+
+    #[test]
+    fn test_no_simple_filters_beside_a_complex_graph() {
+        // #344
+        let parts = || vec!["scale=-2:480".to_string(), "format=nv12".to_string()];
+        assert_eq!(
+            simple_video_filters(false, parts()).as_deref(),
+            Some("scale=-2:480,format=nv12")
+        );
+        assert_eq!(simple_video_filters(true, parts()), None);
+        assert_eq!(simple_video_filters(false, Vec::new()), None);
     }
 
     #[test]
