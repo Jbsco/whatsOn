@@ -153,6 +153,22 @@ pub fn TranscodeSettingsCard(cfg: Signal<Option<AppConfig>>) -> Element {
                 }
             }
             div {
+                class: "cc-row",
+                label {
+                    class: "builder-weather-switch",
+                    title: "Viewers of one channel watch the same program at the same moment, so one encode can serve them all and take one encoder slot. A viewer who picks another audio track, other subtitles or another height still gets an encode of their own. The queue is never shared.",
+                    input {
+                        r#type: "checkbox",
+                        checked: settings.share_channel_encodes,
+                        onchange: move |e| {
+                            let on = e.checked();
+                            update(cfg, |t| t.share_channel_encodes = on);
+                        },
+                    }
+                    " One encode for all viewers of a channel"
+                }
+            }
+            div {
                 class: if short { "builder-preview builder-weather-problem" } else { "builder-preview" },
                 "{now}"
             }
