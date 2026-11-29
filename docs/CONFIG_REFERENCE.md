@@ -288,7 +288,8 @@ media_sources:
       - "*.flac"               # Lossless audio
       - "*.ogg"                # Ogg Vorbis
     exclude:                    # Optional: per-channel path narrowing
-      - "Franchise Reboot"
+      - "Franchise Reboot"      # text found anywhere in a path
+      - "Reboot*S01E0?"         # or a pattern: * any run, ? one character
 ```
 
 `path` accepts three forms:
@@ -302,7 +303,14 @@ media_sources:
 
 `exclude` removes any file whose full path contains one of the strings
 (case-insensitive) from this channel's view only; the file stays indexed
-for other channels and the queue.
+for other channels and the queue. An entry with `*` or `?` in it is a
+pattern found anywhere in the path: `*` stands for any run of characters
+and `?` for exactly one. So `"Reboot*S01E0?"` takes episodes 1 to 9 of a
+reboot's first season off the channel and leaves its other seasons.
+
+In the Channel Builder each source is a row with its path, a Subfolders
+switch for `recursive`, and its excludes, one a line. `patterns` is not
+shown there and is kept as written.
 
 ### Commercial and Bump Configuration
 
