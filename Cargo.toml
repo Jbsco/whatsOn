@@ -125,6 +125,9 @@ futures = "0.3"
 
 [features]
 default = []
+# dx builds the browser client with this feature. Declared here so that
+# Cargo.lock covers what it pulls in.
+web = ["dioxus/web"]
 desktop = ["dioxus/desktop", "dep:png", "dep:openssl-sys"]
 native-player = ["dep:windows-sys"]
 # Embedded native player: video rendered by libmpv into a GL widget inside the
