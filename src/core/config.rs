@@ -65,6 +65,25 @@ pub struct AppSettings {
     /// contacts no weather service.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub weather: Option<WeatherSettings>,
+    /// How many transcoded streams this server should carry (#324). Absent,
+    /// the built-in encoder slots apply.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transcode: Option<TranscodeSettings>,
+}
+
+/// What an operator asks of the transcoder (#324).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TranscodeSettings {
+    /// Transcoded streams wanted at once. The server tests itself for this
+    /// number and sizes its encoder slots from what it measures.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub streams: Option<u32>,
+    /// Most encodes the self-test tries on the hardware encoder at once.
+    /// Absent, 2: some GPU drivers fail or crash past their session limit,
+    /// so going higher is for an operator to decide.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hardware_most: Option<u32>,
 }
 
 /// Where and how the guide page's weather is read (#305).
@@ -210,6 +229,7 @@ impl Default for AppSettings {
             queue_subtitle_language: None,
             management_networks: Vec::new(),
             weather: None,
+            transcode: None,
         }
     }
 }
