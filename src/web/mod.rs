@@ -14,6 +14,7 @@ pub mod config_api;
 pub mod handlers;
 pub mod library_search;
 pub mod queue;
+pub mod sessions;
 pub mod shared_encode;
 pub mod streaming;
 pub mod weather_api;
@@ -102,6 +103,7 @@ fn create_router(state: AppState) -> Router {
             axum::routing::post(capacity::post_selftest),
         )
         .route("/api/weather/places", get(weather_api::find_places))
+        .route("/api/sessions", axum::routing::post(sessions::open_session))
         .route("/api/queue", axum::routing::post(queue::enqueue))
         .route(
             "/api/queue/files",
@@ -139,6 +141,7 @@ fn create_router(state: AppState) -> Router {
         .route("/api/library", get(queue::list_library))
         .route("/api/browse", get(browse::browse))
         .route("/api/queue", get(queue::get_queue))
+        .route("/api/sessions", get(sessions::list_sessions))
         // #105: client-side player diagnostics -> journal (watch surface;
         // it must work for any viewer whose player needs to narrate)
         .route("/api/queue/diag", axum::routing::post(queue::diag))

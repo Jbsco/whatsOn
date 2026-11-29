@@ -226,6 +226,24 @@ echo "$(size_of "$T/queue.mp4") bytes, $keys key frames, $bad invalid NAL lines"
 [ "$keys" -ge 1 ] || fail "queue stream has no key frame"
 [ "$bad" = 0 ] || fail "queue stream does not decode"
 
+# #120: a client's session has a queue of its own. An item put there shows in
+# that session and not in the queue that everyone shares.
+step "a client's session has its own queue"
+before="$(curl -fs -m 10 "$BASE/api/queue" | grep -o '"uid":[0-9]*' | wc -l | tr -d ' ')"
+curl -fs -m 10 -X POST -H 'Content-Type: application/json' \
+    -d '{"client":"smoke-client-1","nickname":"Smoke"}' "$BASE/api/sessions" > "$T/sessions.json" \
+    || fail "open a session"
+grep -q "Smoke's queue" "$T/sessions.json" || fail "the new session is not listed"
+curl -fs -m 10 -X POST -H 'Content-Type: application/json' -d "{\"media_id\":\"$id\"}" \
+    "$BASE/api/queue?session=smoke-client-1" > /dev/null || fail "enqueue into a session"
+own="$(curl -fs -m 10 "$BASE/api/queue?session=smoke-client-1" | grep -o '"uid":[0-9]*' | wc -l | tr -d ' ')"
+after="$(curl -fs -m 10 "$BASE/api/queue" | grep -o '"uid":[0-9]*' | wc -l | tr -d ' ')"
+echo "items: 1 expected in the session, got $own; the shared queue had $before and has $after"
+[ "$own" = 1 ] || fail "the session's queue does not hold its item"
+[ "$after" = "$before" ] || fail "the shared queue changed"
+code="$(curl -s -m 10 -o /dev/null -w '%{http_code}' "$BASE/api/queue?session=nobody-here-1")"
+[ "$code" = 404 ] || fail "an unknown session answered $code"
+
 # #115: the queue is saved at every change and comes back paused.
 step "queue survives a restart"
 uid="$(curl -fs -m 10 "$BASE/api/queue" | grep -o '"uid":[0-9]*' | sed -n 1p | cut -d: -f2)"
