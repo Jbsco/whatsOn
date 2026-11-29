@@ -200,8 +200,9 @@ directory with an atomic symlink flip (see `docs/DEPLOYMENT.md`).
 Errors flow through a single `WhatsOnError` enum. The runtime is tokio;
 long-running work (executor, indexing, streaming child processes) lives in
 tasks, and ffmpeg children are always reaped. The gate is `ci/check.sh`:
-formatting, clippy with warnings denied, the unit test suite, and the WASM
-build; CI runs the identical script plus release builds of both clients.
+formatting, clippy with warnings denied, the unit test suite, a type-check
+for both Apple targets, and the WASM build; CI runs the identical script
+plus release builds of both clients.
 
 ## Design principles
 

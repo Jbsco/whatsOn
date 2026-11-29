@@ -22,6 +22,22 @@ cargo clippy --all-targets -- -D warnings
 step "cargo test"
 cargo test
 
+# macOS gate (#310). Nobody on the project has a Mac, so this type-check is
+# what keeps `cfg(target_os = "macos")` code compiling between reports. Build
+# scripts that compile C get a stand-in compiler: Linux has none for Apple
+# targets, and a type-check links nothing.
+if [ "$(uname -s)" != Darwin ]; then
+    export CC_aarch64_apple_darwin="$PWD/ci/stand-in-cc.sh"
+    export CC_x86_64_apple_darwin="$PWD/ci/stand-in-cc.sh"
+fi
+APPLE=(--target aarch64-apple-darwin --target x86_64-apple-darwin)
+
+step "cargo check (Apple targets, server)"
+cargo check "${APPLE[@]}" --bin whatson
+
+step "cargo check (Apple targets, desktop client)"
+cargo check "${APPLE[@]}" --bin whatson-desktop --features desktop,native-player
+
 # Wasm gate. MUST pin --bin whatson-web: the default `whatson` bin imports
 # server-only modules and can never compile for wasm32, so a bare
 # `dx build --platform web` fails even on a healthy tree.

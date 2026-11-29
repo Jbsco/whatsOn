@@ -8,9 +8,10 @@ The gate is one script, identical locally and in CI:
 bash ci/check.sh
 ```
 
-It runs formatting, clippy with warnings denied, the test suite, and the
-WASM build. Green locally means green in CI by construction; run it before
-pushing. The toolchain is pinned by `rust-toolchain.toml` (rustup resolves
+It runs formatting, clippy with warnings denied, the test suite, a
+type-check of the server and the desktop client for both Apple targets, and
+the WASM build. Green locally means green in CI by construction; run it
+before pushing. The toolchain is pinned by `rust-toolchain.toml` (rustup resolves
 it automatically), and `dx` (the Dioxus CLI) is needed for the WASM gate.
 
 Player code paths have their own builds beyond the default gate:
