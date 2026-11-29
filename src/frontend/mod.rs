@@ -1965,46 +1965,69 @@ pub fn Config() -> Element {
     use crate::core::types::ChannelId;
 
     let mut cfg = use_signal(|| Option::<CoreConfig>::None);
+    // #316: the configuration as the server has it saved. Edits are measured
+    // against it, and Discard goes back to it.
+    let mut baseline = use_signal(|| Option::<CoreConfig>::None);
+    // #316: the saved file differs from what the server runs.
+    let mut pending = use_signal(|| false);
+    let mut busy = use_signal(|| false);
     let mut status = use_signal(String::new);
     let mut issues = use_signal(Vec::<String>::new);
     let mut preview = use_signal(String::new);
     let mut preview_slug = use_signal(String::new);
-    let mut confirm_apply = use_signal(|| false);
     // #63: the app-level draft — edits mirror into it (effect below), and a
-    // remount picks it up instead of refetching, so navigating away (e.g.
-    // to stop the stream that blocks Apply) never loses work.
+    // remount picks it up instead of the saved file, so navigating away
+    // never loses work.
     let mut draft = use_context::<Signal<ConfigDraft>>();
+    let draft_at_mount = use_hook(|| draft.peek().0.clone());
 
-    use_future(move || async move {
-        if let Some(d) = draft.peek().0.clone() {
-            cfg.set(Some(d));
+    use_future(move || {
+        let draft_at_mount = draft_at_mount.clone();
+        async move {
+            // #208: a short retry so a load that lands in a service-restart
+            // window (an apply from another page, a deploy) recovers by
+            // itself instead of stranding the page on a one-shot failure.
+            let mut last_err = String::new();
+            for attempt in 0..4 {
+                if attempt > 0 {
+                    platform::sleep_secs(2).await;
+                }
+                match api::get_saved_config().await {
+                    Ok((saved, waiting)) => {
+                        pending.set(waiting);
+                        cfg.set(Some(draft_at_mount.unwrap_or_else(|| saved.clone())));
+                        baseline.set(Some(saved));
+                        return;
+                    }
+                    Err(e) => last_err = e.to_string(),
+                }
+            }
+            status.set(format!("Failed to load config: {}", last_err));
+        }
+    });
+
+    let dirty = use_memo(move || config_differs(cfg.read().as_ref(), baseline.read().as_ref()));
+
+    // Mirror edits into the app-level draft (cfg is page-local state). Before
+    // the saved file has loaded there is nothing to compare, so the draft
+    // from an earlier visit is left alone.
+    use_effect(move || {
+        if baseline.read().is_none() {
             return;
         }
-        // #208: a short retry so a load that lands in a service-restart
-        // window (an apply from another page, a deploy) recovers on its
-        // own instead of stranding the page on a one-shot failure.
-        let mut last_err = String::new();
-        for attempt in 0..4 {
-            if attempt > 0 {
-                platform::sleep_secs(2).await;
-            }
-            match api::get_config().await {
-                Ok(c) => {
-                    cfg.set(Some(c));
-                    return;
-                }
-                Err(e) => last_err = e.to_string(),
-            }
-        }
-        status.set(format!("Failed to load config: {}", last_err));
+        let edited = if dirty() { cfg.read().clone() } else { None };
+        draft.set(ConfigDraft(edited));
     });
 
-    // Mirror every edit into the app-level draft (cfg is page-local state).
-    use_effect(move || {
-        if let Some(c) = cfg.read().clone() {
-            draft.set(ConfigDraft(Some(c)));
-        }
-    });
+    let state_text = if busy() {
+        "Working…"
+    } else if dirty() {
+        "Changes not applied"
+    } else if pending() {
+        "Saved, waiting for a restart"
+    } else {
+        "No changes"
+    };
 
     rsx! {
         Layout {
@@ -2014,8 +2037,108 @@ pub fn Config() -> Element {
                 div {
                     class: "builder-toolbar",
                     h2 { "Channel Builder" }
+                    // #316: the one button. It checks, saves and restarts.
                     button {
-                        class: "btn btn-small",
+                        class: "btn btn-small btn-primary",
+                        disabled: busy() || !(dirty() || pending()),
+                        title: "Checks the configuration, saves it and restarts the server so it takes effect. With viewers watching, the server keeps running and the change waits.",
+                        onclick: move |_| {
+                            spawn(async move {
+                                let Some(c) = cfg.read().clone() else { return };
+                                busy.set(true);
+                                issues.set(Vec::new());
+                                if dirty() {
+                                    status.set("Saving…".into());
+                                    match api::save_config(&c).await {
+                                        Ok(r) => {
+                                            let mut list = r.errors.clone();
+                                            list.extend(r.warnings.clone());
+                                            issues.set(list);
+                                            if !r.saved {
+                                                status.set(
+                                                    "Not applied: the configuration has errors, listed below. Nothing was saved."
+                                                        .into(),
+                                                );
+                                                busy.set(false);
+                                                return;
+                                            }
+                                            baseline.set(Some(c.clone()));
+                                            pending.set(true);
+                                        }
+                                        Err(e) => {
+                                            status.set(format!(
+                                                "Not applied: saving failed ({e}). Nothing was changed."
+                                            ));
+                                            busy.set(false);
+                                            return;
+                                        }
+                                    }
+                                }
+                                status.set("Restarting the server…".into());
+                                match api::apply_config(false).await {
+                                    Ok((true, _)) => {
+                                        // #208: the apply restarts the service;
+                                        // wait for it to answer again, then
+                                        // show what it runs.
+                                        let mut back = false;
+                                        for _ in 0..30 {
+                                            platform::sleep_secs(2).await;
+                                            if api::get_health().await.is_ok() {
+                                                back = true;
+                                                break;
+                                            }
+                                        }
+                                        if !back {
+                                            status.set(
+                                                "Saved, but the server has not answered since its restart. Check the server."
+                                                    .into(),
+                                            );
+                                        } else {
+                                            match api::get_saved_config().await {
+                                                Ok((saved, waiting)) => {
+                                                    cfg.set(Some(saved.clone()));
+                                                    baseline.set(Some(saved));
+                                                    pending.set(waiting);
+                                                    status.set(
+                                                        "Applied. The server restarted and runs this configuration."
+                                                            .into(),
+                                                    );
+                                                }
+                                                Err(e) => status.set(format!(
+                                                    "Applied, but reading the configuration back failed ({e})."
+                                                )),
+                                            }
+                                        }
+                                    }
+                                    Ok((false, viewers)) => status.set(format!(
+                                        "Saved, not running yet: {viewers} viewer(s) are watching, so the server did not restart. Press Apply again when they are done."
+                                    )),
+                                    Err(e) => status.set(format!(
+                                        "Saved, but the restart request failed ({e}). Press Apply to try again."
+                                    )),
+                                }
+                                busy.set(false);
+                            });
+                        },
+                        "Apply"
+                    }
+                    span { class: "builder-state", "{state_text}" }
+                    if dirty() && !busy() {
+                        button {
+                            class: "btn btn-small btn-ghost",
+                            title: "Drop these edits and show the saved configuration again",
+                            onclick: move |_| {
+                                let saved = baseline.read().clone();
+                                cfg.set(saved);
+                                issues.set(Vec::new());
+                                status.set(String::new());
+                            },
+                            "Discard changes"
+                        }
+                    }
+                    button {
+                        class: "btn btn-small btn-ghost",
+                        title: "Check the configuration without saving it",
                         onclick: move |_| {
                             spawn(async move {
                                 let Some(c) = cfg.read().clone() else { return };
@@ -2023,128 +2146,38 @@ pub fn Config() -> Element {
                                     Ok(r) => {
                                         let mut list = r.errors.clone();
                                         list.extend(r.warnings.clone());
-                                        status.set(if r.ok { "Valid ✓".into() } else { "Errors found".into() });
-                                        issues.set(list);
-                                    }
-                                    Err(e) => status.set(format!("Validate failed: {}", e)),
-                                }
-                            });
-                        },
-                        "Validate"
-                    }
-                    button {
-                        class: "btn btn-small",
-                        onclick: move |_| {
-                            spawn(async move {
-                                let Some(c) = cfg.read().clone() else { return };
-                                match api::save_config(&c).await {
-                                    Ok(r) => {
-                                        let mut list = r.errors.clone();
-                                        list.extend(r.warnings.clone());
-                                        issues.set(list);
-                                        status.set(if r.saved {
-                                            "Saved ✓ — Apply to make it live".into()
+                                        status.set(if r.ok {
+                                            "No errors found.".into()
                                         } else {
-                                            "NOT saved — fix errors".into()
+                                            "Errors found, listed below.".into()
                                         });
+                                        issues.set(list);
                                     }
-                                    Err(e) => status.set(format!("Save failed: {}", e)),
+                                    Err(e) => status.set(format!("Check failed: {}", e)),
                                 }
                             });
                         },
-                        "Save"
+                        "Check"
                     }
                     // #55: the saved YAML, exactly as stored on the server
                     a {
-                        class: "btn btn-small",
+                        class: "btn btn-small btn-ghost",
+                        title: "Download the saved configuration file",
                         href: "{api::api_base_url()}/api/config/export",
                         download: "channels.yaml",
                         "Export YAML"
                     }
-                    if confirm_apply() {
-                        button {
-                            class: "btn btn-small btn-danger",
-                            onclick: move |_| {
-                                confirm_apply.set(false);
-                                spawn(async move {
-                                    match api::apply_config(false).await {
-                                        Ok((_, msg)) => {
-                                            // #63: applied — the draft is live now
-                                            draft.set(ConfigDraft(None));
-                                            status.set(msg);
-                                            // #208: the apply restarts the service;
-                                            // wait for it to answer again, then
-                                            // refetch so the page shows the live
-                                            // config instead of stranding.
-                                            let mut back = false;
-                                            for _ in 0..30 {
-                                                platform::sleep_secs(2).await;
-                                                if api::get_health().await.is_ok() {
-                                                    back = true;
-                                                    break;
-                                                }
-                                            }
-                                            if back {
-                                                match api::get_config().await {
-                                                    Ok(c) => {
-                                                        cfg.set(Some(c));
-                                                        status.set("Applied ✓ — service restarted".into());
-                                                    }
-                                                    Err(e) => status.set(format!(
-                                                        "Applied; config reload failed: {}",
-                                                        e
-                                                    )),
-                                                }
-                                            } else {
-                                                status.set(
-                                                    "Applied, but the service has not answered — check the server"
-                                                        .into(),
-                                                );
-                                            }
-                                        }
-                                        Err(e) => status.set(format!("Apply failed: {}", e)),
-                                    }
-                                });
-                            },
-                            "Confirm restart"
-                        }
-                        button {
-                            class: "btn btn-small btn-ghost",
-                            onclick: move |_| confirm_apply.set(false),
-                            "Cancel"
-                        }
-                    } else {
-                        button {
-                            class: "btn btn-small",
-                            title: "Restart the service to load the saved config (refuses while viewers are streaming)",
-                            onclick: move |_| confirm_apply.set(true),
-                            "Apply (restart)"
-                        }
-                    }
-                    span { class: "builder-status", "{status}" }
                 }
 
-                // #63: the working copy survives page changes — say so, and
-                // offer the way back to the saved file.
-                if draft().0.is_some() {
+                if !status.read().is_empty() {
+                    div { class: "builder-status", "{status}" }
+                }
+
+                // #63: the working copy survives page changes — say so.
+                if dirty() {
                     div {
                         class: "builder-draft-note",
-                        span { "Edits are kept while you navigate — Save writes the file, Apply makes it live." }
-                        button {
-                            class: "btn btn-small btn-ghost",
-                            onclick: move |_| {
-                                draft.set(ConfigDraft(None));
-                                cfg.set(None);
-                                status.set(String::new());
-                                spawn(async move {
-                                    match api::get_config().await {
-                                        Ok(c) => cfg.set(Some(c)),
-                                        Err(e) => status.set(format!("Failed to load config: {}", e)),
-                                    }
-                                });
-                            },
-                            "Discard draft (reload saved)"
-                        }
+                        span { "Changes are kept while you move between pages. Apply saves them and restarts the server." }
                     }
                 }
 
@@ -2283,13 +2316,26 @@ pub fn Config() -> Element {
 
                             p {
                                 class: "builder-note",
-                                "Edits round-trip: settings not shown here (timing, dedup, aliases…) are preserved. Save writes the YAML (previous file kept as .bak); Apply restarts the service — it refuses while anyone is streaming."
+                                "Settings not shown here (timing, dedup, aliases…) are kept as they are. Apply writes the YAML file, keeps the previous one as .bak, and restarts the server. With viewers watching, the server keeps running and Apply can be pressed again later."
                             }
                         }
                     }
                 }
             }
         }
+    }
+}
+
+/// #316: whether the edited configuration differs from the saved one.
+/// Compared as JSON values, whose maps are sorted, so key order never counts.
+/// False until both are known.
+fn config_differs(
+    edited: Option<&crate::core::config::AppConfig>,
+    saved: Option<&crate::core::config::AppConfig>,
+) -> bool {
+    match (edited, saved) {
+        (Some(a), Some(b)) => serde_json::to_value(a).ok() != serde_json::to_value(b).ok(),
+        _ => false,
     }
 }
 
@@ -2675,6 +2721,27 @@ fn text_to_sources(text: &str) -> Vec<crate::core::media::MediaSource> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod config_page_tests {
+    use super::*;
+    use crate::core::config::AppConfig;
+
+    #[test]
+    fn test_config_differs_needs_both_and_ignores_key_order() {
+        // #316: Apply is offered only for a real difference.
+        let yaml = "channels:\n  - id: \"a\"\n    name: \"A\"\n    template:\n      type: marathon\n      block_duration: \"auto\"\n    media_sources:\n      - path: \"/media\"\n";
+        let saved = AppConfig::from_yaml_str(yaml).unwrap();
+        let reread = AppConfig::from_yaml_str(&serde_yaml::to_string(&saved).unwrap()).unwrap();
+        assert!(!config_differs(Some(&reread), Some(&saved)));
+        assert!(!config_differs(None, Some(&saved)));
+        assert!(!config_differs(Some(&saved), None));
+
+        let mut edited = saved.clone();
+        edited.channels[0].name = "B".into();
+        assert!(config_differs(Some(&edited), Some(&saved)));
+    }
 }
 
 #[cfg(test)]

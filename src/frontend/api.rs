@@ -581,6 +581,32 @@ pub async fn validate_config(
         .map_err(|e| ApiError::Parse(e.to_string()))
 }
 
+/// The configuration file as saved on the server, and whether it differs
+/// from what the server runs (#316).
+pub async fn get_saved_config() -> Result<(crate::core::config::AppConfig, bool), ApiError> {
+    #[derive(serde::Deserialize)]
+    struct Saved {
+        config: crate::core::config::AppConfig,
+        #[serde(default)]
+        pending_restart: bool,
+    }
+    let client = reqwest::Client::new();
+    let url = format!("{}/api/config/saved", api_base_url());
+    let response = client
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| ApiError::Request(e.to_string()))?;
+    if !response.status().is_success() {
+        return Err(ApiError::Request(format!("status: {}", response.status())));
+    }
+    let saved = response
+        .json::<Saved>()
+        .await
+        .map_err(|e| ApiError::Parse(e.to_string()))?;
+    Ok((saved.config, saved.pending_restart))
+}
+
 /// Validate + write the config file on the server
 pub async fn save_config(config: &crate::core::config::AppConfig) -> Result<ConfigCheck, ApiError> {
     let client = reqwest::Client::new();
@@ -601,7 +627,9 @@ pub async fn save_config(config: &crate::core::config::AppConfig) -> Result<Conf
 }
 
 /// Viewer-guarded restart so the saved config loads. Returns the message.
-pub async fn apply_config(force: bool) -> Result<(bool, String), ApiError> {
+/// Ask the server to restart with its saved configuration. Answers
+/// (restarting, viewers that kept it from restarting).
+pub async fn apply_config(force: bool) -> Result<(bool, u64), ApiError> {
     let client = reqwest::Client::new();
     let url = format!("{}/api/config/apply?force={}", api_base_url(), force);
     let response = client
@@ -615,7 +643,7 @@ pub async fn apply_config(force: bool) -> Result<(bool, String), ApiError> {
         .map_err(|e| ApiError::Parse(e.to_string()))?;
     Ok((
         v["restarting"].as_bool().unwrap_or(false),
-        v["message"].as_str().unwrap_or("").to_string(),
+        v["active_streams"].as_u64().unwrap_or(0),
     ))
 }
 
