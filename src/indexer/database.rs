@@ -228,16 +228,14 @@ impl MediaDatabase {
         let mut deleted = 0u64;
         // Batch to stay under SQLite's bind-parameter limit.
         for chunk in paths.chunks(500) {
-            let placeholders = (1..=chunk.len())
-                .map(|i| format!("?{}", i))
-                .collect::<Vec<_>>()
-                .join(",");
-            let sql = format!("DELETE FROM media_items WHERE path IN ({})", placeholders);
-            let mut q = sqlx::query(&sql);
+            let mut query =
+                sqlx::QueryBuilder::<Sqlite>::new("DELETE FROM media_items WHERE path IN (");
+            let mut list = query.separated(", ");
             for p in chunk {
-                q = q.bind(p);
+                list.push_bind(p);
             }
-            deleted += q.execute(&self.pool).await?.rows_affected();
+            list.push_unseparated(")");
+            deleted += query.build().execute(&self.pool).await?.rows_affected();
         }
         Ok(deleted)
     }
@@ -357,6 +355,20 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(deleted, 2);
+        assert_eq!(db.get_all_paths().await.unwrap(), vec!["/m/b.mkv"]);
+    }
+
+    #[tokio::test]
+    async fn test_prune_spans_statement_batches() {
+        let db = MediaDatabase::new_in_memory().await.unwrap();
+        for p in ["/m/a.mkv", "/m/b.mkv", "/m/c.mkv"] {
+            db.upsert_media(&item(p)).await.unwrap();
+        }
+        // More paths than one DELETE takes, with stored ones at both ends.
+        let mut gone: Vec<String> = (0..1200).map(|i| format!("/gone/{i}.mkv")).collect();
+        gone.insert(0, "/m/a.mkv".into());
+        gone.push("/m/c.mkv".into());
+        assert_eq!(db.delete_paths(&gone).await.unwrap(), 2);
         assert_eq!(db.get_all_paths().await.unwrap(), vec!["/m/b.mkv"]);
     }
 
