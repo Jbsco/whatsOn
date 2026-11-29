@@ -28,6 +28,123 @@ const KEEP_DAYS: i64 = 30;
 /// Longest nickname kept.
 const NICKNAME_MOST: usize = 40;
 
+/// How long a client counts as present after it last said so. Clients say
+/// so every five seconds.
+const PRESENT_SECONDS: i64 = 20;
+
+/// One client that is in a session now.
+#[derive(Debug, Clone, PartialEq)]
+struct Member {
+    client: String,
+    nickname: String,
+    seen: DateTime<Utc>,
+}
+
+/// Who is in a session, in the order they came, and who drives it. Only the
+/// driver may change the queue or its playback while anyone is present.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Crew {
+    members: Vec<Member>,
+    driver: Option<String>,
+}
+
+impl Crew {
+    /// Drops members who have not been heard from, and gives the wheel to
+    /// whoever has been here longest when the driver is among them.
+    fn settle(&mut self, now: DateTime<Utc>) {
+        self.members
+            .retain(|m| now - m.seen <= Duration::seconds(PRESENT_SECONDS));
+        let driver_here = self
+            .driver
+            .as_ref()
+            .is_some_and(|d| self.members.iter().any(|m| &m.client == d));
+        if !driver_here {
+            self.driver = self.members.first().map(|m| m.client.clone());
+        }
+    }
+
+    /// A client says that it is here.
+    fn present(&mut self, client: &str, nickname: &str, now: DateTime<Utc>) {
+        match self.members.iter_mut().find(|m| m.client == client) {
+            Some(member) => {
+                member.seen = now;
+                member.nickname = nickname.to_string();
+            }
+            None => self.members.push(Member {
+                client: client.to_string(),
+                nickname: nickname.to_string(),
+                seen: now,
+            }),
+        }
+        self.settle(now);
+    }
+
+    /// A client says that it goes.
+    fn leave(&mut self, client: &str, now: DateTime<Utc>) {
+        self.members.retain(|m| m.client != client);
+        self.settle(now);
+    }
+
+    /// Whether `client` may change the queue: always when nobody is present,
+    /// and otherwise only as the driver.
+    fn may_drive(&mut self, client: &str, now: DateTime<Utc>) -> bool {
+        self.settle(now);
+        match &self.driver {
+            None => true,
+            Some(driver) => driver == client,
+        }
+    }
+
+    /// The driver gives the wheel to another member. False when `from` does
+    /// not drive or `to` is not here.
+    fn hand_off(&mut self, from: &str, to: &str, now: DateTime<Utc>) -> bool {
+        self.settle(now);
+        let allowed =
+            self.driver.as_deref() == Some(from) && self.members.iter().any(|m| m.client == to);
+        if allowed {
+            self.driver = Some(to.to_string());
+        }
+        allowed
+    }
+
+    fn view(&self) -> CrewView {
+        CrewView {
+            driver: self.driver.clone(),
+            driver_name: self.driver.as_ref().and_then(|d| {
+                self.members
+                    .iter()
+                    .find(|m| &m.client == d)
+                    .map(|m| m.nickname.clone())
+            }),
+            members: self
+                .members
+                .iter()
+                .map(|m| MemberView {
+                    client: m.client.clone(),
+                    nickname: m.nickname.clone(),
+                })
+                .collect(),
+        }
+    }
+}
+
+/// A member as clients see it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MemberView {
+    pub client: String,
+    pub nickname: String,
+}
+
+/// Who is in a session and who drives it, as clients see it.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct CrewView {
+    /// Client id of the driver. None when nobody is present, and for the
+    /// session that everyone shares, where anyone may drive.
+    pub driver: Option<String>,
+    pub driver_name: Option<String>,
+    pub members: Vec<MemberView>,
+}
+
 /// One client's session.
 #[derive(Clone)]
 struct Session {
@@ -35,6 +152,7 @@ struct Session {
     nickname: String,
     queue: Arc<RwLock<PlaylistQueue>>,
     last_used: DateTime<Utc>,
+    crew: Crew,
 }
 
 /// A session as clients see it in their list.
@@ -45,6 +163,12 @@ pub struct SessionInfo {
     pub name: String,
     pub items: usize,
     pub playing: bool,
+    /// Clients that are in it now.
+    #[serde(default)]
+    pub present: usize,
+    /// Nickname of whoever drives it now, if someone is present.
+    #[serde(default)]
+    pub driver_name: Option<String>,
 }
 
 /// A session as written to disk.
@@ -112,6 +236,7 @@ impl Sessions {
             nickname: String::new(),
             queue: Arc::new(RwLock::new(PlaylistQueue::default())),
             last_used: now,
+            crew: Crew::default(),
         });
         session.nickname = clean_nickname(nickname);
         session.last_used = now;
@@ -136,13 +261,18 @@ impl Sessions {
             .map(|(id, s)| (id.clone(), s.clone()))
             .collect();
         let mut out = Vec::with_capacity(sessions.len());
-        for (id, session) in sessions {
+        let now = Utc::now();
+        for (id, mut session) in sessions {
+            session.crew.settle(now);
+            let crew = session.crew.view();
             let queue = session.queue.read().await;
             out.push(SessionInfo {
                 id,
                 name: session_name(&session.nickname),
                 items: queue.snapshot().len(),
                 playing: queue.is_playing(),
+                present: crew.members.len(),
+                driver_name: crew.driver_name,
             });
         }
         out.sort_by(|a, b| {
@@ -152,6 +282,65 @@ impl Sessions {
                 .then(a.id.cmp(&b.id))
         });
         out
+    }
+
+    /// A client says that it is in a session, and learns who else is and
+    /// who drives. None for a session that does not exist.
+    pub async fn present(
+        &self,
+        session: &str,
+        client: &str,
+        nickname: &str,
+        now: DateTime<Utc>,
+    ) -> Option<CrewView> {
+        let mut inner = self.inner.write().await;
+        // Being in one session means being in no other.
+        for (id, other) in inner.iter_mut() {
+            if id != session {
+                other.crew.leave(client, now);
+            }
+        }
+        let found = inner.get_mut(session)?;
+        found.last_used = now;
+        found.crew.present(client, &clean_nickname(nickname), now);
+        Some(found.crew.view())
+    }
+
+    /// A client leaves every session it was in: it went to the queue that
+    /// everyone shares.
+    pub async fn leave_all(&self, client: &str, now: DateTime<Utc>) {
+        for session in self.inner.write().await.values_mut() {
+            session.crew.leave(client, now);
+        }
+    }
+
+    /// Who is in a session and who drives it. None for a session that does
+    /// not exist.
+    pub async fn crew(&self, session: &str, now: DateTime<Utc>) -> Option<CrewView> {
+        let mut inner = self.inner.write().await;
+        let found = inner.get_mut(session)?;
+        found.crew.settle(now);
+        Some(found.crew.view())
+    }
+
+    /// Whether `client` may change a session's queue. None for a session
+    /// that does not exist.
+    pub async fn may_drive(&self, session: &str, client: &str, now: DateTime<Utc>) -> Option<bool> {
+        let mut inner = self.inner.write().await;
+        Some(inner.get_mut(session)?.crew.may_drive(client, now))
+    }
+
+    /// The driver gives the wheel to another member. None for a session
+    /// that does not exist.
+    pub async fn hand_off(
+        &self,
+        session: &str,
+        from: &str,
+        to: &str,
+        now: DateTime<Utc>,
+    ) -> Option<bool> {
+        let mut inner = self.inner.write().await;
+        Some(inner.get_mut(session)?.crew.hand_off(from, to, now))
     }
 
     /// Whether any client's queue is playing.
@@ -221,6 +410,7 @@ impl Sessions {
                     nickname: session.nickname,
                     queue: Arc::new(RwLock::new(queue)),
                     last_used: session.last_used,
+                    crew: Crew::default(),
                 },
             );
             count += 1;
@@ -320,6 +510,8 @@ pub async fn list_sessions(State(state): State<AppState>) -> Json<Vec<SessionInf
             name: "Everyone".to_string(),
             items: queue.snapshot().len(),
             playing: queue.is_playing(),
+            present: 0,
+            driver_name: None,
         }
     };
     let mut sessions = vec![everyone];
@@ -350,6 +542,128 @@ pub async fn open_session(
         .open(&request.client, &request.nickname, Utc::now())
         .await;
     Ok(list_sessions(State(state)).await)
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PresentRequest {
+    pub client: String,
+    #[serde(default)]
+    pub nickname: String,
+    /// The session that this client is in: its own id, another client's, or
+    /// "everyone".
+    pub session: String,
+}
+
+/// What a client learns when it says that it is present.
+#[derive(Debug, Serialize)]
+pub struct PresentResponse {
+    #[serde(flatten)]
+    pub crew: CrewView,
+    /// Whether the asking client may change that session's queue.
+    pub you_drive: bool,
+    /// Every session, for the picker.
+    pub sessions: Vec<SessionInfo>,
+}
+
+/// POST /api/sessions/present — a client says every few seconds which
+/// session it is in. Its own session is opened if the server has lost it.
+/// 404 for another client's session that does not exist.
+pub async fn present(
+    State(state): State<AppState>,
+    Json(request): Json<PresentRequest>,
+) -> Result<Json<PresentResponse>, StatusCode> {
+    if !valid_client_id(&request.client) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let now = Utc::now();
+    let crew = if request.session == EVERYONE {
+        state.sessions.leave_all(&request.client, now).await;
+        CrewView::default()
+    } else {
+        if request.session == request.client {
+            state
+                .sessions
+                .open(&request.client, &request.nickname, now)
+                .await;
+        }
+        state
+            .sessions
+            .present(&request.session, &request.client, &request.nickname, now)
+            .await
+            .ok_or(StatusCode::NOT_FOUND)?
+    };
+    let you_drive = crew
+        .driver
+        .as_ref()
+        .is_none_or(|driver| driver == &request.client);
+    let Json(sessions) = list_sessions(State(state)).await;
+    Ok(Json(PresentResponse {
+        crew,
+        you_drive,
+        sessions,
+    }))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct HandOffRequest {
+    pub session: String,
+    /// The driver who gives the wheel away.
+    pub client: String,
+    /// The member who gets it.
+    pub to: String,
+}
+
+/// POST /api/sessions/handoff — the driver of a session lets another member
+/// drive. 403 when the asking client does not drive or the other is not in
+/// that session.
+pub async fn hand_off(
+    State(state): State<AppState>,
+    Json(request): Json<HandOffRequest>,
+) -> StatusCode {
+    match state
+        .sessions
+        .hand_off(&request.session, &request.client, &request.to, Utc::now())
+        .await
+    {
+        Some(true) => StatusCode::NO_CONTENT,
+        Some(false) => StatusCode::FORBIDDEN,
+        None => StatusCode::NOT_FOUND,
+    }
+}
+
+/// Whether a request may change a queue (#120). The queue that everyone
+/// shares is open to all, as it always was. A client's session is open to
+/// its driver, and to anyone while nobody is present in it. A request that
+/// names no client counts as the client that the session belongs to.
+pub async fn may_change(
+    state: &AppState,
+    session: Option<&str>,
+    client: Option<&str>,
+) -> Result<(), StatusCode> {
+    match session {
+        None | Some(EVERYONE) | Some("") => Ok(()),
+        Some(id) => match state
+            .sessions
+            .may_drive(id, client.unwrap_or(id), Utc::now())
+            .await
+        {
+            Some(true) => Ok(()),
+            Some(false) => Err(StatusCode::FORBIDDEN),
+            None => Err(StatusCode::NOT_FOUND),
+        },
+    }
+}
+
+/// Who is in the session that a request means, for its queue answer.
+pub async fn crew_for(state: &AppState, session: Option<&str>) -> CrewView {
+    match session {
+        None | Some(EVERYONE) | Some("") => CrewView::default(),
+        Some(id) => state
+            .sessions
+            .crew(id, Utc::now())
+            .await
+            .unwrap_or_default(),
+    }
 }
 
 #[cfg(test)]
@@ -451,6 +765,121 @@ mod tests {
         // Paused, as every restored queue is.
         assert!(!list[0].playing);
         assert_eq!(list[0].items, 1);
+    }
+
+    #[test]
+    fn test_first_to_come_drives_and_the_next_inherits() {
+        let t0 = Utc::now();
+        let mut crew = Crew::default();
+        // Nobody present: anyone may change the queue.
+        assert!(crew.may_drive("client-bbbb", t0));
+
+        crew.present("client-aaaa", "Living room", t0);
+        crew.present("client-bbbb", "Laptop", t0 + Duration::seconds(1));
+        crew.present("client-cccc", "Phone", t0 + Duration::seconds(2));
+        assert_eq!(crew.driver.as_deref(), Some("client-aaaa"));
+        assert!(crew.may_drive("client-aaaa", t0 + Duration::seconds(3)));
+        assert!(!crew.may_drive("client-bbbb", t0 + Duration::seconds(3)));
+
+        // The driver stops saying that it is here. The others go on.
+        let later = t0 + Duration::seconds(PRESENT_SECONDS + 5);
+        crew.present("client-bbbb", "Laptop", later);
+        crew.present("client-cccc", "Phone", later);
+        assert_eq!(crew.driver.as_deref(), Some("client-bbbb"));
+        assert_eq!(crew.view().driver_name.as_deref(), Some("Laptop"));
+
+        // Back again, the first driver is one more member.
+        crew.present("client-aaaa", "Living room", later);
+        assert_eq!(crew.driver.as_deref(), Some("client-bbbb"));
+        assert!(!crew.may_drive("client-aaaa", later));
+    }
+
+    #[test]
+    fn test_hand_off_needs_the_driver_and_a_present_member() {
+        let now = Utc::now();
+        let mut crew = Crew::default();
+        crew.present("client-aaaa", "Living room", now);
+        crew.present("client-bbbb", "Laptop", now);
+        // Not from a member who does not drive, and not to someone absent.
+        assert!(!crew.hand_off("client-bbbb", "client-aaaa", now));
+        assert!(!crew.hand_off("client-aaaa", "client-zzzz", now));
+        assert!(crew.hand_off("client-aaaa", "client-bbbb", now));
+        assert!(crew.may_drive("client-bbbb", now));
+        assert!(!crew.may_drive("client-aaaa", now));
+        // The new driver leaves: the wheel goes back to who is left.
+        crew.leave("client-bbbb", now);
+        assert_eq!(crew.driver.as_deref(), Some("client-aaaa"));
+    }
+
+    #[tokio::test]
+    async fn test_a_client_is_in_one_session_at_a_time() {
+        let sessions = Sessions::default();
+        let now = Utc::now();
+        sessions.open("client-aaaa", "Living room", now).await;
+        sessions.open("client-bbbb", "Laptop", now).await;
+        sessions
+            .present("client-aaaa", "client-aaaa", "Living room", now)
+            .await;
+        sessions
+            .present("client-bbbb", "client-bbbb", "Laptop", now)
+            .await;
+
+        // The laptop joins the living room's session and leaves its own.
+        let crew = sessions
+            .present("client-aaaa", "client-bbbb", "Laptop", now)
+            .await
+            .unwrap();
+        assert_eq!(crew.driver.as_deref(), Some("client-aaaa"));
+        assert_eq!(crew.members.len(), 2);
+        assert_eq!(
+            sessions
+                .crew("client-bbbb", now)
+                .await
+                .unwrap()
+                .members
+                .len(),
+            0
+        );
+        assert_eq!(
+            sessions.may_drive("client-aaaa", "client-bbbb", now).await,
+            Some(false)
+        );
+        assert_eq!(
+            sessions.may_drive("client-aaaa", "client-aaaa", now).await,
+            Some(true)
+        );
+        assert_eq!(
+            sessions.may_drive("client-zzzz", "client-aaaa", now).await,
+            None
+        );
+
+        let list = sessions.list().await;
+        let living = list.iter().find(|s| s.id == "client-aaaa").unwrap();
+        assert_eq!(living.present, 2);
+        assert_eq!(living.driver_name.as_deref(), Some("Living room"));
+
+        assert_eq!(
+            sessions
+                .hand_off("client-aaaa", "client-aaaa", "client-bbbb", now)
+                .await,
+            Some(true)
+        );
+        assert_eq!(
+            sessions.may_drive("client-aaaa", "client-bbbb", now).await,
+            Some(true)
+        );
+
+        // Going to the shared queue leaves every session.
+        sessions.leave_all("client-bbbb", now).await;
+        assert_eq!(
+            sessions
+                .crew("client-aaaa", now)
+                .await
+                .unwrap()
+                .members
+                .len(),
+            1
+        );
     }
 
     #[tokio::test]

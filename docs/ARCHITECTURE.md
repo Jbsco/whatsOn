@@ -60,6 +60,14 @@ are kept in `sessions.json` for thirty days after their last use.
 A client makes its id once and keeps it in local storage with its nickname
 and its choice between its own queue, the default, and "Everyone".
 
+A client says every five seconds which session it is in
+(`POST /api/sessions/present`). While anyone is present in a client's
+session, only its driver changes that queue: whoever has been there longest,
+until the driver hands off to another member. Changes from other clients
+are refused with status 403. The driver's player reports its position
+(`POST /api/queue/seek`), so what the server gives followers is the driver's
+playhead. "Everyone" has no driver.
+
 Each change to the queue is saved to `queue.json` beside the
 database, and a playing queue saves its position every ten seconds. A
 restart brings the queue back paused, so nothing plays until someone

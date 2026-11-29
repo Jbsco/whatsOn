@@ -244,6 +244,24 @@ echo "items: 1 expected in the session, got $own; the shared queue had $before a
 code="$(curl -s -m 10 -o /dev/null -w '%{http_code}' "$BASE/api/queue?session=nobody-here-1")"
 [ "$code" = 404 ] || fail "an unknown session answered $code"
 
+# #120: while clients are present in a session, only its driver changes its
+# queue. The first to be there drives.
+step "only a session's driver changes its queue"
+present() {
+    curl -fs -m 10 -X POST -H 'Content-Type: application/json' \
+        -d "{\"client\":\"$1\",\"nickname\":\"$2\",\"session\":\"smoke-client-1\"}" \
+        "$BASE/api/sessions/present" > /dev/null || fail "$2 could not say it is present"
+}
+present smoke-client-1 Smoke
+present smoke-client-2 Guest
+guest="$(curl -s -m 10 -o /dev/null -w '%{http_code}' -X POST \
+    "$BASE/api/queue/start?session=smoke-client-1&client=smoke-client-2")"
+owner="$(curl -s -m 10 -o /dev/null -w '%{http_code}' -X POST \
+    "$BASE/api/queue/pause?session=smoke-client-1&client=smoke-client-1")"
+echo "a joiner's change answered $guest, the driver's answered $owner"
+[ "$guest" = 403 ] || fail "a joiner changed a queue it does not drive"
+[ "$owner" = 200 ] || fail "the driver was refused"
+
 # #115: the queue is saved at every change and comes back paused.
 step "queue survives a restart"
 uid="$(curl -fs -m 10 "$BASE/api/queue" | grep -o '"uid":[0-9]*' | sed -n 1p | cut -d: -f2)"

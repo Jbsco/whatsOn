@@ -28,6 +28,15 @@ use crate::web::AppState;
 #[derive(Debug, Deserialize, Default)]
 pub struct SessionParam {
     pub session: Option<String>,
+    /// The client that asks. A client's session lets only its driver change
+    /// the queue while anyone is present in it.
+    pub client: Option<String>,
+}
+
+/// 403 when the asking client may not change the queue it names, 404 when
+/// that session does not exist.
+async fn may_change(state: &AppState, which: &SessionParam) -> Result<(), StatusCode> {
+    sessions::may_change(state, which.session.as_deref(), which.client.as_deref()).await
 }
 
 /// That queue, or 404 for a session that does not exist.
@@ -71,6 +80,12 @@ pub struct QueueResponse {
     pub items: Vec<QueueItemInfo>,
     /// false = building/paused: nothing plays or advances until /start
     pub playing: bool,
+    /// #120: client id of whoever drives this session now. None when nobody
+    /// is present in it, and for the queue that everyone shares.
+    pub driver: Option<String>,
+    pub driver_name: Option<String>,
+    /// Clients that are in this session now.
+    pub members: Vec<sessions::MemberView>,
 }
 
 #[derive(Serialize)]
@@ -200,10 +215,15 @@ pub async fn get_queue(
         })
         .collect();
 
+    drop(queue);
+    let crew = sessions::crew_for(&state, which.session.as_deref()).await;
     Ok(Json(QueueResponse {
         current,
         items: pending,
         playing,
+        driver: crew.driver,
+        driver_name: crew.driver_name,
+        members: crew.members,
     }))
 }
 
@@ -215,6 +235,7 @@ pub async fn start(
     Query(which): Query<SessionParam>,
 ) -> Result<Json<serde_json::Value>, StatusCode> {
     let queue = queue_of(&state, &which).await?;
+    may_change(&state, &which).await?;
     let playing = queue.write().await.start(Utc::now());
     sessions::persist_for(&state, which.session.as_deref()).await;
     Ok(Json(serde_json::json!({ "playing": playing })))
@@ -234,6 +255,7 @@ pub async fn advance(
     Json(req): Json<AdvanceRequest>,
 ) -> Result<Json<serde_json::Value>, StatusCode> {
     let queue = queue_of(&state, &which).await?;
+    may_change(&state, &which).await?;
     let (advanced, playing, next) = {
         let mut q = queue.write().await;
         let advanced = q.advance(req.uid, Utc::now());
@@ -362,12 +384,44 @@ pub async fn diag(
     axum::http::StatusCode::NO_CONTENT
 }
 
+#[derive(Deserialize)]
+pub struct SeekRequest {
+    /// Where the driver's player now is in the first item, in seconds.
+    pub offset_seconds: f64,
+}
+
+/// POST /api/queue/seek — #120: the driver's player says where it is in the
+/// first item, after a seek or as a correction, so that the position the
+/// server gives to followers is the driver's and not a guess from the clock.
+pub async fn seek(
+    State(state): State<AppState>,
+    Query(which): Query<SessionParam>,
+    Json(req): Json<SeekRequest>,
+) -> StatusCode {
+    let Ok(queue) = queue_of(&state, &which).await else {
+        return StatusCode::NOT_FOUND;
+    };
+    if let Err(refused) = may_change(&state, &which).await {
+        return refused;
+    }
+    if !req.offset_seconds.is_finite() {
+        return StatusCode::BAD_REQUEST;
+    }
+    queue.write().await.seek(
+        chrono::Duration::milliseconds((req.offset_seconds.max(0.0) * 1000.0) as i64),
+        Utc::now(),
+    );
+    sessions::persist_for(&state, which.session.as_deref()).await;
+    StatusCode::NO_CONTENT
+}
+
 /// POST /api/queue/pause — freeze playback, retaining the head's position.
 pub async fn pause(
     State(state): State<AppState>,
     Query(which): Query<SessionParam>,
 ) -> Result<Json<serde_json::Value>, StatusCode> {
     let queue = queue_of(&state, &which).await?;
+    may_change(&state, &which).await?;
     queue.write().await.pause(Utc::now());
     sessions::persist_for(&state, which.session.as_deref()).await;
     Ok(Json(serde_json::json!({ "playing": false })))
@@ -380,6 +434,7 @@ pub async fn enqueue(
     Json(req): Json<EnqueueRequest>,
 ) -> Result<Json<EnqueueResponse>, StatusCode> {
     let queue = queue_of(&state, &which).await?;
+    may_change(&state, &which).await?;
     let media = state
         .db
         .get_media(&MediaId::new(&req.media_id))
@@ -403,6 +458,7 @@ pub async fn enqueue_files(
     Json(req): Json<EnqueueFilesRequest>,
 ) -> Result<Json<EnqueueFilesResponse>, StatusCode> {
     let queue = queue_of(&state, &which).await?;
+    may_change(&state, &which).await?;
     use crate::core::media::MediaItem;
     use crate::indexer::metadata::MetadataExtractor;
     use crate::indexer::scanner::MediaScanner;
@@ -462,6 +518,9 @@ pub async fn reorder(
     let Ok(queue) = queue_of(&state, &which).await else {
         return StatusCode::NOT_FOUND;
     };
+    if let Err(refused) = may_change(&state, &which).await {
+        return refused;
+    }
     queue.write().await.set_pending_order(&req.order);
     sessions::persist_for(&state, which.session.as_deref()).await;
     StatusCode::NO_CONTENT
@@ -476,6 +535,9 @@ pub async fn remove(
     let Ok(queue) = queue_of(&state, &which).await else {
         return StatusCode::NOT_FOUND;
     };
+    if let Err(refused) = may_change(&state, &which).await {
+        return refused;
+    }
     let removed = queue.write().await.remove(uid, Utc::now());
     if removed {
         sessions::persist_for(&state, which.session.as_deref()).await;

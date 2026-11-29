@@ -104,6 +104,15 @@ fn create_router(state: AppState) -> Router {
         )
         .route("/api/weather/places", get(weather_api::find_places))
         .route("/api/sessions", axum::routing::post(sessions::open_session))
+        .route(
+            "/api/sessions/present",
+            axum::routing::post(sessions::present),
+        )
+        .route(
+            "/api/sessions/handoff",
+            axum::routing::post(sessions::hand_off),
+        )
+        .route("/api/queue/seek", axum::routing::post(queue::seek))
         .route("/api/queue", axum::routing::post(queue::enqueue))
         .route(
             "/api/queue/files",
