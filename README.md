@@ -66,7 +66,8 @@ Watching in a browser:
 - An ad-hoc queue: browse or search the library, queue anything, and watch it
   as VOD with a native seek bar, skip, reorder, and remove. Queue playback
   self-heals from stalls and decode errors. A server restart keeps the queue:
-  it comes back paused, and its first item resumes where it was.
+  it comes back paused, and its first item resumes where it was. Each device
+  has a queue of its own, and one named "Everyone" is shared by all.
 
 ![Queue page: a library search for "sitcom" beside a queue of six items, the first one playing](docs/screenshots/queue.png)
 

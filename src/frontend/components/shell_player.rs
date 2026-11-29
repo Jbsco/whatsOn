@@ -475,7 +475,13 @@ pub fn ShellPlayer() -> Element {
                                             .unwrap_or(false);
                                         if same {
                                             np_media_id.set(sid);
-                                            p.play(format!("{base}/api/raw/queue"), pos, false);
+                                            p.play(
+                                                api::with_queue_session(format!(
+                                                    "{base}/api/raw/queue"
+                                                )),
+                                                pos,
+                                                false,
+                                            );
                                             apply_default_tracks(&p, "queue").await;
                                             continue;
                                         }
@@ -967,7 +973,13 @@ async fn tune_native(
         *LAST_TUNE.lock().unwrap() = Some((ch.to_string(), id.clone()));
     }
     media_id.set(id);
-    p.play(format!("{base}/api/raw/{ch}"), offset, ch != "queue");
+    let raw = format!("{base}/api/raw/{ch}");
+    let raw = if ch == "queue" {
+        api::with_queue_session(raw)
+    } else {
+        raw
+    };
+    p.play(raw, offset, ch != "queue");
     apply_default_tracks(p, ch).await;
 }
 
@@ -1021,7 +1033,18 @@ fn shell_mount_js() -> String {
     // from another build than the server opens no session at all.
     var BUILD = '{build}';
     v._stale = false;
+    // #120: the queue channel means this client's session, which the app
+    // keeps in window.__whatsonSession. Empty is the queue everyone shares.
+    function sessionQuery(first) {{
+        var s = window.__whatsonSession;
+        return s ? (first ? '?' : '&') + 'session=' + encodeURIComponent(s) : '';
+    }}
+    function withSession(url) {{
+        if (url.indexOf('/api/stream/queue') === -1 || /[?&]session=/.test(url)) return url;
+        return url + sessionQuery(url.indexOf('?') === -1);
+    }}
     function withBuild(url) {{
+        url = withSession(url);
         if (!BUILD || url.indexOf('/api/stream/') === -1 || /[?&]b=/.test(url)) return url;
         return url + (url.indexOf('?') === -1 ? '?' : '&') + 'b=' + encodeURIComponent(BUILD);
     }}
@@ -1165,7 +1188,7 @@ fn shell_mount_js() -> String {
         v.src = URL.createObjectURL(s.ms);
         // Self-sufficient head info: don't depend on the 3 s poll having
         // run — fetch uid/duration now and apply to this session.
-        fetch('{base_url}/api/queue').then(function(r) {{ return r.json(); }}).then(function(q) {{
+        fetch('{base_url}/api/queue' + sessionQuery(true)).then(function(r) {{ return r.json(); }}).then(function(q) {{
             if (s.dead || !q) return;
             if (q.current) {{
                 v._queueUid = q.current.uid;
@@ -1678,7 +1701,7 @@ fn shell_mount_js() -> String {
                 v._reload('{base_url}/api/stream/queue?r=' + Date.now() + '&start=0');
             }};
             if (uid === null || uid === undefined) {{ go(); return; }}
-            fetch('{base_url}/api/queue/advance', {{
+            fetch('{base_url}/api/queue/advance' + sessionQuery(true), {{
                 method: 'POST',
                 headers: {{'Content-Type': 'application/json'}},
                 body: JSON.stringify({{uid: uid}})

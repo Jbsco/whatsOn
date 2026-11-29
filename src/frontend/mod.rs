@@ -50,6 +50,72 @@ pub struct IsAdmin(pub bool);
 #[derive(Clone, Default)]
 pub struct ConfigDraft(pub Option<crate::core::config::AppConfig>);
 
+/// #120: this device's place among queue sessions. Its id and nickname are
+/// kept in the device's local storage, as is its choice between its own
+/// queue and the one everyone shares.
+#[derive(Clone, PartialEq, Default)]
+pub struct QueueSession {
+    pub client: String,
+    pub nickname: String,
+    /// True for this device's own queue, false for "Everyone".
+    pub own: bool,
+    /// False until the stored values are read and the session is open.
+    pub ready: bool,
+}
+
+/// Makes `own` the queue that this client's calls and streams mean, in the
+/// Rust API layer and in the player's script alike.
+pub(crate) fn apply_queue_session(session: &QueueSession) {
+    let id = (session.own && !session.client.is_empty()).then(|| session.client.clone());
+    document::eval(&format!(
+        "window.__whatsonSession = '{}';",
+        id.as_deref().unwrap_or("")
+    ));
+    api::set_queue_session(id);
+}
+
+/// Reloads the web player onto the queue that this device now means, at the
+/// position the server gives for its first item. Does nothing when the
+/// player is on another channel or is not a web player.
+pub(crate) async fn reload_queue_player() {
+    let start = api::get_queue()
+        .await
+        .ok()
+        .and_then(|q| q.current.map(|c| c.offset_seconds.max(0)))
+        .unwrap_or(0);
+    document::eval(&format!(
+        "(function(){{var v=document.getElementById('{}'); if(v&&v._reload&&v._channelId==='queue'){{v._reload('{}/api/stream/queue?r='+Date.now()+'&start={}');}}}})()",
+        components::SHELL_VIDEO_ID,
+        api::api_base_url(),
+        start
+    ));
+}
+
+/// The nickname that typed text gives a device: the text without outer
+/// spaces, at most 40 characters, or the default when nothing is left.
+pub(crate) fn nickname_from(text: &str, client: &str) -> String {
+    let cleaned: String = text.trim().chars().take(40).collect();
+    if cleaned.is_empty() {
+        default_nickname(client)
+    } else {
+        cleaned
+    }
+}
+
+/// A nickname for a device that has none yet: "Device" and the tail of its
+/// id.
+pub(crate) fn default_nickname(client: &str) -> String {
+    let tail: String = client
+        .chars()
+        .rev()
+        .take(4)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    format!("Device {tail}")
+}
+
 /// Channels a kid-mode device is allowed to surface.
 pub(crate) fn family_filter(channels: &[ChannelInfo], kid: bool) -> Vec<ChannelInfo> {
     if kid {
@@ -102,6 +168,53 @@ pub fn App() -> Element {
             if v.as_str() == Some("1") {
                 kid_boot.set(KidMode(true));
             }
+        }
+    });
+    // #120: this device's queue session. Its id is made once and kept; its
+    // own queue is the default, and "Everyone" stays one choice away.
+    let mut session_boot = use_context_provider(|| Signal::new(QueueSession::default()));
+    use_future(move || async move {
+        let mut ev = document::eval(
+            r#"(function() {
+                var ls = window.localStorage;
+                var id = ls.getItem('whatson-client-id');
+                if (!id) {
+                    id = 'dev-' + Date.now().toString(36) + '-' + Math.floor(Math.random() * 4294967296).toString(36);
+                    ls.setItem('whatson-client-id', id);
+                }
+                dioxus.send([id, ls.getItem('whatson-nickname') || '', ls.getItem('whatson-queue-session') || 'own']);
+            })()"#,
+        );
+        let mut session = QueueSession::default();
+        if let Ok(stored) = ev.recv::<Vec<String>>().await {
+            if let [client, nickname, choice] = stored.as_slice() {
+                session.client = client.clone();
+                session.nickname = if nickname.trim().is_empty() {
+                    default_nickname(client)
+                } else {
+                    nickname.clone()
+                };
+                session.own = choice != "everyone";
+            }
+        }
+        // A server that cannot open a session (an older one, or a fenced-off
+        // client) leaves this device on the queue everyone shares.
+        if session.client.is_empty()
+            || api::open_session(&session.client, &session.nickname)
+                .await
+                .is_err()
+        {
+            session.own = false;
+        }
+        session.ready = true;
+        apply_queue_session(&session);
+        let own = session.own;
+        session_boot.set(session);
+        // A player that opened the queue channel before this point opened
+        // the shared queue. On a device with a queue of its own it starts
+        // over on that one.
+        if own {
+            reload_queue_player().await;
         }
     });
     // #177: window-geometry persistence. Recenter once if the restored rect
@@ -1273,15 +1386,26 @@ pub fn Queue() -> Element {
     // harmless now that the queue builds paused (tuning shows standby, not
     // mid-video), and it removes the "pick Playlist Queue in the dropdown
     // before Start does anything visible" dance.
+    // #120: which queue this page shows follows the device's session, and
+    // the player waits for it: tuned earlier, it would open the queue that
+    // everyone shares.
+    let mut session = use_context::<Signal<QueueSession>>();
     use_effect(move || {
-        if shell.peek().channel.as_deref() != Some("queue") {
+        if session.read().ready && shell.peek().channel.as_deref() != Some("queue") {
             shell.write().channel = Some("queue".to_string());
         }
     });
-
     let queue_resource = use_resource(move || {
         let _ = refresh();
-        async move { api::get_queue().await.ok().unwrap_or_default() }
+        let ready = session.read().ready;
+        let _ = session.read().own;
+        async move {
+            if ready {
+                api::get_queue().await.ok().unwrap_or_default()
+            } else {
+                Default::default()
+            }
+        }
     });
 
     // Emptying the queue must empty the player. A killed stream closes the
@@ -1361,6 +1485,56 @@ pub fn Queue() -> Element {
                     // #164: no preview/fullscreen buttons; the page auto-tunes
                     // the persistent player into its slot, and fullscreen is an
                     // in-player control on both clients.
+                }
+                // #120: whose queue this is. Each device has its own, and the
+                // one that every device shares is a choice away.
+                if session.read().ready && !session.read().client.is_empty() {
+                    div {
+                        class: "queue-session",
+                        label { title: "Each device has a queue of its own. Everyone is one queue that all devices share.", "Queue" }
+                        select {
+                            title: "Each device has a queue of its own. Everyone is one queue that all devices share.",
+                            onchange: move |e| {
+                                let own = e.value() == "own";
+                                let mut next = session.read().clone();
+                                next.own = own;
+                                document::eval(&format!(
+                                    "window.localStorage.setItem('whatson-queue-session','{}')",
+                                    if own { "own" } else { "everyone" }
+                                ));
+                                apply_queue_session(&next);
+                                session.set(next);
+                                refresh.set(refresh() + 1);
+                                // The player follows to the other queue, where
+                                // its first item stands.
+                                spawn(async move {
+                                    reload_queue_player().await;
+                                });
+                            },
+                            option { value: "own", selected: session.read().own, "{session.read().nickname}'s queue (this device)" }
+                            option { value: "everyone", selected: !session.read().own, "Everyone" }
+                        }
+                        label { title: "How this device's queue is named", "This device" }
+                        components::TypedField {
+                            title: "How this device's queue is named",
+                            model: session.read().nickname.clone(),
+                            read: move |text: String| (nickname_from(&text, &session.peek().client), true),
+                            on_edit: move |text: String| {
+                                let mut next = session.read().clone();
+                                let nickname = nickname_from(&text, &next.client);
+                                next.nickname = nickname.clone();
+                                let escaped = nickname.replace('\\', "\\\\").replace('\'', "\\'");
+                                document::eval(&format!(
+                                    "window.localStorage.setItem('whatson-nickname','{escaped}')"
+                                ));
+                                let client = next.client.clone();
+                                session.set(next);
+                                spawn(async move {
+                                    let _ = api::open_session(&client, &nickname).await;
+                                });
+                            },
+                        }
+                    }
                 }
                 p {
                     class: "queue-note",
@@ -2810,6 +2984,23 @@ fn ChannelCard(index: usize, cfg: Signal<Option<crate::core::config::AppConfig>>
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod queue_session_tests {
+    use super::*;
+
+    #[test]
+    fn test_nicknames_fall_back_to_the_device_tail() {
+        // #120
+        assert_eq!(default_nickname("dev-m3k9x2-1a2b3c"), "Device 2b3c");
+        assert_eq!(
+            nickname_from("  Living room ", "dev-m3k9x2-1a2b3c"),
+            "Living room"
+        );
+        assert_eq!(nickname_from("   ", "dev-m3k9x2-1a2b3c"), "Device 2b3c");
+        assert_eq!(nickname_from(&"x".repeat(60), "dev-1").len(), 40);
     }
 }
 

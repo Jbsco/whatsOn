@@ -314,16 +314,96 @@ pub async fn search_library(query: String) -> Result<(Vec<LibraryItemInfo>, usiz
     Ok((items, total))
 }
 
+/// #120: the session whose queue this client uses. None is the queue that
+/// everyone shares.
+static QUEUE_SESSION: std::sync::RwLock<Option<String>> = std::sync::RwLock::new(None);
+
+/// #120: this client's id and nickname, once it has opened its session.
+static OWN_SESSION: std::sync::RwLock<Option<(String, String)>> = std::sync::RwLock::new(None);
+
+/// The id of the session whose queue this client uses, if it is one of a
+/// client's own.
+pub fn queue_session() -> Option<String> {
+    QUEUE_SESSION.read().unwrap().clone()
+}
+
+pub fn set_queue_session(id: Option<String>) {
+    *QUEUE_SESSION.write().unwrap() = id;
+}
+
+/// `url` with this client's session on it. Client ids hold nothing that
+/// needs escaping.
+pub fn with_queue_session(url: String) -> String {
+    match queue_session() {
+        Some(id) => {
+            let joiner = if url.contains('?') { '&' } else { '?' };
+            format!("{url}{joiner}session={id}")
+        }
+        None => url,
+    }
+}
+
+/// A session as the server lists it.
+#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+pub struct SessionInfo {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub items: usize,
+    #[serde(default)]
+    pub playing: bool,
+}
+
+/// Opens this client's own session on the server, or renames it, and
+/// answers with every session.
+pub async fn open_session(client_id: &str, nickname: &str) -> Result<Vec<SessionInfo>, ApiError> {
+    let client = reqwest::Client::new();
+    let url = format!("{}/api/sessions", api_base_url());
+    let response = client
+        .post(&url)
+        .json(&serde_json::json!({ "client": client_id, "nickname": nickname }))
+        .send()
+        .await
+        .map_err(|e| ApiError::Request(e.to_string()))?;
+    if !response.status().is_success() {
+        return Err(ApiError::Request(format!("status: {}", response.status())));
+    }
+    *OWN_SESSION.write().unwrap() = Some((client_id.to_string(), nickname.to_string()));
+    response
+        .json::<Vec<SessionInfo>>()
+        .await
+        .map_err(|e| ApiError::Parse(e.to_string()))
+}
+
+/// Opens this client's session again after the server lost it: an empty
+/// session does not outlive a server restart.
+async fn reopen_own_session() -> bool {
+    let own = OWN_SESSION.read().unwrap().clone();
+    match own {
+        Some((id, nickname)) => open_session(&id, &nickname).await.is_ok(),
+        None => false,
+    }
+}
+
 /// Get the current ad-hoc queue snapshot
 pub async fn get_queue() -> Result<QueueInfo, ApiError> {
     let client = reqwest::Client::new();
-    let url = format!("{}/api/queue", api_base_url());
+    let url = with_queue_session(format!("{}/api/queue", api_base_url()));
 
-    let response = client
+    let mut response = client
         .get(&url)
         .send()
         .await
         .map_err(|e| ApiError::Request(e.to_string()))?;
+    // #120: 404 means the server no longer has this client's session.
+    if response.status().as_u16() == 404 && queue_session().is_some() && reopen_own_session().await
+    {
+        response = client
+            .get(&url)
+            .send()
+            .await
+            .map_err(|e| ApiError::Request(e.to_string()))?;
+    }
     if !response.status().is_success() {
         return Err(ApiError::Request(format!("status: {}", response.status())));
     }
@@ -362,7 +442,7 @@ pub async fn get_queue() -> Result<QueueInfo, ApiError> {
 /// Enqueue a media item by id
 pub async fn enqueue_media(media_id: String) -> Result<(), ApiError> {
     let client = reqwest::Client::new();
-    let url = format!("{}/api/queue", api_base_url());
+    let url = with_queue_session(format!("{}/api/queue", api_base_url()));
 
     let response = client
         .post(&url)
@@ -379,7 +459,7 @@ pub async fn enqueue_media(media_id: String) -> Result<(), ApiError> {
 /// Remove a queued item by uid
 pub async fn remove_queued(uid: u64) -> Result<(), ApiError> {
     let client = reqwest::Client::new();
-    let url = format!("{}/api/queue/{}", api_base_url(), uid);
+    let url = with_queue_session(format!("{}/api/queue/{}", api_base_url(), uid));
 
     let response = client
         .delete(&url)
@@ -395,7 +475,7 @@ pub async fn remove_queued(uid: u64) -> Result<(), ApiError> {
 /// Reorder the pending queue items to the given uid order
 pub async fn reorder_queue(order: Vec<u64>) -> Result<(), ApiError> {
     let client = reqwest::Client::new();
-    let url = format!("{}/api/queue/order", api_base_url());
+    let url = with_queue_session(format!("{}/api/queue/order", api_base_url()));
 
     let response = client
         .put(&url)
@@ -469,7 +549,7 @@ pub async fn browse(path: Option<String>) -> Result<BrowseInfo, ApiError> {
 /// Enqueue browsed media files by path. Returns (enqueued, failed) counts.
 pub async fn enqueue_files(paths: Vec<String>) -> Result<(usize, usize), ApiError> {
     let client = reqwest::Client::new();
-    let url = format!("{}/api/queue/files", api_base_url());
+    let url = with_queue_session(format!("{}/api/queue/files", api_base_url()));
     let response = client
         .post(&url)
         .json(&serde_json::json!({ "paths": paths }))
@@ -492,6 +572,11 @@ pub async fn enqueue_files(paths: Vec<String>) -> Result<(usize, usize), ApiErro
 pub async fn get_tracks(channel_id: String) -> Result<TracksInfo, ApiError> {
     let client = reqwest::Client::new();
     let url = format!("{}/api/stream/{}/tracks", api_base_url(), channel_id);
+    let url = if channel_id == "queue" {
+        with_queue_session(url)
+    } else {
+        url
+    };
     let response = client
         .get(&url)
         .send()
@@ -807,7 +892,7 @@ pub struct SystemStatus {
 /// does it inline in the shell player's JS).
 pub async fn advance_queue(uid: u64) -> Result<(), ApiError> {
     let client = reqwest::Client::new();
-    let url = format!("{}/api/queue/advance", api_base_url());
+    let url = with_queue_session(format!("{}/api/queue/advance", api_base_url()));
     let response = client
         .post(&url)
         .json(&serde_json::json!({ "uid": uid }))
@@ -918,7 +1003,7 @@ pub async fn get_health() -> Result<HealthInfo, ApiError> {
 pub async fn queue_set_playing(playing: bool) -> Result<(), ApiError> {
     let client = reqwest::Client::new();
     let ep = if playing { "start" } else { "pause" };
-    let url = format!("{}/api/queue/{}", api_base_url(), ep);
+    let url = with_queue_session(format!("{}/api/queue/{}", api_base_url(), ep));
     let response = client
         .post(&url)
         .send()
