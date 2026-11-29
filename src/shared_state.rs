@@ -72,6 +72,9 @@ pub struct SharedAppState {
     pub media_load_lock: Arc<tokio::sync::Mutex<()>>,
     pub generate_lock: Arc<tokio::sync::Mutex<()>>,
 
+    /// Last weather reading (#305); None until a fetch succeeds.
+    pub weather: Arc<RwLock<Option<crate::core::weather::WeatherReading>>>,
+
     /// Broadcast channel for real-time updates
     pub update_tx: broadcast::Sender<StateUpdate>,
 }
@@ -401,6 +404,7 @@ impl SharedAppState {
             media_cache: Arc::new(RwLock::new(None)),
             media_load_lock: Arc::new(tokio::sync::Mutex::new(())),
             generate_lock: Arc::new(tokio::sync::Mutex::new(())),
+            weather: Arc::new(RwLock::new(None)),
             update_tx,
         }
     }
