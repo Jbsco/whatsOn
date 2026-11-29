@@ -1,10 +1,11 @@
 /*******************************************************************************
  *  Queue API - Ad-hoc playlist queue endpoints
  *
- *  A single shared, ephemeral queue (see shared_state::PlaylistQueue) that
- *  plays through the standard streaming path under the reserved channel id
+ *  A single shared queue (see shared_state::PlaylistQueue) that plays
+ *  through the standard streaming path under the reserved channel id
  *  "queue". Clients enqueue indexed media via a library search, remove
- *  items by uid, and watch the queue like any other channel.
+ *  items by uid, and watch the queue like any other channel. Every handler
+ *  that changes the queue saves it, so a restart brings it back (#115).
  ******************************************************************************/
 
 use axum::{
@@ -187,6 +188,7 @@ pub async fn get_queue(State(state): State<AppState>) -> Json<QueueResponse> {
 /// build (#59). No-op (returns playing:false) on an empty queue.
 pub async fn start(State(state): State<AppState>) -> Json<serde_json::Value> {
     let playing = state.queue.write().await.start(Utc::now());
+    state.persist_queue().await;
     Json(serde_json::json!({ "playing": playing }))
 }
 
@@ -202,19 +204,25 @@ pub async fn advance(
     State(state): State<AppState>,
     Json(req): Json<AdvanceRequest>,
 ) -> Json<serde_json::Value> {
-    let mut q = state.queue.write().await;
-    let advanced = q.advance(req.uid, Utc::now());
-    // #73: hand the player the next head so it can declare the new
-    // duration to MSE before opening the session (no 3 s poll lag).
-    let next = q.snapshot().first().map(|h| {
-        serde_json::json!({
-            "uid": h.uid,
-            "duration_seconds": h.media.duration.num_seconds(),
-        })
-    });
+    let (advanced, playing, next) = {
+        let mut q = state.queue.write().await;
+        let advanced = q.advance(req.uid, Utc::now());
+        // #73: hand the player the next head so it can declare the new
+        // duration to MSE before opening the session (no 3 s poll lag).
+        let next = q.snapshot().first().map(|h| {
+            serde_json::json!({
+                "uid": h.uid,
+                "duration_seconds": h.media.duration.num_seconds(),
+            })
+        });
+        (advanced, q.is_playing(), next)
+    };
+    if advanced {
+        state.persist_queue().await;
+    }
     Json(serde_json::json!({
         "advanced": advanced,
-        "playing": q.is_playing(),
+        "playing": playing,
         "next": next,
     }))
 }
@@ -327,6 +335,7 @@ pub async fn diag(
 /// POST /api/queue/pause — freeze playback, retaining the head's position.
 pub async fn pause(State(state): State<AppState>) -> Json<serde_json::Value> {
     state.queue.write().await.pause(Utc::now());
+    state.persist_queue().await;
     Json(serde_json::json!({ "playing": false }))
 }
 
@@ -343,6 +352,7 @@ pub async fn enqueue(
         .ok_or(StatusCode::NOT_FOUND)?;
 
     let uid = state.queue.write().await.enqueue(media);
+    state.persist_queue().await;
     Ok(Json(EnqueueResponse { uid }))
 }
 
@@ -398,6 +408,9 @@ pub async fn enqueue_files(
         let uid = state.queue.write().await.enqueue(item);
         uids.push(uid);
     }
+    if !uids.is_empty() {
+        state.persist_queue().await;
+    }
 
     Json(EnqueueFilesResponse { uids, failed })
 }
@@ -405,12 +418,15 @@ pub async fn enqueue_files(
 /// PUT /api/queue/order — reorder the pending items to the given uid order
 pub async fn reorder(State(state): State<AppState>, Json(req): Json<ReorderRequest>) -> StatusCode {
     state.queue.write().await.set_pending_order(&req.order);
+    state.persist_queue().await;
     StatusCode::NO_CONTENT
 }
 
 /// DELETE /api/queue/:uid — remove an item (removing the playing item skips it)
 pub async fn remove(State(state): State<AppState>, Path(uid): Path<u64>) -> StatusCode {
-    if state.queue.write().await.remove(uid, Utc::now()) {
+    let removed = state.queue.write().await.remove(uid, Utc::now());
+    if removed {
+        state.persist_queue().await;
         StatusCode::NO_CONTENT
     } else {
         StatusCode::NOT_FOUND
