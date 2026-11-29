@@ -1102,7 +1102,7 @@ pub fn preview_slug_matches(
         *dirs.entry(top).or_insert(0) += 1;
     }
     let mut dirs: Vec<(String, usize)> = dirs.into_iter().collect();
-    dirs.sort_by(|a, b| b.1.cmp(&a.1));
+    dirs.sort_by_key(|a| std::cmp::Reverse(a.1));
     let rank_name = match best_rank {
         0 => "exact",
         1 => "prefix",

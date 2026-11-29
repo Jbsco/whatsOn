@@ -199,23 +199,8 @@ pub fn App() -> Element {
     }
 }
 
-/// Application routes
-#[derive(Clone, Routable, Debug, PartialEq)]
-pub enum Route {
-    #[layout(AppShell)]
-    #[route("/")]
-    Home {},
-    #[route("/guide")]
-    Guide {},
-    #[route("/channel/:id")]
-    Channel { id: String },
-    #[route("/player?:channel")]
-    Player { channel: String },
-    #[route("/queue")]
-    Queue {},
-    #[route("/config")]
-    Config {},
-}
+mod route;
+pub use route::Route;
 
 /// #177: persisted window geometry — the normal (not maximized, not
 /// fullscreen) outer position and inner size in physical pixels, plus

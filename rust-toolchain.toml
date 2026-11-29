@@ -5,6 +5,6 @@
 # Bump deliberately, as its own PR: update the version, run ci/check.sh,
 # absorb whatever the new clippy/rustfmt flag.
 [toolchain]
-channel = "1.93.0"
+channel = "1.100.1"
 components = ["rustfmt", "clippy"]
 targets = ["wasm32-unknown-unknown"]
