@@ -665,6 +665,8 @@ fn init_mpv() -> Result<(libmpv2::Mpv, RenderCtx), Box<dyn std::error::Error>> {
         // Hold the last frame at EOF (instead of unloading) so eof-reached is
         // observable and the video does not blank before the next item opens.
         init.set_property("keep-open", true)?;
+        // No pause at EOF: the next item could inherit it and open frozen (#340).
+        let _ = init.set_property("keep-open-pause", false);
         // Hardware decode where safe (parity with the subprocess player);
         // libmpv also defaults to software decoding otherwise.
         init.set_property("hwdec", "auto-safe")?;
@@ -699,13 +701,13 @@ fn apply(mpv: &mut libmpv2::Mpv, cmd: Cmd) -> Option<Cmd> {
             // `start` applies to the next load, avoiding loadfile's
             // version-sensitive positional-options argument.
             let _ = mpv.set_property("start", format!("{:.3}", offset_secs));
-            // keep-open pauses at EOF; without this the NEXT item inherits
-            // that pause and auto-advance opens frozen.
-            let _ = mpv.set_property("pause", false);
             match mpv.command("loadfile", &[&url, "replace"]) {
                 Ok(()) => tracing::info!("embed: playing {url} @ {offset_secs:.1}s (live={live})"),
                 Err(e) => tracing::warn!("embed: loadfile failed: {e}"),
             }
+            // After the load: cleared before it, a pause at the old item's
+            // EOF can come back, and the new item opens frozen (#340).
+            let _ = mpv.set_property("pause", false);
             // Tell the vendored OSC whether this is broadcast (channel)
             // content: it then subtracts the transport controls that would
             // desync wall-clock playback (#139). VOD (queue) keeps them all.
