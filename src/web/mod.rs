@@ -93,6 +93,7 @@ fn create_router(state: AppState) -> Router {
             axum::routing::post(config_api::slug_preview),
         )
         .route("/api/config/export", get(config_api::export_config))
+        .route("/api/config/saved", get(config_api::get_saved_config))
         .route("/api/weather/places", get(weather_api::find_places))
         .route("/api/queue", axum::routing::post(queue::enqueue))
         .route(
