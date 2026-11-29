@@ -158,9 +158,18 @@ jobs:
     env:
       DEBIAN_FRONTEND: noninteractive
     steps:
+      # Canonical's mirrors do not always answer. When an index cannot be
+      # fetched, apt is pointed at Azure's copy, which hosted runner images
+      # use themselves. The install script's own apt-get then uses it too.
       - name: Tools that a desktop system already has
         run: |
-          apt-get update -q
+          strict=(-q -o Acquire::http::Timeout=20 -o APT::Update::Error-Mode=any)
+          if ! apt-get update "${strict[@]}"; then
+              echo "default mirror did not answer: using azure.archive.ubuntu.com"
+              sed -i -E 's#http://(archive|security)\.ubuntu\.com#http://azure.archive.ubuntu.com#' \
+                  /etc/apt/sources.list.d/ubuntu.sources
+              apt-get update "${strict[@]}"
+          fi
           apt-get install -y -q curl sudo tzdata
           echo 'Defaults env_keep += "DEBIAN_FRONTEND"' > /etc/sudoers.d/ci
 
