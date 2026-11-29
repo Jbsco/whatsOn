@@ -341,6 +341,21 @@ impl PlaylistQueue {
         self.playing
     }
 
+    /// #120: the first item is now `offset` in, as its driver's player
+    /// reports. A playing queue moves its anchor; a paused one keeps the
+    /// offset for the next start(). An empty queue has nothing to move.
+    pub fn seek(&mut self, offset: Duration, now: DateTime<Utc>) {
+        let Some(head) = self.items.front() else {
+            return;
+        };
+        let offset = offset.clamp(Duration::zero(), head.media.duration.max(Duration::zero()));
+        if self.playing {
+            self.current_started = Some(now - offset);
+        } else {
+            self.paused_elapsed = Some(offset);
+        }
+    }
+
     /// Remove an item by uid. Removing the currently-playing item skips to
     /// the next one (which starts now). Returns false if the uid is unknown.
     pub fn remove(&mut self, uid: u64, now: DateTime<Utc>) -> bool {
@@ -1277,6 +1292,28 @@ mod tests {
         damaged.load_persisted_queue().await;
         assert!(damaged.queue.read().await.snapshot().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn seek_moves_the_anchor_of_a_playing_queue_and_the_offset_of_a_paused_one() {
+        // #120
+        let t0 = Utc::now();
+        let mut q = PlaylistQueue::default();
+        q.seek(Duration::seconds(30), t0); // empty: nothing happens
+        q.enqueue(item("a", 600));
+        q.start(t0);
+        let later = t0 + Duration::seconds(10);
+        q.seek(Duration::seconds(300), later);
+        assert_eq!(q.started_at(), Some(later - Duration::seconds(300)));
+        // Past the end is the end.
+        q.seek(Duration::seconds(9000), later);
+        assert_eq!(q.started_at(), Some(later - Duration::seconds(600)));
+
+        q.pause(later);
+        q.seek(Duration::seconds(45), later);
+        let resumed = later + Duration::hours(1);
+        assert!(q.start(resumed));
+        assert_eq!(q.started_at(), Some(resumed - Duration::seconds(45)));
     }
 
     #[test]
