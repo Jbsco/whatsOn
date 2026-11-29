@@ -48,7 +48,8 @@ uuid = { version = "1.6", features = ["v4", "serde", "js"] }
 rand = "0.8"
 
 # HTTP client for API calls (supports WASM via fetch)
-reqwest = { version = "0.12", features = ["json"] }
+# rustls, so that the server links no system TLS library (#305).
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 
 # Dioxus - Phase 3 frontend (web WASM + desktop)
 dioxus = { version = "0.7", features = ["router"] }
