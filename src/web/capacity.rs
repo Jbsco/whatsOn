@@ -1,9 +1,9 @@
 /*******************************************************************************
  *  Transcode capacity - how many encodes this machine carries (#324)
  *
- *  A server is told how many transcoded streams it should carry at once. Its
- *  self-test runs one fixed clip through the real encoders, several at a
- *  time, and sizes the hardware and software slots from what it measures.
+ *  A server is told how many hardware and software encodes it should run at
+ *  once. Its self-test runs one fixed clip through the real encoders, several
+ *  at a time, and sizes the slots from what it measures.
  ******************************************************************************/
 
 use axum::{extract::State, http::StatusCode, Json};
@@ -21,21 +21,16 @@ use crate::web::AppState;
 /// Render node that hardware encodes go through.
 pub const VAAPI_DEVICE: &str = "/dev/dri/renderD128";
 
-/// Slots when no number of streams is asked for: what the code had fixed
-/// before this setting existed.
+/// Slots when no numbers are asked for: what the code had fixed before this
+/// setting existed.
 pub const DEFAULT_SLOTS: Slots = Slots {
     hardware: 2,
     software: 3,
     total: 5,
 };
 
-/// Most streams a setting may ask for and a self-test will try.
-pub const MOST_STREAMS: u32 = 12;
-
-/// Hardware encodes a self-test tries at once unless the configuration says
-/// otherwise. Some GPU drivers fail or crash past their session limit, so
-/// the test stays at what the code allowed before it existed.
-pub const HARDWARE_MOST: u32 = 2;
+/// Most encodes of one kind a setting may ask for and a self-test will try.
+pub const MOST_ENCODES: u32 = 12;
 
 /// A level passes when its slowest encode runs this many times realtime.
 /// Channel streams are paced at 1.1, and a server has other work as well.
@@ -147,6 +142,8 @@ pub struct Found {
     pub hardware_limit: Option<String>,
     /// Why the CPU took no more, when it stopped short.
     pub software_limit: Option<String>,
+    /// Why both kinds together took no more, when they stopped short.
+    pub together_limit: Option<String>,
 }
 
 /// Runs levels one more at a time and answers with the last count that
@@ -179,62 +176,50 @@ where
     (passed, None)
 }
 
-/// Finds how many encodes a machine carries. `run(hardware, software)` runs
+/// Finds how many encodes a machine runs. `run(hardware, software)` runs
 /// that many encodes of each kind at once and says how it went.
 ///
 /// Three climbs, each one more at a time:
-/// 1. Hardware encodes alone, up to `wanted` and never past `hardware_most`
-///    (0 there means no hardware encoder).
-/// 2. Software encodes alone, up to `wanted`. Any stream may need the CPU:
-///    subtitles are drawn there, and so is whatever the hardware has no
-///    room for.
-/// 3. Software encodes beside the hardware ones from step 1, until both
-///    together reach `wanted`.
+/// 1. Hardware encodes alone, up to `asked.hardware`. Some GPU drivers fail
+///    or crash past their session limit, so no more than that ever start.
+/// 2. Software encodes alone, up to `asked.software`. Any stream may need
+///    the CPU: subtitles are drawn there, and so is whatever the hardware
+///    has no room for.
+/// 3. Software encodes beside the hardware ones from step 1, up to the
+///    count from step 2.
 ///
 /// The total is what step 3 saw running together. Any mix inside the three
 /// counts asks no more of the machine than a level that passed, as long as
 /// a hardware encode costs the CPU less than a software one.
-pub async fn find_capacity<F, Fut>(wanted: u32, hardware_most: u32, mut run: F) -> Found
+pub async fn find_capacity<F, Fut>(asked: Asked, mut run: F) -> Found
 where
     F: FnMut(u32, u32) -> Fut,
     Fut: Future<Output = Level>,
 {
-    let (hardware, mut hardware_limit) = if hardware_most > 0 {
-        climb(wanted.min(hardware_most), "hardware encodes", |count| {
-            run(count, 0)
-        })
-        .await
-    } else {
-        (0, Some("no hardware encoder was found".to_string()))
-    };
-    if hardware_limit.is_none() && hardware_most < wanted {
-        hardware_limit = Some(format!(
-            "hardware encodes were tried up to {hardware_most}, the most that the configuration allows"
-        ));
-    }
-
-    let (software, software_limit) = climb(wanted, "software encodes", |count| run(0, count)).await;
-
-    let beside = wanted.saturating_sub(hardware).min(software);
-    let (mixed, mixed_limit) = if hardware > 0 && beside > 0 {
+    let (hardware, hardware_limit) =
+        climb(asked.hardware, "hardware encodes", |count| run(count, 0)).await;
+    let (software, software_limit) =
+        climb(asked.software, "software encodes", |count| run(0, count)).await;
+    let (beside, together_limit) = if hardware > 0 && software > 0 {
         climb(
-            beside,
+            software,
             &format!("software encodes beside {hardware} hardware ones"),
             |count| run(hardware, count),
         )
         .await
     } else {
-        (beside, None)
+        (software, None)
     };
 
     Found {
         slots: Slots {
             hardware: hardware as usize,
             software: software as usize,
-            total: (hardware + mixed) as usize,
+            total: (hardware + beside) as usize,
         },
         hardware_limit,
-        software_limit: software_limit.or(mixed_limit),
+        software_limit,
+        together_limit,
     }
 }
 
@@ -242,16 +227,13 @@ where
 /// operator.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CapacityReport {
-    /// Streams that were asked for.
-    pub wanted: u32,
-    /// Most hardware encodes that the test was allowed to try at once.
-    #[serde(default)]
-    pub hardware_most: u32,
-    /// Slots that the test saw running together at NEEDED_SPEED or better.
+    /// Encodes of each kind that were asked for.
+    pub asked: Asked,
+    /// Slots that the test saw running at NEEDED_SPEED or better.
     pub slots: Slots,
-    /// Whether those slots reach `wanted`.
+    /// Whether those slots reach what was asked.
     pub enough: bool,
-    /// One or two sentences for a person.
+    /// A few sentences for a person.
     pub summary: String,
     /// The ffmpeg that was measured. Another version means another test.
     pub ffmpeg: String,
@@ -260,33 +242,51 @@ pub struct CapacityReport {
 }
 
 impl CapacityReport {
+    /// A machine with no hardware encoder is not short of one: every
+    /// transcode there uses the CPU.
     fn from_found(
-        wanted: u32,
-        hardware_most: u32,
+        asked: Asked,
+        hardware_present: bool,
         found: &Found,
         ffmpeg: String,
         tested_at: String,
     ) -> Self {
         let slots = found.slots;
-        let enough = slots.total as u32 >= wanted;
-        let mut summary = format!(
-            "This machine runs {} of {} wanted streams at once. Its hardware encoder takes {} of them, and its CPU can encode {}, which is also the most streams with burned-in subtitles.",
-            (slots.total as u32).min(wanted),
-            wanted,
-            slots.hardware,
-            slots.software
-        );
+        let hardware_wanted = if hardware_present { asked.hardware } else { 0 };
+        let enough = slots.hardware as u32 >= hardware_wanted
+            && slots.software as u32 >= asked.software
+            && slots.total as u32 >= hardware_wanted + asked.software;
+        let mut summary = if !hardware_present {
+            "No hardware encoder was found, so every transcode uses the CPU.".to_string()
+        } else if asked.hardware == 0 {
+            "Hardware encodes are off.".to_string()
+        } else {
+            format!(
+                "Hardware encodes: {} of {} wanted.",
+                slots.hardware, asked.hardware
+            )
+        };
+        summary.push_str(&format!(
+            " Software encodes: {} of {} wanted.",
+            slots.software, asked.software
+        ));
+        if slots.hardware > 0 {
+            summary.push_str(&format!(" Both kinds together: {} at once.", slots.total));
+        }
         if !enough {
-            for limit in [&found.hardware_limit, &found.software_limit]
-                .into_iter()
-                .flatten()
+            for limit in [
+                &found.hardware_limit,
+                &found.software_limit,
+                &found.together_limit,
+            ]
+            .into_iter()
+            .flatten()
             {
                 summary.push_str(&format!(" Limit: {limit}."));
             }
         }
         Self {
-            wanted,
-            hardware_most,
+            asked,
             slots,
             enough,
             summary,
@@ -295,58 +295,64 @@ impl CapacityReport {
         }
     }
 
-    /// Whether this result answers a question: that many streams, with that
-    /// many hardware encodes allowed, on that ffmpeg.
+    /// Whether this result answers a question: those numbers, on that
+    /// ffmpeg.
     pub fn answers(&self, asked: &Asked, ffmpeg: &str) -> bool {
-        self.wanted == asked.streams
-            && self.hardware_most == asked.hardware_most
-            && self.ffmpeg == ffmpeg
+        self.asked == *asked && self.ffmpeg == ffmpeg
     }
 }
 
-/// What a self-test is asked: how many streams, and how many hardware
-/// encodes it may try at once.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What a self-test is asked: how many encodes of each kind should run at
+/// once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Asked {
-    pub streams: u32,
-    pub hardware_most: u32,
+    pub hardware: u32,
+    pub software: u32,
 }
 
 impl Asked {
-    /// From the configuration, or None when no number of streams is set.
-    pub fn from_settings(
-        settings: Option<&crate::core::config::TranscodeSettings>,
-    ) -> Option<Self> {
-        let settings = settings?;
-        Some(Self::new(settings.streams?, settings.hardware_most))
-    }
-
-    pub fn new(streams: u32, hardware_most: Option<u32>) -> Self {
+    /// A number that is not given is the built-in one. Software is at least
+    /// 1: burned-in subtitles need the CPU.
+    pub fn new(hardware: Option<u32>, software: Option<u32>) -> Self {
         Self {
-            streams: streams.clamp(1, MOST_STREAMS),
-            hardware_most: hardware_most.unwrap_or(HARDWARE_MOST).min(MOST_STREAMS),
+            hardware: hardware
+                .unwrap_or(DEFAULT_SLOTS.hardware as u32)
+                .min(MOST_ENCODES),
+            software: software
+                .unwrap_or(DEFAULT_SLOTS.software as u32)
+                .clamp(1, MOST_ENCODES),
         }
     }
 
-    /// What is asked when no number of streams is set: as many as the
-    /// built-in slots allow.
-    pub fn unset(hardware_most: Option<u32>) -> Self {
-        Self::new(DEFAULT_SLOTS.total as u32, hardware_most)
+    /// What the configuration asks.
+    pub fn of(settings: Option<&crate::core::config::TranscodeSettings>) -> Self {
+        Self::new(
+            settings.and_then(|t| t.hardware),
+            settings.and_then(|t| t.software),
+        )
     }
 
-    /// What the configuration asks, with or without a number of streams.
-    pub fn of(settings: Option<&crate::core::config::TranscodeSettings>) -> Self {
-        Self::from_settings(settings)
-            .unwrap_or_else(|| Self::unset(settings.and_then(|t| t.hardware_most)))
+    /// Whether the configuration sets a number at all.
+    pub fn is_set(settings: Option<&crate::core::config::TranscodeSettings>) -> bool {
+        settings.is_some_and(|t| t.hardware.is_some() || t.software.is_some())
     }
 }
 
 /// Slots to run with: a stored result when it answers what is asked with
-/// this ffmpeg and found at least one slot, and the built-in slots otherwise.
+/// this ffmpeg and found at least one slot. Otherwise the built-in slots,
+/// and never more of a kind than is asked.
 pub fn slots_for(asked: &Asked, stored: Option<&CapacityReport>, ffmpeg: &str) -> Slots {
     match stored {
         Some(report) if report.answers(asked, ffmpeg) && report.slots.total > 0 => report.slots,
-        _ => DEFAULT_SLOTS,
+        _ => {
+            let hardware = DEFAULT_SLOTS.hardware.min(asked.hardware as usize);
+            let software = DEFAULT_SLOTS.software.min(asked.software as usize);
+            Slots {
+                hardware,
+                software,
+                total: DEFAULT_SLOTS.total.min(hardware + software),
+            }
+        }
     }
 }
 
@@ -530,19 +536,18 @@ async fn run_level(clip: &Path, hardware: u32, software: u32) -> Level {
 
 /// The self-test: makes the clip, searches the levels, and reports.
 pub async fn self_test(asked: Asked) -> CapacityReport {
-    let wanted = asked.streams;
     let ffmpeg = ffmpeg_version().await;
     let tested_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
     let dir = std::env::temp_dir().join(format!("whatson-capacity-{}", std::process::id()));
     let _ = tokio::fs::create_dir_all(&dir).await;
+    let hardware_present = Path::new(VAAPI_DEVICE).exists();
     let report = match make_clip(&dir).await {
         Ok(clip) => {
-            let hardware_most = if Path::new(VAAPI_DEVICE).exists() {
-                asked.hardware_most
-            } else {
-                0
+            let tried = Asked {
+                hardware: if hardware_present { asked.hardware } else { 0 },
+                ..asked
             };
-            let found = find_capacity(wanted, hardware_most, |hardware, software| {
+            let found = find_capacity(tried, |hardware, software| {
                 let clip = clip.clone();
                 async move {
                     let level = run_level(&clip, hardware, software).await;
@@ -551,11 +556,10 @@ pub async fn self_test(asked: Asked) -> CapacityReport {
                 }
             })
             .await;
-            CapacityReport::from_found(wanted, asked.hardware_most, &found, ffmpeg, tested_at)
+            CapacityReport::from_found(asked, hardware_present, &found, ffmpeg, tested_at)
         }
         Err(reason) => CapacityReport {
-            wanted,
-            hardware_most: asked.hardware_most,
+            asked,
             slots: Slots {
                 hardware: 0,
                 software: 0,
@@ -598,8 +602,9 @@ pub async fn save_report(path: &Path, report: &CapacityReport) {
     }
 }
 
-/// Runs the self-test for a running server, keeps its result and resizes
-/// the gate. Answers None when a test is already running.
+/// Runs the self-test for a running server and keeps its result. The gate is
+/// resized when the test was for the numbers that the server runs with.
+/// Answers None when a test is already running.
 pub async fn test_and_apply(state: &AppState, asked: Asked) -> Option<CapacityReport> {
     if state.capacity_testing.swap(true, Ordering::SeqCst) {
         return None;
@@ -609,7 +614,7 @@ pub async fn test_and_apply(state: &AppState, asked: Asked) -> Option<CapacityRe
     if let Some(path) = report_file(&state.config.app.resolved_database_path()) {
         save_report(&path, &report).await;
     }
-    if report.slots.total > 0 {
+    if report.slots.total > 0 && asked == Asked::of(state.config.app.transcode.as_ref()) {
         state.transcode.resize(report.slots);
     }
     *state.capacity_report.write().await = Some(report.clone());
@@ -618,11 +623,10 @@ pub async fn test_and_apply(state: &AppState, asked: Asked) -> Option<CapacityRe
 }
 
 /// At startup: use a stored result that still answers the setting, and run
-/// the self-test in the background when a set number of streams has none
-/// yet. With no number set, no test starts.
+/// the self-test in the background when a set number has none yet. With no
+/// number set, no test starts.
 pub async fn start(state: &AppState) {
     let settings = state.config.app.transcode.as_ref();
-    let configured = Asked::from_settings(settings);
     let asked = Asked::of(settings);
     let ffmpeg = ffmpeg_version().await;
     let stored = match report_file(&state.config.app.resolved_database_path()) {
@@ -642,7 +646,7 @@ pub async fn start(state: &AppState) {
         *state.capacity_report.write().await = stored;
         return;
     }
-    if configured.is_none() {
+    if !Asked::is_set(settings) {
         return;
     }
     let state = state.clone();
@@ -654,8 +658,8 @@ pub async fn start(state: &AppState) {
             return;
         }
         info!(
-            "capacity test: no result yet for {} wanted streams, testing now",
-            asked.streams
+            "capacity test: no result yet for {} hardware and {} software encodes, testing now",
+            asked.hardware, asked.software
         );
         test_and_apply(&state, asked).await;
     });
@@ -664,12 +668,14 @@ pub async fn start(state: &AppState) {
 /// What GET /api/transcode/capacity answers.
 #[derive(Debug, Serialize)]
 pub struct CapacityStatus {
-    /// Streams asked for in the configuration that runs.
-    pub wanted: Option<u32>,
+    /// Numbers asked for in the configuration that runs, when it sets any.
+    pub wanted: Option<Asked>,
     /// Slots in use for new streams.
     pub slots: Slots,
     /// Last self-test result, if any.
     pub report: Option<CapacityReport>,
+    /// Whether that result is for the numbers that the server runs with.
+    pub report_in_use: bool,
     /// A self-test is running now.
     pub testing: bool,
     /// Encodes that viewers of one channel share right now (#121).
@@ -678,20 +684,34 @@ pub struct CapacityStatus {
 
 /// GET /api/transcode/capacity
 pub async fn get_capacity(State(state): State<AppState>) -> Json<CapacityStatus> {
+    let settings = state.config.app.transcode.as_ref();
+    let asked = Asked::of(settings);
+    let report = state.capacity_report.read().await.clone();
     Json(CapacityStatus {
-        wanted: state.config.app.transcode.as_ref().and_then(|t| t.streams),
+        wanted: Asked::is_set(settings).then_some(asked),
         slots: state.transcode.slots(),
-        report: state.capacity_report.read().await.clone(),
+        report_in_use: report.as_ref().is_some_and(|r| r.asked == asked),
+        report,
         testing: state.capacity_testing.load(Ordering::SeqCst),
         shared_encodes: state.shared_encodes.running(),
     })
 }
 
+/// Numbers to test for. One that is not given is the built-in one.
+#[derive(Debug, Deserialize)]
+pub struct Numbers {
+    #[serde(default)]
+    pub hardware: Option<u32>,
+    #[serde(default)]
+    pub software: Option<u32>,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct SelfTestRequest {
-    /// Streams to test for. Without it, the configured number.
+    /// Numbers to test for in place of the configured ones, so that an
+    /// operator can try them before saving them.
     #[serde(default)]
-    pub streams: Option<u32>,
+    pub numbers: Option<Numbers>,
 }
 
 /// POST /api/transcode/selftest — runs the self-test now and answers with
@@ -704,10 +724,9 @@ pub async fn post_selftest(
     if state.active_stream_count() > 0 {
         return Err(StatusCode::CONFLICT);
     }
-    let settings = state.config.app.transcode.as_ref();
-    let asked = match request.streams {
-        Some(streams) => Asked::new(streams, settings.and_then(|t| t.hardware_most)),
-        None => Asked::of(settings),
+    let asked = match request.numbers {
+        Some(numbers) => Asked::new(numbers.hardware, numbers.software),
+        None => Asked::of(state.config.app.transcode.as_ref()),
     };
     test_and_apply(&state, asked)
         .await
@@ -722,8 +741,8 @@ mod tests {
     /// A machine whose hardware encoder takes `sessions` at once, and whose
     /// CPU keeps `cpu` units of work at speed: a software encode is two
     /// units and a hardware encode one, for its decode.
-    async fn machine(wanted: u32, hardware_most: u32, sessions: u32, cpu: u32) -> Found {
-        find_capacity(wanted, hardware_most, |hardware, software| async move {
+    async fn machine(asked: Asked, sessions: u32, cpu: u32) -> Found {
+        find_capacity(asked, |hardware, software| async move {
             if hardware > sessions {
                 Level::Failed {
                     reason: "no free session".into(),
@@ -737,15 +756,42 @@ mod tests {
         .await
     }
 
-    fn report(wanted: u32, found: &Found) -> CapacityReport {
-        CapacityReport::from_found(wanted, 12, found, "ffmpeg n".into(), "t".into())
+    fn report(asked: Asked, found: &Found) -> CapacityReport {
+        CapacityReport::from_found(asked, true, found, "ffmpeg n".into(), "t".into())
+    }
+
+    #[tokio::test]
+    async fn test_a_machine_that_runs_all_that_is_wanted() {
+        let asked = Asked {
+            hardware: 2,
+            software: 3,
+        };
+        let found = machine(asked, 4, 8).await;
+        assert_eq!(
+            found.slots,
+            Slots {
+                hardware: 2,
+                software: 3,
+                total: 5
+            }
+        );
+        let report = report(asked, &found);
+        assert!(report.enough);
+        assert_eq!(
+            report.summary,
+            "Hardware encodes: 2 of 2 wanted. Software encodes: 3 of 3 wanted. Both kinds together: 5 at once."
+        );
     }
 
     #[tokio::test]
     async fn test_three_climbs_size_three_counts() {
-        // Two GPU sessions and a CPU good for four software encodes: five
-        // wanted. Beside two hardware encodes the CPU has room for three.
-        let found = machine(5, 12, 2, 8).await;
+        // Two GPU sessions and a CPU good for four software encodes. Beside
+        // two hardware encodes the CPU has room for three.
+        let asked = Asked {
+            hardware: 2,
+            software: 4,
+        };
+        let found = machine(asked, 2, 8).await;
         assert_eq!(
             found.slots,
             Slots {
@@ -754,21 +800,25 @@ mod tests {
                 total: 5
             }
         );
-        assert!(found
-            .hardware_limit
-            .as_deref()
-            .unwrap()
-            .contains("no free session"));
-        let report = report(5, &found);
-        assert!(report.enough);
-        assert!(report.summary.starts_with("This machine runs 5 of 5"));
+        assert_eq!(found.hardware_limit, None);
+        assert_eq!(found.software_limit, None);
+        let report = report(asked, &found);
+        assert!(!report.enough);
+        assert_eq!(
+            report.summary,
+            "Hardware encodes: 2 of 2 wanted. Software encodes: 4 of 4 wanted. Both kinds together: 5 at once. Limit: 4 software encodes beside 2 hardware ones at once ran at 0.9 times realtime."
+        );
     }
 
     #[tokio::test]
     async fn test_shortfall_names_what_limited_it() {
-        // Six wanted. Two sessions, and a CPU good for two software encodes
-        // alone, one beside the hardware ones.
-        let found = machine(6, 12, 2, 4).await;
+        // Four hardware and three software wanted. Two sessions, and a CPU
+        // good for two software encodes alone, one beside the hardware ones.
+        let asked = Asked {
+            hardware: 4,
+            software: 3,
+        };
+        let found = machine(asked, 2, 4).await;
         assert_eq!(
             found.slots,
             Slots {
@@ -777,61 +827,36 @@ mod tests {
                 total: 3
             }
         );
-        let report = report(6, &found);
+        let report = report(asked, &found);
         assert!(!report.enough);
-        assert!(report.summary.starts_with("This machine runs 3 of 6"));
+        assert!(report.summary.starts_with(
+            "Hardware encodes: 2 of 4 wanted. Software encodes: 2 of 3 wanted. Both kinds together: 3 at once."
+        ));
         assert!(report.summary.contains("no free session"));
         assert!(report.summary.contains("0.9 times realtime"));
     }
 
     #[tokio::test]
-    async fn test_software_keeps_its_own_count_when_hardware_is_enough() {
-        // Two wanted and a GPU that takes both: subtitles still need the
-        // CPU, so its count is measured alone, and the total stays at two.
-        let found = machine(2, 12, 4, 8).await;
-        assert_eq!(
-            found.slots,
-            Slots {
-                hardware: 2,
-                software: 2,
-                total: 2
-            }
-        );
-        assert!(report(2, &found).enough);
-    }
-
-    #[tokio::test]
-    async fn test_no_hardware_encoder_is_software_only() {
-        let found = machine(3, 0, 0, 4).await;
-        assert_eq!(
-            found.slots,
-            Slots {
-                hardware: 0,
-                software: 2,
-                total: 2
-            }
-        );
-        assert_eq!(
-            found.hardware_limit.as_deref(),
-            Some("no hardware encoder was found")
-        );
-    }
-
-    #[tokio::test]
-    async fn test_hardware_is_never_tried_past_its_most() {
-        // A GPU that would take five sessions, and a test allowed two: the
-        // third is never started.
+    async fn test_hardware_is_never_tried_past_its_number() {
+        // A GPU that would take five sessions, with two wanted: the third
+        // is never started.
         let mut most_hardware_seen = 0;
-        let found = find_capacity(5, 2, |hardware, software| {
-            most_hardware_seen = most_hardware_seen.max(hardware);
-            async move {
-                if hardware + 2 * software > 8 {
-                    Level::TooSlow { slowest: 1.0 }
-                } else {
-                    Level::Passed { slowest: 3.0 }
+        let found = find_capacity(
+            Asked {
+                hardware: 2,
+                software: 4,
+            },
+            |hardware, software| {
+                most_hardware_seen = most_hardware_seen.max(hardware);
+                async move {
+                    if hardware + 2 * software > 8 {
+                        Level::TooSlow { slowest: 1.0 }
+                    } else {
+                        Level::Passed { slowest: 3.0 }
+                    }
                 }
-            }
-        })
+            },
+        )
         .await;
         assert_eq!(most_hardware_seen, 2);
         assert_eq!(
@@ -842,106 +867,232 @@ mod tests {
                 total: 5
             }
         );
-        assert!(found
-            .hardware_limit
-            .as_deref()
-            .unwrap()
-            .contains("tried up to 2"));
+        assert_eq!(found.hardware_limit, None);
+    }
+
+    #[tokio::test]
+    async fn test_hardware_off_is_software_only() {
+        let asked = Asked {
+            hardware: 0,
+            software: 3,
+        };
+        let mut most_hardware_seen = 0;
+        let found = find_capacity(asked, |hardware, software| {
+            most_hardware_seen = most_hardware_seen.max(hardware);
+            async move {
+                if 2 * software > 4 {
+                    Level::TooSlow { slowest: 0.9 }
+                } else {
+                    Level::Passed { slowest: 2.0 }
+                }
+            }
+        })
+        .await;
+        assert_eq!(most_hardware_seen, 0);
+        assert_eq!(
+            found.slots,
+            Slots {
+                hardware: 0,
+                software: 2,
+                total: 2
+            }
+        );
+        let report = report(asked, &found);
+        assert!(!report.enough);
+        assert!(report.summary.starts_with(
+            "Hardware encodes are off. Software encodes: 2 of 3 wanted. Limit: 3 software encodes at once"
+        ));
+    }
+
+    #[tokio::test]
+    async fn test_a_machine_with_no_hardware_encoder_is_not_short_of_one() {
+        // What self_test does there: it tries no hardware encode, and
+        // reports against what was asked.
+        let asked = Asked {
+            hardware: 2,
+            software: 2,
+        };
+        let found = machine(
+            Asked {
+                hardware: 0,
+                ..asked
+            },
+            0,
+            8,
+        )
+        .await;
+        let report =
+            CapacityReport::from_found(asked, false, &found, "ffmpeg n".into(), "t".into());
+        assert_eq!(report.asked, asked);
+        assert_eq!(
+            report.slots,
+            Slots {
+                hardware: 0,
+                software: 2,
+                total: 2
+            }
+        );
+        assert!(report.enough);
+        assert_eq!(
+            report.summary,
+            "No hardware encoder was found, so every transcode uses the CPU. Software encodes: 2 of 2 wanted."
+        );
     }
 
     #[test]
     fn test_asked_defaults_and_bounds() {
         assert_eq!(
-            Asked::new(4, None),
+            Asked::new(None, None),
             Asked {
-                streams: 4,
-                hardware_most: HARDWARE_MOST
+                hardware: 2,
+                software: 3
             }
         );
-        assert_eq!(Asked::new(0, None).streams, 1);
-        assert_eq!(Asked::new(99, Some(99)).streams, MOST_STREAMS);
-        assert_eq!(Asked::new(99, Some(99)).hardware_most, MOST_STREAMS);
-        assert_eq!(Asked::from_settings(None), None);
+        assert_eq!(
+            Asked::new(Some(4), None),
+            Asked {
+                hardware: 4,
+                software: 3
+            }
+        );
+        assert_eq!(
+            Asked::new(None, Some(5)),
+            Asked {
+                hardware: 2,
+                software: 5
+            }
+        );
+        assert_eq!(
+            Asked::new(Some(0), Some(0)),
+            Asked {
+                hardware: 0,
+                software: 1
+            }
+        );
+        assert_eq!(
+            Asked::new(Some(99), Some(99)),
+            Asked {
+                hardware: MOST_ENCODES,
+                software: MOST_ENCODES
+            }
+        );
     }
 
     #[test]
-    fn test_no_number_of_streams_asks_for_the_built_in_number() {
-        // #336
+    fn test_what_a_configuration_asks() {
         use crate::core::config::TranscodeSettings;
-        let built_in = Asked {
-            streams: DEFAULT_SLOTS.total as u32,
-            hardware_most: HARDWARE_MOST,
-        };
+        let built_in = Asked::new(None, None);
         assert_eq!(Asked::of(None), built_in);
+        assert!(!Asked::is_set(None));
         let sharing_only = TranscodeSettings {
             share_channel_encodes: true,
             ..Default::default()
         };
         assert_eq!(Asked::of(Some(&sharing_only)), built_in);
-        let limited = TranscodeSettings {
-            hardware_most: Some(1),
+        assert!(!Asked::is_set(Some(&sharing_only)));
+        let both = TranscodeSettings {
+            hardware: Some(2),
+            software: Some(5),
             ..Default::default()
         };
-        assert_eq!(Asked::of(Some(&limited)).hardware_most, 1);
-        let set = TranscodeSettings {
-            streams: Some(3),
-            ..Default::default()
-        };
-        assert_eq!(Asked::of(Some(&set)), Asked::new(3, None));
-
-        // A result of a test for the built-in number is used with no number set.
-        let report = CapacityReport {
-            wanted: built_in.streams,
-            hardware_most: built_in.hardware_most,
-            slots: Slots {
+        assert_eq!(
+            Asked::of(Some(&both)),
+            Asked {
                 hardware: 2,
-                software: 5,
-                total: 5,
-            },
-            enough: true,
-            summary: String::new(),
-            ffmpeg: "ffmpeg version n9".into(),
-            tested_at: String::new(),
+                software: 5
+            }
+        );
+        assert!(Asked::is_set(Some(&both)));
+        let one = TranscodeSettings {
+            software: Some(4),
+            ..Default::default()
         };
         assert_eq!(
-            slots_for(&Asked::of(None), Some(&report), "ffmpeg version n9"),
-            report.slots
+            Asked::of(Some(&one)),
+            Asked {
+                hardware: 2,
+                software: 4
+            }
         );
-        assert_eq!(
-            slots_for(&Asked::of(Some(&set)), Some(&report), "ffmpeg version n9"),
-            DEFAULT_SLOTS
-        );
+        assert!(Asked::is_set(Some(&one)));
     }
 
     #[test]
     fn test_stored_result_is_used_only_for_what_it_measured() {
+        let asked = Asked {
+            hardware: 3,
+            software: 4,
+        };
         let report = CapacityReport {
-            wanted: 4,
-            hardware_most: 3,
+            asked,
             slots: Slots {
                 hardware: 3,
                 software: 2,
                 total: 4,
             },
-            enough: true,
+            enough: false,
             summary: String::new(),
             ffmpeg: "ffmpeg version n9".into(),
             tested_at: String::new(),
         };
         let stored = Some(&report);
-        let same = Asked::new(4, Some(3));
-        assert_eq!(slots_for(&same, stored, "ffmpeg version n9"), report.slots);
-        // Another number wanted, another hardware most, another ffmpeg, or
-        // no number set: built-in slots.
-        for (asked, ffmpeg) in [
-            (Asked::new(5, Some(3)), "ffmpeg version n9"),
-            (Asked::new(4, Some(2)), "ffmpeg version n9"),
-            (same, "ffmpeg version n10"),
+        assert_eq!(slots_for(&asked, stored, "ffmpeg version n9"), report.slots);
+        // Other numbers, another ffmpeg, or no number set: built-in slots.
+        for (other, ffmpeg) in [
+            (
+                Asked {
+                    hardware: 3,
+                    software: 5,
+                },
+                "ffmpeg version n9",
+            ),
+            (
+                Asked {
+                    hardware: 2,
+                    software: 4,
+                },
+                "ffmpeg version n9",
+            ),
+            (asked, "ffmpeg version n10"),
             (Asked::of(None), "ffmpeg version n9"),
         ] {
-            assert_eq!(slots_for(&asked, stored, ffmpeg), DEFAULT_SLOTS);
+            assert_eq!(slots_for(&other, stored, ffmpeg), DEFAULT_SLOTS);
         }
-        assert_eq!(slots_for(&same, None, "ffmpeg version n9"), DEFAULT_SLOTS);
+        assert_eq!(slots_for(&asked, None, "ffmpeg version n9"), DEFAULT_SLOTS);
+        // With no result yet, hardware that is turned off stays off.
+        let software_only = Asked {
+            hardware: 0,
+            software: 1,
+        };
+        assert_eq!(
+            slots_for(&software_only, stored, "ffmpeg version n9"),
+            Slots {
+                hardware: 0,
+                software: 1,
+                total: 1
+            }
+        );
+
+        // #336: with no number set, a result for the built-in numbers is used.
+        let built_in = CapacityReport {
+            asked: Asked::of(None),
+            slots: Slots {
+                hardware: 2,
+                software: 3,
+                total: 4,
+            },
+            ..report.clone()
+        };
+        assert_eq!(
+            slots_for(&Asked::of(None), Some(&built_in), "ffmpeg version n9"),
+            built_in.slots
+        );
+    }
+
+    #[test]
+    fn test_a_result_kept_for_a_number_of_streams_is_not_read() {
+        let old = r#"{"wanted":5,"hardware_most":2,"slots":{"hardware":2,"software":5,"total":5},"enough":true,"summary":"s","ffmpeg":"f","tested_at":"t"}"#;
+        assert!(serde_json::from_str::<CapacityReport>(old).is_err());
     }
 
     #[test]

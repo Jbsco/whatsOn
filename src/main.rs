@@ -37,11 +37,12 @@ struct Cli {
     check_config: bool,
 
     /// Test how many transcodes this machine runs at once, keep the result
-    /// beside the database, and exit. Takes the number of streams to test
-    /// for; without one, `app.transcode.streams` from the configuration.
-    /// Exits 1 when the machine cannot carry that number.
-    #[arg(long, value_name = "STREAMS", num_args = 0..=1, default_missing_value = "0")]
-    self_test: Option<u32>,
+    /// beside the database, and exit. Without numbers it tests for
+    /// `app.transcode` from the configuration; with two, for that many
+    /// hardware and software encodes. Exits 1 when the machine cannot run
+    /// them.
+    #[arg(long, value_names = ["HARDWARE", "SOFTWARE"], num_args = 0..=2)]
+    self_test: Option<Vec<u32>>,
 
     /// Display schedule for a channel
     #[arg(long, value_name = "CHANNEL")]
@@ -136,23 +137,18 @@ async fn main() -> anyhow::Result<()> {
         warn!("FFmpeg/ffprobe not found in PATH. Media metadata extraction will fail.");
     }
 
-    if let Some(asked) = cli.self_test {
+    if let Some(numbers) = cli.self_test.as_deref() {
         use whatson::web::capacity;
-        let configured = config.app.transcode.as_ref().and_then(|t| t.streams);
-        let wanted = match (asked, configured) {
-            (0, Some(streams)) => streams,
-            (0, None) => anyhow::bail!(
-                "--self-test needs a number of streams, or app.transcode.streams in the configuration"
+        let asked = match numbers {
+            [] => capacity::Asked::of(config.app.transcode.as_ref()),
+            [hardware, software] => capacity::Asked::new(Some(*hardware), Some(*software)),
+            _ => anyhow::bail!(
+                "--self-test takes two numbers, hardware encodes then software encodes, or none"
             ),
-            (streams, _) => streams,
         };
-        let asked = capacity::Asked::new(
-            wanted,
-            config.app.transcode.as_ref().and_then(|t| t.hardware_most),
-        );
         println!(
-            "Testing for {} transcoded stream(s), with up to {} on the hardware encoder at once. This takes up to a minute or two.",
-            asked.streams, asked.hardware_most
+            "Testing for {} hardware and {} software encode(s) at once. This takes up to a few minutes.",
+            asked.hardware, asked.software
         );
         let report = capacity::self_test(asked).await;
         println!("{}", report.summary);

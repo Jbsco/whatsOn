@@ -780,9 +780,15 @@ pub struct CapacityReportInfo {
 /// What GET /api/transcode/capacity answers.
 #[derive(Debug, Clone, PartialEq, serde::Deserialize)]
 pub struct CapacityInfo {
-    pub wanted: Option<u32>,
+    /// Numbers that the running configuration sets, in whatever shape the
+    /// server gives them. Only whether there are any is read.
+    #[serde(default)]
+    pub wanted: Option<serde_json::Value>,
     pub slots: SlotsInfo,
     pub report: Option<CapacityReportInfo>,
+    /// Whether that result is for the numbers that the server runs with.
+    #[serde(default)]
+    pub report_in_use: bool,
     #[serde(default)]
     pub testing: bool,
 }
@@ -805,14 +811,18 @@ pub async fn get_capacity() -> Result<CapacityInfo, ApiError> {
         .map_err(|e| ApiError::Parse(e.to_string()))
 }
 
-/// Runs the server's capacity self-test for its running configuration and
-/// answers with the result's summary, or with why it did not run.
-pub async fn run_capacity_test() -> Result<String, String> {
+/// Runs the server's capacity self-test for these numbers, where one that
+/// is not given is the built-in one, and answers with the result's summary
+/// or with why it did not run.
+pub async fn run_capacity_test(
+    hardware: Option<u32>,
+    software: Option<u32>,
+) -> Result<String, String> {
     let client = reqwest::Client::new();
     let url = format!("{}/api/transcode/selftest", api_base_url());
     let response = client
         .post(&url)
-        .json(&serde_json::json!({}))
+        .json(&serde_json::json!({ "numbers": { "hardware": hardware, "software": software } }))
         .send()
         .await
         .map_err(|e| format!("The test did not start: {e}"))?;
