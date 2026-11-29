@@ -52,7 +52,6 @@ jobs:
         run: |
           rustup toolchain install
           rustup show
-          rustup target add x86_64-pc-windows-msvc
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -108,6 +107,7 @@ jobs:
             command -v "$tool" || { echo "missing: $tool"; exit 1; }
           done
           dx --version
+          rustup target list --installed | grep -x x86_64-pc-windows-msvc
 
       - name: Tag this merge (next patch)
         run: |

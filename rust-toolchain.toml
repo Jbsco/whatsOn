@@ -7,4 +7,6 @@
 [toolchain]
 channel = "1.100.1"
 components = ["rustfmt", "clippy"]
-targets = ["wasm32-unknown-unknown"]
+# wasm32 for the browser client, windows-msvc for the Windows client that
+# packaging/build-clients.sh cross-builds.
+targets = ["wasm32-unknown-unknown", "x86_64-pc-windows-msvc"]
