@@ -79,9 +79,29 @@ with the title's codec layout (`ffprobe -show_streams`).
 
 ### HDR content plays with washed-out colors in the browser
 
-A known limitation, not a file defect: the live transcode does not
-tone-map (#131). The native client plays HDR correctly (mpv tone-maps or
-passes through). Disposition: watch HDR on the native client.
+The server tone-maps HDR10 and HLG sources to SDR for the browser (#131).
+Washed-out colors mean that step did not run. Check in this order:
+
+1. Find that stream's line in the server journal. It ends in
+   `hdr=tone-mapped`, `hdr=untouched` or `hdr=no`.
+2. `hdr=untouched`: this server's ffmpeg has no `zscale` or no `tonemap`
+   filter. `ffmpeg -hide_banner -filters | grep -E ' (zscale|tonemap) '`
+   lists both on a build that can tone-map. Install an ffmpeg built with
+   libzimg.
+3. `hdr=no`: the file does not declare an HDR transfer.
+   `ffprobe -show_entries stream=color_transfer` prints `smpte2084` (PQ) or
+   `arib-std-b67` (HLG) for a file that does.
+
+Dolby Vision without an HDR10 or HLG base layer (profile 5) is not
+tone-mapped correctly. The native client plays HDR as mastered (mpv
+tone-maps or passes through).
+
+### An HDR title stutters in the browser
+
+Tone-mapping runs on the CPU, after a scale down to 1080p. A 4K HDR source
+needs a software HEVC decode as well, so an older server can fall under
+realtime on it. Lower the channel's `transcode_resolution`, or watch that
+title on the native client.
 
 ### High-bitrate 4K stutters on the native client
 
