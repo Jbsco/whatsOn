@@ -1624,6 +1624,7 @@ main.config {
 .builder-toolbar h2 { margin-right: auto; }
 .builder-status { color: var(--text-muted, #999); font-size: 0.85rem; margin: 0.25rem 0 0.5rem; }
 .builder-state { color: var(--text-muted, #999); font-size: 0.85rem; }
+.config-builder .field-invalid { outline: 1px solid var(--accent); }
 .builder-toolbar .btn-primary {
     background-color: var(--accent);
     border-color: var(--accent);
