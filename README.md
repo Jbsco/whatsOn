@@ -96,7 +96,7 @@ Operations:
   restarts the server once nobody is watching.
 - Capacity self-test: say how many transcoded streams the server should
   run at once, and it measures its encoders and sets its limits, or reports
-  how many it can run.
+  how many it can run. Viewers of one channel can share one encode.
 - Optional current weather on the guide page, from Open-Meteo: off by
   default, set up in the config file or the GUI with a place search.
 - `/health` reports build identity, active viewers (stream sessions plus

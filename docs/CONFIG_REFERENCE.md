@@ -483,6 +483,7 @@ app:
   transcode:
     streams: 4          # Optional: transcoded streams wanted at once
     hardware_most: 2    # Optional: most hardware encodes the self-test tries
+    share_channel_encodes: true  # Optional: one encode for a channel's viewers
 ```
 
 Without `transcode`, the server runs at most 2 encodes on its hardware
@@ -519,6 +520,22 @@ number. Raise it only for a GPU that is known to take more.
 
 What the test does not measure: sources above 1080p, HEVC decoding, and HDR
 tone-mapping all cost more than its test clip.
+
+`share_channel_encodes` is off unless set. With it on, viewers of one
+channel who need a transcode share one ffmpeg and one encoder slot. The
+server keeps that encode's last twenty seconds. A new viewer gets the last
+eight, then each new piece as it is made, with times moved so that every
+viewer's stream starts at zero.
+
+A viewer who picks another audio track, other subtitles or another height
+gets an encode of their own. Channels whose files are copied without
+transcoding are not affected, and neither is the queue, whose playhead
+belongs to each client. An encode stops eight seconds after its last viewer
+leaves, or when its program ends.
+
+A shared encode differs from a private one in two ways: it has a key
+frame every two seconds, and it reads its source at realtime where a
+private one reads at 1.1 times realtime.
 
 ## Global Media Paths
 
