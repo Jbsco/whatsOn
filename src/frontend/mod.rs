@@ -17,7 +17,7 @@ pub mod websocket;
 
 use api::get_current_playback;
 use components::*;
-use types::{ChannelInfo, PlaybackState, ScheduleBlockInfo, TimelineScale};
+use types::{ChannelInfo, PlaybackState, QueueMember, ScheduleBlockInfo, TimelineScale};
 
 /// Global configuration state
 #[derive(Clone, Debug, Default)]
@@ -59,17 +59,51 @@ pub struct QueueSession {
     pub nickname: String,
     /// True for this device's own queue, false for "Everyone".
     pub own: bool,
+    /// Another device's session that this one has joined. It counts before
+    /// `own`, and is not kept across a reload.
+    pub joined: Option<String>,
     /// False until the stored values are read and the session is open.
     pub ready: bool,
+}
+
+impl QueueSession {
+    /// Id of the session that this device is on. None is "Everyone".
+    pub fn session_id(&self) -> Option<String> {
+        match &self.joined {
+            Some(other) => Some(other.clone()),
+            None => (self.own && !self.client.is_empty()).then(|| self.client.clone()),
+        }
+    }
+
+    /// What the picker shows as chosen: "own", "everyone", or the id of
+    /// another device's session.
+    pub fn picked(&self) -> String {
+        match &self.joined {
+            Some(other) => other.clone(),
+            None if self.own => "own".to_string(),
+            None => "everyone".to_string(),
+        }
+    }
+}
+
+/// #120: what the server last said about the session this device is on.
+#[derive(Clone, PartialEq, Default)]
+pub struct SessionCrew {
+    pub you_drive: bool,
+    pub driver_name: Option<String>,
+    pub members: Vec<QueueMember>,
+    /// Every session, for the picker.
+    pub sessions: Vec<api::SessionInfo>,
 }
 
 /// Makes `own` the queue that this client's calls and streams mean, in the
 /// Rust API layer and in the player's script alike.
 pub(crate) fn apply_queue_session(session: &QueueSession) {
-    let id = (session.own && !session.client.is_empty()).then(|| session.client.clone());
+    let id = session.session_id();
     document::eval(&format!(
-        "window.__whatsonSession = '{}';",
-        id.as_deref().unwrap_or("")
+        "window.__whatsonSession = '{}'; window.__whatsonClient = '{}';",
+        id.as_deref().unwrap_or(""),
+        session.client
     ));
     api::set_queue_session(id);
 }
@@ -215,6 +249,40 @@ pub fn App() -> Element {
         // over on that one.
         if own {
             reload_queue_player().await;
+        }
+    });
+    // #120: every five seconds this device says which session it is on, and
+    // learns who else is there, who drives, and which sessions exist. A
+    // joined session that is gone sends it back to its own queue.
+    let mut crew_boot = use_context_provider(|| Signal::new(SessionCrew::default()));
+    use_future(move || async move {
+        loop {
+            let now = session_boot.peek().clone();
+            if now.ready && !now.client.is_empty() {
+                let on = now.session_id().unwrap_or_else(|| "everyone".to_string());
+                match api::present(&on).await {
+                    Ok(info) => {
+                        let crew = SessionCrew {
+                            you_drive: info.you_drive,
+                            driver_name: info.driver_name,
+                            members: info.members,
+                            sessions: info.sessions,
+                        };
+                        if *crew_boot.peek() != crew {
+                            crew_boot.set(crew);
+                        }
+                    }
+                    Err(true) if now.joined.is_some() => {
+                        let mut back = now.clone();
+                        back.joined = None;
+                        apply_queue_session(&back);
+                        session_boot.set(back);
+                        reload_queue_player().await;
+                    }
+                    Err(_) => {}
+                }
+            }
+            platform::sleep_secs(5).await;
         }
     });
     // #177: window-geometry persistence. Recenter once if the restored rect
@@ -1390,6 +1458,7 @@ pub fn Queue() -> Element {
     // the player waits for it: tuned earlier, it would open the queue that
     // everyone shares.
     let mut session = use_context::<Signal<QueueSession>>();
+    let crew = use_context::<Signal<SessionCrew>>();
     use_effect(move || {
         if session.read().ready && shell.peek().channel.as_deref() != Some("queue") {
             shell.write().channel = Some("queue".to_string());
@@ -1474,10 +1543,43 @@ pub fn Queue() -> Element {
         });
     };
 
+    // #120: who drives the queue this page shows. On a queue that another
+    // device drives, this one follows.
+    let on_session = session.read().session_id();
+    let own_id = session.read().client.clone();
+    let following = on_session.is_some()
+        && queue_resource
+            .read()
+            .as_ref()
+            .is_some_and(|q| !api::drives(q));
+    let driver_label = queue_resource
+        .read()
+        .as_ref()
+        .and_then(|q| q.driver_name.clone())
+        .unwrap_or_else(|| "Another device".to_string());
+    let company: Vec<QueueMember> = queue_resource
+        .read()
+        .as_ref()
+        .map(|q| {
+            q.members
+                .iter()
+                .filter(|m| m.client != own_id)
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+    let others: Vec<api::SessionInfo> = crew
+        .read()
+        .sessions
+        .iter()
+        .filter(|s| s.id != "everyone" && s.id != own_id)
+        .cloned()
+        .collect();
+
     rsx! {
         Layout {
             main {
-                class: "queue-page",
+                class: if following { "queue-page queue-following" } else { "queue-page" },
 
                 div {
                     class: "queue-header",
@@ -1485,6 +1587,36 @@ pub fn Queue() -> Element {
                     // #164: no preview/fullscreen buttons; the page auto-tunes
                     // the persistent player into its slot, and fullscreen is an
                     // in-player control on both clients.
+                }
+                // #120: on a queue that another device drives, this page
+                // says so, and its controls are off.
+                if following {
+                    div {
+                        class: "queue-following-note",
+                        "{driver_label} drives this queue. This device follows along: it plays what plays there, and its controls are off until it is handed control."
+                    }
+                } else if !company.is_empty() {
+                    div {
+                        class: "queue-following-note",
+                        "This device drives this queue. Also here: "
+                        for member in company.iter().cloned() {
+                            span {
+                                class: "queue-member",
+                                "{member.nickname} "
+                                button {
+                                    class: "btn btn-small btn-ghost",
+                                    title: "Let this device drive: it then controls playback and the list, and this one follows",
+                                    onclick: move |_| {
+                                        let to = member.client.clone();
+                                        spawn(async move {
+                                            let _ = api::hand_off(&to).await;
+                                        });
+                                    },
+                                    "Give control"
+                                }
+                            }
+                        }
+                    }
                 }
                 // #120: whose queue this is. Each device has its own, and the
                 // one that every device shares is a choice away.
@@ -1495,13 +1627,20 @@ pub fn Queue() -> Element {
                         select {
                             title: "Each device has a queue of its own. Everyone is one queue that all devices share.",
                             onchange: move |e| {
-                                let own = e.value() == "own";
+                                let picked = e.value();
                                 let mut next = session.read().clone();
-                                next.own = own;
-                                document::eval(&format!(
-                                    "window.localStorage.setItem('whatson-queue-session','{}')",
-                                    if own { "own" } else { "everyone" }
-                                ));
+                                match picked.as_str() {
+                                    "own" | "everyone" => {
+                                        next.own = picked == "own";
+                                        next.joined = None;
+                                        // Only this much is kept on the device: joining
+                                        // another device's queue ends with the page.
+                                        document::eval(&format!(
+                                            "window.localStorage.setItem('whatson-queue-session','{picked}')"
+                                        ));
+                                    }
+                                    other => next.joined = Some(other.to_string()),
+                                }
                                 apply_queue_session(&next);
                                 session.set(next);
                                 refresh.set(refresh() + 1);
@@ -1511,8 +1650,19 @@ pub fn Queue() -> Element {
                                     reload_queue_player().await;
                                 });
                             },
-                            option { value: "own", selected: session.read().own, "{session.read().nickname}'s queue (this device)" }
-                            option { value: "everyone", selected: !session.read().own, "Everyone" }
+                            option { value: "own", selected: session.read().picked() == "own", "{session.read().nickname}'s queue (this device)" }
+                            option { value: "everyone", selected: session.read().picked() == "everyone", "Everyone" }
+                            // Other devices' queues. A native client lists none yet:
+                            // its player does not follow a driver's position.
+                            if !cfg!(feature = "native-player") {
+                                for other in others.iter().cloned() {
+                                    option {
+                                        value: "{other.id}",
+                                        selected: session.read().picked() == other.id,
+                                        "{other.name}"
+                                    }
+                                }
+                            }
                         }
                         label { title: "How this device's queue is named", "This device" }
                         components::TypedField {

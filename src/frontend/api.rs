@@ -331,16 +331,109 @@ pub fn set_queue_session(id: Option<String>) {
     *QUEUE_SESSION.write().unwrap() = id;
 }
 
-/// `url` with this client's session on it. Client ids hold nothing that
-/// needs escaping.
+/// This client's own id, once it has opened its session.
+pub fn own_client_id() -> Option<String> {
+    OWN_SESSION
+        .read()
+        .unwrap()
+        .as_ref()
+        .map(|(id, _)| id.clone())
+}
+
+/// `url` with this client's session on it, and its own id, which says who
+/// asks. Client ids hold nothing that needs escaping.
 pub fn with_queue_session(url: String) -> String {
     match queue_session() {
         Some(id) => {
             let joiner = if url.contains('?') { '&' } else { '?' };
-            format!("{url}{joiner}session={id}")
+            match own_client_id() {
+                Some(client) => format!("{url}{joiner}session={id}&client={client}"),
+                None => format!("{url}{joiner}session={id}"),
+            }
         }
         None => url,
     }
+}
+
+/// Whether this client may change the queue it is on: always on the queue
+/// that everyone shares and where nobody drives, otherwise as the driver.
+pub fn drives(queue: &QueueInfo) -> bool {
+    match (&queue.driver, own_client_id()) {
+        (Some(driver), Some(own)) => driver == &own,
+        (Some(_), None) => false,
+        (None, _) => true,
+    }
+}
+
+/// What a client learns when it says that it is present.
+#[derive(Debug, Clone, PartialEq, Default, serde::Deserialize)]
+pub struct PresentInfo {
+    #[serde(default)]
+    pub you_drive: bool,
+    #[serde(default)]
+    pub driver_name: Option<String>,
+    #[serde(default)]
+    pub members: Vec<QueueMember>,
+    #[serde(default)]
+    pub sessions: Vec<SessionInfo>,
+}
+
+/// Says that this client is in `session` ("everyone" for the shared queue)
+/// and learns who else is, who drives, and which sessions exist. Err(true)
+/// means that the session is gone.
+pub async fn present(session: &str) -> Result<PresentInfo, bool> {
+    let Some((client_id, nickname)) = OWN_SESSION.read().unwrap().clone() else {
+        return Err(false);
+    };
+    let client = reqwest::Client::new();
+    let url = format!("{}/api/sessions/present", api_base_url());
+    let response = client
+        .post(&url)
+        .json(&serde_json::json!({ "client": client_id, "nickname": nickname, "session": session }))
+        .send()
+        .await
+        .map_err(|_| false)?;
+    if response.status().as_u16() == 404 {
+        return Err(true);
+    }
+    if !response.status().is_success() {
+        return Err(false);
+    }
+    response.json::<PresentInfo>().await.map_err(|_| false)
+}
+
+/// The driver gives the wheel of the session this client is on to another
+/// member.
+pub async fn hand_off(to: &str) -> Result<(), ApiError> {
+    let (Some(session), Some(client_id)) = (queue_session(), own_client_id()) else {
+        return Err(ApiError::Request("not in a session".to_string()));
+    };
+    let client = reqwest::Client::new();
+    let url = format!("{}/api/sessions/handoff", api_base_url());
+    let response = client
+        .post(&url)
+        .json(&serde_json::json!({ "session": session, "client": client_id, "to": to }))
+        .send()
+        .await
+        .map_err(|e| ApiError::Request(e.to_string()))?;
+    if !response.status().is_success() {
+        return Err(ApiError::Request(format!("status: {}", response.status())));
+    }
+    Ok(())
+}
+
+/// The driver's player says where it is in the first item, so that
+/// followers are given the driver's position.
+pub async fn report_position(offset_seconds: f64) -> Result<(), ApiError> {
+    let client = reqwest::Client::new();
+    let url = with_queue_session(format!("{}/api/queue/seek", api_base_url()));
+    client
+        .post(&url)
+        .json(&serde_json::json!({ "offset_seconds": offset_seconds }))
+        .send()
+        .await
+        .map_err(|e| ApiError::Request(e.to_string()))?;
+    Ok(())
 }
 
 /// A session as the server lists it.
@@ -436,6 +529,9 @@ pub async fn get_queue() -> Result<QueueInfo, ApiError> {
         current,
         items,
         playing: v["playing"].as_bool().unwrap_or(false),
+        driver: v["driver"].as_str().map(str::to_string),
+        driver_name: v["driver_name"].as_str().map(str::to_string),
+        members: serde_json::from_value(v["members"].clone()).unwrap_or_default(),
     })
 }
 

@@ -68,6 +68,22 @@ pub struct QueueInfo {
     /// false = building/paused (nothing plays until started)
     #[serde(default)]
     pub playing: bool,
+    /// #120: client id of whoever drives this queue's session. None when
+    /// nobody is present in it, and for the queue that everyone shares.
+    #[serde(default)]
+    pub driver: Option<String>,
+    #[serde(default)]
+    pub driver_name: Option<String>,
+    /// Clients that are in this session now.
+    #[serde(default)]
+    pub members: Vec<QueueMember>,
+}
+
+/// A client that is in a queue session now.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct QueueMember {
+    pub client: String,
+    pub nickname: String,
 }
 
 /// The currently-playing queue item with live offset

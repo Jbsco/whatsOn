@@ -67,7 +67,9 @@ Watching in a browser:
   as VOD with a native seek bar, skip, reorder, and remove. Queue playback
   self-heals from stalls and decode errors. A server restart keeps the queue:
   it comes back paused, and its first item resumes where it was. Each device
-  has a queue of its own, and one named "Everyone" is shared by all.
+  has a queue of its own, and one named "Everyone" is shared by all. A device
+  can join another device's queue and watch along: one of them drives, the
+  others follow its position, and the driver can hand control over.
 
 ![Queue page: a library search for "sitcom" beside a queue of six items, the first one playing](docs/screenshots/queue.png)
 

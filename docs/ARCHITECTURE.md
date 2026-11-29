@@ -68,6 +68,12 @@ are refused with status 403. The driver's player reports its position
 (`POST /api/queue/seek`), so what the server gives followers is the driver's
 playhead. "Everyone" has no driver.
 
+In the web client a follower's player is kept on that position: more than
+six seconds apart, it opens the stream again there. Its queue page turns its
+controls off and names the driver. The driver's page lists who else is there,
+each with a button to hand control over. Native clients do not list other
+devices' queues yet.
+
 Each change to the queue is saved to `queue.json` beside the
 database, and a playing queue saves its position every ten seconds. A
 restart brings the queue back paused, so nothing plays until someone

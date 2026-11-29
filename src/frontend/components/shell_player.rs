@@ -101,6 +101,19 @@ pub fn ShellPlayer() -> Element {
             None => ("null".to_string(), "0".to_string()),
         };
         let playing_js = queue.is_some_and(|q| q.playing && q.current.is_some());
+        // #120: on a session that another client drives, this player follows
+        // the position that the server gives. As the driver with company, it
+        // tells the server where it is.
+        if let Some(q) = queue {
+            let position = q.current.as_ref().map(|c| c.offset_seconds.max(0));
+            if !api::drives(q) {
+                follow_driver(q.playing, position);
+            } else if q.members.len() > 1 && q.playing {
+                if let Some(position) = position {
+                    report_as_driver(position);
+                }
+            }
+        }
         document::eval(&format!(
             "var v=document.getElementById('{}'); if(v){{if(v._queueUid!=={} && v._queueUid!==null){{v._vodForce=false;v._stallCount=0;}} v._queueUid={}; if(v._vodEnsureDuration){{v._vodEnsureDuration({});}}else{{v._queueDuration={};}} v._queuePlaying={}; if(v._leaseTick){{v._leaseTick();}}}}",
             SHELL_VIDEO_ID, uid_js, uid_js, dur_js, dur_js, playing_js
@@ -1006,6 +1019,39 @@ async fn apply_default_tracks(p: &crate::player::controller::PlayerController, c
     p.set_subs(Some(sub));
 }
 
+/// #120: keeps a follower's web player on the driver's position. More than
+/// six seconds apart, it opens the stream again at that position, at most
+/// once in ten seconds. A paused queue pauses it, and a resumed one starts
+/// it at the position again.
+fn follow_driver(playing: bool, position: Option<i64>) {
+    let base = api::api_base_url();
+    let want = position.unwrap_or(0);
+    document::eval(&format!(
+        "(function(){{var v=document.getElementById('{SHELL_VIDEO_ID}'); if(!v||!v._reload||v._channelId!=='queue')return; var now=Date.now(); \
+         function go(){{v._followAt=now; v._followPaused=false; v._reload('{base}/api/stream/queue?r='+now+'&start={want}');}} \
+         if(!{playing}){{ if(!v.paused){{v._followPaused=true; v.pause();}} return; }} \
+         if(v._followPaused){{ go(); return; }} \
+         if(now-(v._followAt||0)<10000)return; \
+         if(Math.abs((v.currentTime||0)-{want})>6)go(); }})()"
+    ));
+}
+
+/// #120: the driver's web player says where it is when that is more than
+/// three seconds from what the server holds, so a seek or a pause in the
+/// player reaches the followers.
+fn report_as_driver(server_position: i64) {
+    spawn(async move {
+        let mut read = document::eval(&format!(
+            "(function(){{var v=document.getElementById('{SHELL_VIDEO_ID}'); dioxus.send((v&&v._channelId==='queue'&&!v.paused&&v.readyState>=2)?v.currentTime:-1);}})()"
+        ));
+        if let Ok(at) = read.recv::<f64>().await {
+            if at >= 0.0 && (at - server_position as f64).abs() > 3.0 {
+                let _ = api::report_position(at).await;
+            }
+        }
+    });
+}
+
 /// The channel-agnostic player runtime: direct-src with MSE fallback,
 /// stream-end reload, autoplay with muted fallback + persistent gesture
 /// unlock. Reads the CURRENT channel from `v._channelId` at reload time, so
@@ -1037,7 +1083,8 @@ fn shell_mount_js() -> String {
     // keeps in window.__whatsonSession. Empty is the queue everyone shares.
     function sessionQuery(first) {{
         var s = window.__whatsonSession;
-        return s ? (first ? '?' : '&') + 'session=' + encodeURIComponent(s) : '';
+        var c = window.__whatsonClient;
+        return s ? (first ? '?' : '&') + 'session=' + encodeURIComponent(s) + (c ? '&client=' + encodeURIComponent(c) : '') : '';
     }}
     function withSession(url) {{
         if (url.indexOf('/api/stream/queue') === -1 || /[?&]session=/.test(url)) return url;
