@@ -483,7 +483,7 @@ app:
   transcode:
     hardware: 2         # Optional: hardware encodes wanted at once
     software: 5         # Optional: software encodes wanted at once
-    share_channel_encodes: true  # Optional: one encode for a channel's viewers
+    share_channel_encodes: false  # Optional: an encode of its own for each viewer
 ```
 
 Without either number, the server runs at most 2 encodes on its hardware
@@ -534,8 +534,8 @@ and `hardware_most` as `hardware`.
 What the test does not measure: sources above 1080p, HEVC decoding, and HDR
 tone-mapping all cost more than its test clip.
 
-`share_channel_encodes` is off unless set. With it on, viewers of one
-channel who need a transcode share one ffmpeg and one encoder slot. The
+`share_channel_encodes` is on unless set to `false`. With it on, viewers of
+one channel who need a transcode share one ffmpeg and one encoder slot. The
 server keeps that encode's last twenty seconds. A new viewer gets the last
 eight, then each new piece as it is made, with times moved so that every
 viewer's stream starts at zero.

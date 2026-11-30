@@ -860,26 +860,22 @@ pub async fn stream_channel(
     // encoded bytes; a viewer with other tracks, subtitles or height gets
     // an encode of its own. The queue is not shared: its playhead belongs
     // to each client.
-    let share_key = (state
-        .config
-        .app
-        .transcode
-        .as_ref()
-        .is_some_and(|t| t.share_channel_encodes)
-        && !is_queue
-        && needs_video_transcode
-        && params.format.as_deref().unwrap_or("mp4") == "mp4")
-        .then(|| {
-            format!(
-                "{}|{}|audio={}|subs={:?}|height={:?}|hdr={}",
-                channel_id,
-                file_path.display(),
-                audio_map,
-                subtitle_info,
-                max_height,
-                hdr.is_some()
-            )
-        });
+    let share_key =
+        (crate::core::config::TranscodeSettings::shares(state.config.app.transcode.as_ref())
+            && !is_queue
+            && needs_video_transcode
+            && params.format.as_deref().unwrap_or("mp4") == "mp4")
+            .then(|| {
+                format!(
+                    "{}|{}|audio={}|subs={:?}|height={:?}|hdr={}",
+                    channel_id,
+                    file_path.display(),
+                    audio_map,
+                    subtitle_info,
+                    max_height,
+                    hdr.is_some()
+                )
+            });
     if let Some(hub) = share_key
         .as_deref()
         .and_then(|key| state.shared_encodes.find(key))

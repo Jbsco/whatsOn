@@ -144,10 +144,14 @@ if [ -n "$HDR" ]; then
         recursive: true
 EOF
 fi
+# #327: an encode of its own for each viewer until the restart further down,
+# where the default takes over.
 cat >> "$T/channels.yaml" <<EOF
 app:
   database_path: "$T/state/whatson.db"
   time_sync: false
+  transcode:
+    share_channel_encodes: false
 EOF
 
 step "version and config check"
@@ -319,8 +323,11 @@ uid="$(curl -fs -m 10 "$BASE/api/queue" | grep -o '"uid":[0-9]*' | sed -n 1p | c
 [ -n "$uid" ] || fail "no queue item before the restart"
 kill "$PID"; wait "$PID" 2>/dev/null || true
 PID=""
-# #121: shared encodes are on from this restart, for the step after this one.
-printf '  transcode:\n    share_channel_encodes: true\n' >> "$T/channels.yaml"
+# #327: from this restart the default applies, one shared encode for a
+# channel's viewers, for the step after this one.
+grep -v -E '^  transcode:$|^    share_channel_encodes: false$' "$T/channels.yaml" > "$T/channels.new"
+mv "$T/channels.new" "$T/channels.yaml"
+grep -q 'share_channel_encodes' "$T/channels.yaml" && fail "the config still turns shared encodes off"
 start_server
 curl -fs -m 10 "$BASE/api/queue" > "$T/queue.json" || fail "queue after the restart"
 cat "$T/queue.json"; echo
