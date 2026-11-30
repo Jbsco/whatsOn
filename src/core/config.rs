@@ -72,7 +72,7 @@ pub struct AppSettings {
 }
 
 /// What an operator asks of the transcoder (#324).
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TranscodeSettings {
     /// Hardware encodes wanted at once: absent, 2. The server tests itself
@@ -92,13 +92,35 @@ pub struct TranscodeSettings {
     pub software: Option<u32>,
     /// One encode for every viewer of a channel (#121). Viewers who pick
     /// another audio track, other subtitles or another height still get an
-    /// encode of their own. Off unless set.
-    #[serde(default, skip_serializing_if = "is_false")]
+    /// encode of their own. On unless set to false (#327).
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub share_channel_encodes: bool,
 }
 
-fn is_false(value: &bool) -> bool {
-    !*value
+impl Default for TranscodeSettings {
+    fn default() -> Self {
+        Self {
+            hardware: None,
+            software: None,
+            share_channel_encodes: true,
+        }
+    }
+}
+
+impl TranscodeSettings {
+    /// Whether viewers of one channel share an encode. A configuration with
+    /// no `transcode` section shares.
+    pub fn shares(settings: Option<&Self>) -> bool {
+        settings.is_none_or(|t| t.share_channel_encodes)
+    }
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
 }
 
 /// Where and how the guide page's weather is read (#305).
@@ -419,6 +441,26 @@ impl Default for ConfigBuilder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_channel_encodes_are_shared_unless_turned_off() {
+        // #327
+        assert!(TranscodeSettings::shares(None));
+        let counts_only: TranscodeSettings = serde_yaml::from_str("hardware: 2\n").unwrap();
+        assert!(TranscodeSettings::shares(Some(&counts_only)));
+        let off: TranscodeSettings =
+            serde_yaml::from_str("share_channel_encodes: false\n").unwrap();
+        assert!(!TranscodeSettings::shares(Some(&off)));
+        assert_eq!(
+            serde_yaml::to_string(&off).unwrap(),
+            "share_channel_encodes: false\n"
+        );
+        // What configurations from before #327 say is the default now, and
+        // is not written again.
+        let on: TranscodeSettings = serde_yaml::from_str("share_channel_encodes: true\n").unwrap();
+        assert_eq!(on, TranscodeSettings::default());
+        assert_eq!(serde_yaml::to_string(&on).unwrap(), "{}\n");
+    }
 
     #[test]
     fn test_transcode_counts_read_their_older_names() {
