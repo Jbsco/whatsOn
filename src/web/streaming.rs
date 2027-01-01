@@ -27,6 +27,7 @@ use tokio::process::Command;
 use tokio_util::io::ReaderStream;
 use tracing::{info, warn};
 
+use crate::web::subtitle_choice::find_subtitle_stream;
 use crate::web::AppState;
 
 // Encoder slots live in the state's TranscodeGate (#324). Hardware sessions
@@ -117,20 +118,22 @@ pub fn parse_range(range_header: &str, file_size: u64) -> Option<(u64, u64)> {
 
 /// Stream metadata from ffprobe
 #[derive(Debug, Deserialize)]
-struct ProbeStream {
-    index: usize,
-    codec_type: String,
-    codec_name: Option<String>,
+pub(crate) struct ProbeStream {
+    pub(crate) index: usize,
+    pub(crate) codec_type: String,
+    pub(crate) codec_name: Option<String>,
     #[serde(default)]
-    pix_fmt: Option<String>,
+    pub(crate) pix_fmt: Option<String>,
     #[serde(default)]
-    color_transfer: Option<String>,
+    pub(crate) color_transfer: Option<String>,
     #[serde(default)]
-    height: Option<u32>,
+    pub(crate) height: Option<u32>,
     #[serde(default)]
-    channels: Option<u32>,
+    pub(crate) channels: Option<u32>,
     #[serde(default)]
-    tags: HashMap<String, String>,
+    pub(crate) tags: HashMap<String, String>,
+    #[serde(default)]
+    pub(crate) disposition: HashMap<String, i64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -145,7 +148,7 @@ async fn probe_streams(path: &std::path::Path) -> Vec<ProbeStream> {
             "-v",
             "quiet",
             "-show_entries",
-            "stream=index,codec_type,codec_name,pix_fmt,color_transfer,height,channels:stream_tags=language,title",
+            "stream=index,codec_type,codec_name,pix_fmt,color_transfer,height,channels:stream_tags=language,title,NUMBER_OF_FRAMES,NUMBER_OF_FRAMES-eng:stream_disposition=comment,hearing_impaired",
             "-of",
             "json",
         ])
@@ -321,73 +324,21 @@ fn find_audio_stream(streams: &[ProbeStream], language: &str) -> Option<usize> {
         .map(|s| s.index)
 }
 
-/// Find the best subtitle stream matching a language preference.
-/// Prefers text subs (ASS/SRT) over bitmap subs (PGS/VobSub).
-/// Returns (absolute_stream_index, codec_name).
-fn find_subtitle_stream(streams: &[ProbeStream], language: &str) -> Option<(usize, String)> {
-    let matching: Vec<_> = streams
+/// Language of the audio that plays: the picked track's label, or the
+/// channel's setting where that track has none.
+fn spoken_language<'a>(
+    streams: &'a [ProbeStream],
+    audio_index: Option<usize>,
+    setting: Option<&'a str>,
+) -> Option<&'a str> {
+    streams
         .iter()
-        .filter(|s| s.codec_type == "subtitle")
-        .filter(|s| {
-            s.tags
-                .get("language")
-                .map(|l| l.eq_ignore_ascii_case(language))
-                .unwrap_or(false)
-        })
-        .collect();
-
-    if matching.is_empty() {
-        return None;
-    }
-
-    // Prefer text subs over bitmap
-    let text_subs: Vec<_> = matching
-        .iter()
-        .filter(|s| {
-            matches!(
-                s.codec_name.as_deref(),
-                Some("ass") | Some("ssa") | Some("srt") | Some("subrip") | Some("webvtt")
-            )
-        })
-        .collect();
-
-    // Among text subs, prefer "Full" or "Dialog" tracks over "Signs" or partial tracks.
-    // Common anime convention: "Signs / Songs" = typesetting only, "Full" = dialogue + signs.
-    let best_text = if text_subs.len() > 1 {
-        text_subs
-            .iter()
-            .find(|s| {
-                s.tags
-                    .get("title")
-                    .map(|t| {
-                        let t = t.to_lowercase();
-                        t.contains("full") || t.contains("dialog") || t.contains("dialogue")
-                    })
-                    .unwrap_or(false)
-            })
-            .or_else(|| {
-                // Avoid tracks that are clearly signs-only
-                text_subs.iter().find(|s| {
-                    s.tags
-                        .get("title")
-                        .map(|t| {
-                            let t = t.to_lowercase();
-                            !t.contains("sign") && !t.contains("song") && !t.contains("forced")
-                        })
-                        .unwrap_or(true) // no title = probably the main track
-                })
-            })
-            .unwrap_or(&text_subs[0])
-    } else {
-        text_subs.first().copied().unwrap_or_else(|| &matching[0]) // fallback to bitmap if no text subs
-    };
-
-    let chosen = if !text_subs.is_empty() {
-        best_text
-    } else {
-        &matching[0]
-    };
-    Some((chosen.index, chosen.codec_name.clone().unwrap_or_default()))
+        .filter(|s| s.codec_type == "audio")
+        .find(|s| audio_index.is_none_or(|i| s.index == i))
+        .and_then(|s| s.tags.get("language"))
+        .map(String::as_str)
+        .filter(|l| !l.is_empty() && *l != "und")
+        .or(setting)
 }
 
 /// Compute the subtitle-stream-relative index (for `-vf subtitles=si=N`)
@@ -417,7 +368,7 @@ fn vod_offset(is_queue: bool, start: Option<f64>, wall: f64, duration: f64) -> f
 }
 
 /// Returns true if the codec is a bitmap subtitle format
-fn is_bitmap_subtitle(codec: &str) -> bool {
+pub(crate) fn is_bitmap_subtitle(codec: &str) -> bool {
     matches!(codec, "hdmv_pgs_subtitle" | "dvd_subtitle" | "dvbsub")
 }
 
@@ -528,9 +479,10 @@ pub async fn stream_tracks(
                 .find(|s| s.codec_type == "audio")
                 .map(|s| s.index)
         });
+    let spoken = spoken_language(&streams, default_audio, audio_language.as_deref());
     let default_sub = subtitle_language
         .as_deref()
-        .and_then(|lang| find_subtitle_stream(&streams, lang))
+        .and_then(|lang| find_subtitle_stream(&streams, lang, spoken))
         .map(|(idx, _)| idx);
 
     let to_info = |s: &ProbeStream, selected: bool| TrackInfo {
@@ -723,9 +675,10 @@ pub async fn stream_channel(
     let mut needs_video_transcode = needs_video_transcode;
 
     // Resolve subtitle track
+    let spoken = spoken_language(&streams, audio_stream_index, audio_language.as_deref());
     let mut subtitle_info = subtitle_language
         .as_deref()
-        .and_then(|lang| find_subtitle_stream(&streams, lang));
+        .and_then(|lang| find_subtitle_stream(&streams, lang, spoken));
 
     // Per-request override: "none" disables burn-in; an absolute stream
     // index selects that subtitle track (validated; invalid keeps default)
@@ -1746,6 +1699,7 @@ mod tests {
                 height: None,
                 channels: None,
                 tags: HashMap::new(),
+                disposition: HashMap::new(),
             },
             ProbeStream {
                 index: 1,
@@ -1756,6 +1710,7 @@ mod tests {
                 height: None,
                 channels: None,
                 tags: [("language".into(), "eng".into())].into(),
+                disposition: HashMap::new(),
             },
             ProbeStream {
                 index: 2,
@@ -1766,55 +1721,12 @@ mod tests {
                 height: None,
                 channels: None,
                 tags: [("language".into(), "jpn".into())].into(),
+                disposition: HashMap::new(),
             },
         ];
         assert_eq!(find_audio_stream(&streams, "jpn"), Some(2));
         assert_eq!(find_audio_stream(&streams, "eng"), Some(1));
         assert_eq!(find_audio_stream(&streams, "fra"), None);
-    }
-
-    #[test]
-    fn test_find_subtitle_prefers_text() {
-        let streams = vec![
-            ProbeStream {
-                index: 2,
-                codec_type: "subtitle".into(),
-                codec_name: Some("ass".into()),
-                pix_fmt: None,
-                color_transfer: None,
-                height: None,
-                channels: None,
-                tags: [("language".into(), "eng".into())].into(),
-            },
-            ProbeStream {
-                index: 3,
-                codec_type: "subtitle".into(),
-                codec_name: Some("hdmv_pgs_subtitle".into()),
-                pix_fmt: None,
-                color_transfer: None,
-                height: None,
-                channels: None,
-                tags: [("language".into(), "eng".into())].into(),
-            },
-        ];
-        let result = find_subtitle_stream(&streams, "eng");
-        assert_eq!(result, Some((2, "ass".into())));
-    }
-
-    #[test]
-    fn test_find_subtitle_falls_back_to_bitmap() {
-        let streams = vec![ProbeStream {
-            index: 3,
-            codec_type: "subtitle".into(),
-            codec_name: Some("hdmv_pgs_subtitle".into()),
-            pix_fmt: None,
-            color_transfer: None,
-            height: None,
-            channels: None,
-            tags: [("language".into(), "eng".into())].into(),
-        }];
-        let result = find_subtitle_stream(&streams, "eng");
-        assert_eq!(result, Some((3, "hdmv_pgs_subtitle".into())));
     }
 
     #[test]
@@ -1829,6 +1741,7 @@ mod tests {
                 height: None,
                 channels: None,
                 tags: HashMap::new(),
+                disposition: HashMap::new(),
             },
             ProbeStream {
                 index: 1,
@@ -1839,6 +1752,7 @@ mod tests {
                 height: None,
                 channels: None,
                 tags: HashMap::new(),
+                disposition: HashMap::new(),
             },
             ProbeStream {
                 index: 2,
@@ -1849,6 +1763,7 @@ mod tests {
                 height: None,
                 channels: None,
                 tags: [("language".into(), "eng".into())].into(),
+                disposition: HashMap::new(),
             },
             ProbeStream {
                 index: 3,
@@ -1859,6 +1774,7 @@ mod tests {
                 height: None,
                 channels: None,
                 tags: [("language".into(), "jpn".into())].into(),
+                disposition: HashMap::new(),
             },
         ];
         assert_eq!(subtitle_relative_index(&streams, 2), 0); // first sub
@@ -1877,6 +1793,7 @@ mod tests {
                 height: None,
                 channels: None,
                 tags: HashMap::new(),
+                disposition: HashMap::new(),
             },
             ProbeStream {
                 index: 1,
@@ -1887,6 +1804,7 @@ mod tests {
                 height: None,
                 channels: None,
                 tags: HashMap::new(),
+                disposition: HashMap::new(),
             },
         ];
         assert_eq!(analyze_transcode_needs(&streams), (false, false));
@@ -1904,6 +1822,7 @@ mod tests {
                 height: None,
                 channels: None,
                 tags: HashMap::new(),
+                disposition: HashMap::new(),
             },
             ProbeStream {
                 index: 1,
@@ -1914,6 +1833,7 @@ mod tests {
                 height: None,
                 channels: None,
                 tags: HashMap::new(),
+                disposition: HashMap::new(),
             },
         ];
         assert_eq!(analyze_transcode_needs(&streams), (true, true));
@@ -1934,6 +1854,7 @@ mod tests {
                 height: None,
                 channels: None,
                 tags: HashMap::new(),
+                disposition: HashMap::new(),
             },
             ProbeStream {
                 index: 1,
@@ -1944,6 +1865,7 @@ mod tests {
                 height: None,
                 channels: Some(6),
                 tags: HashMap::new(),
+                disposition: HashMap::new(),
             },
         ];
         assert_eq!(analyze_transcode_needs(&streams), (false, true));
@@ -1962,6 +1884,7 @@ mod tests {
                 height: None,
                 channels: None,
                 tags: HashMap::new(),
+                disposition: HashMap::new(),
             },
             ProbeStream {
                 index: 1,
@@ -1972,6 +1895,7 @@ mod tests {
                 height: None,
                 channels: Some(2),
                 tags: HashMap::new(),
+                disposition: HashMap::new(),
             },
         ];
         assert_eq!(analyze_transcode_needs(&streams), (false, false));
@@ -1987,6 +1911,7 @@ mod tests {
             height,
             channels: None,
             tags: HashMap::new(),
+            disposition: HashMap::new(),
         }
     }
 

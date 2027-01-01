@@ -17,6 +17,7 @@ pub mod queue;
 pub mod sessions;
 pub mod shared_encode;
 pub mod streaming;
+mod subtitle_choice;
 pub mod weather_api;
 pub mod websocket;
 
