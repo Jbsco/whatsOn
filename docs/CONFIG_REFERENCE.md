@@ -266,13 +266,29 @@ channels:
 Gracefully ignored if the media lacks the specified track, e.g., AVI
 files with hardcoded subtitles, or files with only one audio track.
 
+**Subtitle choice**: among a file's tracks, dialogue goes before a track that
+translates signs and songs alone, and before captions of a dub. Titles say
+which is which ("Full", "Dialogue", "Signs & Songs", "SDH"). Where they do
+not, a track with under a third of another's lines counts as signs. Text
+subs go before bitmap ones, and commentary is never picked. A track needs no
+correct label:
+
+- With no language label, a track is used unless its title names another
+  language, or the audio is in the wanted language already.
+- With another language's label, a track is used if its title names the
+  wanted one.
+- With nothing else in a file, a text track labelled with the audio's
+  language is used, since such a label is often a mistake. A transcript of
+  the audio is then shown in its place.
+
+A viewer's pick in the track menu goes before all of this.
+
 **Web streaming**: the matching audio track is selected, and subtitles are
 burned into the video. Text subs (ASS/SRT) render fully via libass -
-styling, positioning, fonts; among multiple matching tracks, "Full"/
-"Dialogue" titles are preferred over "Signs"/"Songs". Bitmap subs
-(PGS/VobSub) are overlaid. Subtitle burn-in forces video transcoding on
-the CPU encoder (the subtitle filter chain is routed off the hardware
-path). The native player selects tracks directly and never transcodes.
+styling, positioning, fonts. Bitmap subs (PGS/VobSub) are overlaid. Subtitle
+burn-in forces video transcoding on the CPU encoder (the subtitle filter
+chain is routed off the hardware path). The native player selects tracks
+directly and never transcodes.
 
 ### Media Sources
 
