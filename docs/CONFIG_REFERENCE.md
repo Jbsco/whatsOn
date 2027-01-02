@@ -290,6 +290,17 @@ burn-in forces video transcoding on the CPU encoder (the subtitle filter
 chain is routed off the hardware path). The native player selects tracks
 directly and never transcodes.
 
+**Subtitle files**: a text track and its fonts are copied once into a small
+file in `subtitles/` beside the database, and streams burn in from that. Each
+channel with a subtitle language gets them for the program on now and the
+next one. The folder takes up to 1 GB, and files used longest ago go first.
+It can be deleted at any time.
+
+A Matroska file with a complete index of its subtitle lines needs short reads
+alone, and mkvmerge writes one by default. Other files are read whole once,
+which takes minutes for a large video. A viewer who tunes in before that is
+done waits for it.
+
 ### Media Sources
 
 ```yaml

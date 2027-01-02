@@ -166,6 +166,11 @@ stay open across a block. Queue streams are seekable VOD sessions
 (`?start=T`) that always transcode; the web player manages them over MSE
 with client-side burst refill and self-healing watchdogs.
 
+Text subtitles burn in from small files that `subtitle_files.rs` makes before
+a program starts, since ffmpeg's filter reads its whole input first.
+`matroska_subtitles.rs` copies a track through a Matroska file's own index,
+where that is complete.
+
 Direct Play path (`/api/raw/{channel}`): resolves the channel's current
 block (or the queue head) and range-serves the original file bytes, no
 transcode. The native player opens this URL and seeks by HTTP range.
