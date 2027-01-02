@@ -87,6 +87,8 @@ pub struct SharedAppState {
     pub capacity_testing: Arc<std::sync::atomic::AtomicBool>,
     /// #121: encodes that several viewers of one channel read from.
     pub shared_encodes: Arc<crate::web::shared_encode::SharedEncodes>,
+    /// #353: text subtitle tracks as small files that streams burn in from.
+    pub subtitle_files: Arc<crate::web::subtitle_files::SubtitleFiles>,
     /// #120: each client's own session and queue. `queue` above is the
     /// session that everyone shares.
     pub sessions: Arc<crate::web::sessions::Sessions>,
@@ -482,6 +484,13 @@ impl SharedAppState {
     /// Create new shared state
     pub fn new(config: AppConfig, db: MediaDatabase) -> Self {
         let (update_tx, _) = broadcast::channel(100);
+        let subtitle_files = Arc::new(crate::web::subtitle_files::SubtitleFiles::new(
+            config
+                .app
+                .resolved_database_path()
+                .parent()
+                .map(|p| p.join("subtitles")),
+        ));
 
         Self {
             config,
@@ -504,6 +513,7 @@ impl SharedAppState {
             capacity_report: Arc::new(RwLock::new(None)),
             capacity_testing: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             shared_encodes: Arc::new(crate::web::shared_encode::SharedEncodes::default()),
+            subtitle_files,
             sessions: Arc::new(crate::web::sessions::Sessions::default()),
             update_tx,
         }

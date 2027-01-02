@@ -13,11 +13,13 @@ pub mod clients;
 pub mod config_api;
 pub mod handlers;
 pub mod library_search;
+mod matroska_subtitles;
 pub mod queue;
 pub mod sessions;
 pub mod shared_encode;
 pub mod streaming;
 mod subtitle_choice;
+pub mod subtitle_files;
 pub mod weather_api;
 pub mod websocket;
 

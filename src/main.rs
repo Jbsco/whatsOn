@@ -211,6 +211,9 @@ async fn main() -> anyhow::Result<()> {
     whatson::web::sessions::load(&state).await;
     whatson::web::sessions::spawn_saver(&state);
 
+    // #353: subtitle files for what plays now and next on each channel.
+    whatson::web::subtitle_files::spawn(state.clone());
+
     // Backfill the index in the background: an incremental scan probes only
     // files not yet in the DB (a no-op walk when nothing changed), then nudges
     // the executor so new media — e.g. a freshly configured channel's source
