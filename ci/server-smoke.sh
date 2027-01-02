@@ -100,6 +100,39 @@ if [ -n "$HDR" ]; then
         -color_primaries bt2020 -color_trc smpte2084 -colorspace bt2020nc -c:a aac -shortest \
         "$T/hdr/HDR Card.mkv" < /dev/null
 fi
+# #353: a program with a text (ASS) subtitle track, whose one line paints the
+# whole picture red. Made where this ffmpeg draws it: libass draws nothing on
+# a machine without a font, not even a shape.
+cat > "$T/painted.ass" <<'ASS'
+[Script Info]
+ScriptType: v4.00+
+PlayResX: 320
+PlayResY: 240
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Default,Sans,20,&H000000FF,&H000000FF,&H000000FF,&H000000FF,0,0,0,0,100,100,0,0,1,0,0,7,0,0,0,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:00.00,0:01:00.00,Default,,0,0,0,,{\pos(0,0)\p1}m 0 0 l 320 0 320 240 0 240
+ASS
+# The average colour of a file's first picture, as red, green and blue.
+first_rgb() {
+    (ffmpeg -v error "$@" -frames:v 1 -f rawvideo -pix_fmt rgb24 - < /dev/null 2> /dev/null || true) \
+        | od -An -tu1 | tr -s ' ' | sed 's/^ //'
+}
+TEXT=""
+drawn="$(cd "$T" && first_rgb -f lavfi -i "testsrc2=size=320x240" -vf "subtitles=painted.ass,scale=1:1")"
+case "$drawn" in 2[0-9][0-9]\ [0-9]\ [0-9]) TEXT=1 ;; esac
+if [ -n "$TEXT" ]; then
+    mkdir -p "$T/painted"
+    ffmpeg -v error -f lavfi -i "testsrc2=duration=60:size=320x240:rate=25" \
+        -f lavfi -i "sine=frequency=330:duration=60" -i "$T/painted.ass" \
+        -map 0:v -map 1:a -map 2:s -c:v libx264 -preset ultrafast -pix_fmt yuv420p -c:a aac \
+        -c:s copy -metadata:s:s:0 language=eng -t 60 \
+        "$T/painted/Painted Card.mkv" < /dev/null
+fi
 cat > "$T/channels.yaml" <<EOF
 channels:
   - id: "smoke"
@@ -131,6 +164,20 @@ channels:
       - path: "$T/boxed"
         recursive: true
 EOF
+if [ -n "$TEXT" ]; then
+    cat >> "$T/channels.yaml" <<EOF
+  - id: "painted"
+    name: "Painted"
+    subtitle_language: "eng"
+    template:
+      type: marathon
+      block_duration: "auto"
+      order: listed
+    media_sources:
+      - path: "$T/painted"
+        recursive: true
+EOF
+fi
 if [ -n "$HDR" ]; then
     cat >> "$T/channels.yaml" <<EOF
   - id: "hdr"
@@ -190,7 +237,8 @@ start_server
 cat "$T/health.json"; echo
 grep -q '"status":"ok"' "$T/health.json" || fail "health status"
 items=3
-[ -n "$HDR" ] && items=4
+[ -n "$HDR" ] && items=$((items + 1))
+[ -n "$TEXT" ] && items=$((items + 1))
 grep -q "\"library_items\":$items[,}]" "$T/health.json" || fail "expected $items library items"
 
 step "web root and API"
@@ -232,6 +280,40 @@ for _ in 1 2; do
 done
 grep -E "Streaming .* for channel 'boxed'" "$T/server.log" | tail -n 1 | sed -E 's/.*(video=.*)/\1/'
 case "$tracks" in *video*) ;; *) fail "bitmap subtitle stream has no video track" ;; esac
+
+# #353: the server copies a text subtitle track into a small file before
+# anyone tunes in, and every stream burns in from that file.
+if [ -n "$TEXT" ]; then
+    step "program with a text subtitle track"
+    made=""
+    for _ in $(seq 1 40); do
+        made="$(grep -E "Subtitle track .* copied" "$T/server.log" || true)"
+        [ -n "$made" ] && break
+        sleep 1
+    done
+    [ -n "$made" ] || fail "no subtitle file made ahead of a viewer"
+    echo "$made" | sed -E 's/.*(Subtitle track)/\1/'
+    # A fetch that lands in a program's last moments gets no picture, so a
+    # second one follows.
+    rgb=""
+    for _ in 1 2; do
+        curl -s -m 10 -o "$T/painted.mp4" "$BASE/api/stream/painted" || true
+        rgb="$(first_rgb -i "$T/painted.mp4" -vf "scale=1:1")"
+        [ -n "$rgb" ] && break
+        sleep 2
+    done
+    [ -n "$rgb" ] || fail "text subtitle stream has no picture"
+    echo "painted picture comes out as: $rgb"
+    # shellcheck disable=SC2086
+    set -- $rgb
+    [ "${1:-0}" -ge 200 ] && [ "${2:-255}" -le 50 ] && [ "${3:-255}" -le 50 ] \
+        || fail "the subtitle is not in the picture"
+    count="$(grep -c -E "Subtitle track .* copied" "$T/server.log" || true)"
+    [ "$count" = 1 ] || fail "subtitle track copied $count times"
+else
+    echo
+    echo "(no text subtitle check: this ffmpeg lacks libass, or there is no font)"
+fi
 
 # #131: an HDR picture reaches a browser tone-mapped. Untouched, the red bar
 # of this test card comes out brown, near 117 68 45.
