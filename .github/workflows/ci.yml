@@ -27,9 +27,9 @@ jobs:
       run:
         shell: bash
     steps:
-      # ffmpeg is for the server smoke test at this job's end.
+      # ffmpeg and a font are for the server smoke test at this job's end.
       - name: System tools
-        run: pacman -Syu --noconfirm --needed git rustup curl unzip ffmpeg
+        run: pacman -Syu --noconfirm --needed git rustup curl unzip ffmpeg ttf-dejavu
 
       - uses: actions/checkout@v7
 

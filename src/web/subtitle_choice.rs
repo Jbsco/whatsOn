@@ -128,7 +128,7 @@ fn content(stream: &ProbeStream) -> Content {
 
 /// Lines in a track, where its file's statistics say so. PGS has a second
 /// event for each line, which clears it.
-fn line_count(stream: &ProbeStream) -> Option<u64> {
+pub(crate) fn line_count(stream: &ProbeStream) -> Option<u64> {
     let events: u64 = stream
         .tags
         .iter()

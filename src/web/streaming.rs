@@ -142,7 +142,7 @@ struct ProbeResult {
 }
 
 /// Probe all streams in a media file
-async fn probe_streams(path: &std::path::Path) -> Vec<ProbeStream> {
+pub(super) async fn probe_streams(path: &std::path::Path) -> Vec<ProbeStream> {
     let output = Command::new("ffprobe")
         .args([
             "-v",
@@ -341,8 +341,21 @@ fn spoken_language<'a>(
         .or(setting)
 }
 
+/// Tracks that a channel's languages mean: audio by its index, subtitles by
+/// index and codec. None for audio means a file's first track.
+pub(super) fn channel_tracks(
+    streams: &[ProbeStream],
+    audio_language: Option<&str>,
+    subtitle_language: Option<&str>,
+) -> (Option<usize>, Option<(usize, String)>) {
+    let audio = audio_language.and_then(|lang| find_audio_stream(streams, lang));
+    let spoken = spoken_language(streams, audio, audio_language);
+    let subtitle = subtitle_language.and_then(|lang| find_subtitle_stream(streams, lang, spoken));
+    (audio, subtitle)
+}
+
 /// Compute the subtitle-stream-relative index (for `-vf subtitles=si=N`)
-fn subtitle_relative_index(streams: &[ProbeStream], abs_index: usize) -> usize {
+pub(super) fn subtitle_relative_index(streams: &[ProbeStream], abs_index: usize) -> usize {
     streams
         .iter()
         .filter(|s| s.codec_type == "subtitle" && s.index < abs_index)
@@ -470,20 +483,18 @@ pub async fn stream_tracks(
             channel_config.and_then(|c| c.subtitle_language.clone()),
         )
     };
-    let default_audio = audio_language
-        .as_deref()
-        .and_then(|lang| find_audio_stream(&streams, lang))
-        .or_else(|| {
-            streams
-                .iter()
-                .find(|s| s.codec_type == "audio")
-                .map(|s| s.index)
-        });
-    let spoken = spoken_language(&streams, default_audio, audio_language.as_deref());
-    let default_sub = subtitle_language
-        .as_deref()
-        .and_then(|lang| find_subtitle_stream(&streams, lang, spoken))
-        .map(|(idx, _)| idx);
+    let (audio, subtitle) = channel_tracks(
+        &streams,
+        audio_language.as_deref(),
+        subtitle_language.as_deref(),
+    );
+    let default_audio = audio.or_else(|| {
+        streams
+            .iter()
+            .find(|s| s.codec_type == "audio")
+            .map(|s| s.index)
+    });
+    let default_sub = subtitle.map(|(idx, _)| idx);
 
     let to_info = |s: &ProbeStream, selected: bool| TrackInfo {
         index: s.index,
@@ -511,6 +522,15 @@ pub async fn stream_tracks(
 }
 
 // ── Stream endpoint ─────────────────────────────────────────────────────────
+
+/// Answer for a program whose media has played to its end.
+fn nothing_left() -> Response {
+    Response::builder()
+        .status(StatusCode::NO_CONTENT)
+        .header(header::CACHE_CONTROL, "no-store")
+        .body(Body::empty())
+        .unwrap()
+}
 
 /// Stream media file for a channel via ffmpeg.
 ///
@@ -606,14 +626,8 @@ pub async fn stream_channel(
             (block.end_time - block.start_time).num_seconds(),
             media_duration,
         );
-        return Ok(Response::builder()
-            .status(StatusCode::NO_CONTENT)
-            .header(header::CACHE_CONTROL, "no-store")
-            .body(Body::empty())
-            .unwrap());
+        return Ok(nothing_left());
     }
-
-    let offset = offset_secs;
 
     // ── Probe source and determine what needs transcoding ────────────────
 
@@ -702,6 +716,26 @@ pub async fn stream_channel(
         needs_video_transcode = true;
     }
 
+    // #353: text subtitles come from a small file of their own. The task in
+    // subtitle_files has it ready for most streams. Otherwise it is made now,
+    // and the program moves on meanwhile.
+    let asked = std::time::Instant::now();
+    let subtitle_file = match &subtitle_info {
+        Some((index, codec)) if !is_bitmap_subtitle(codec) => {
+            state.subtitle_files.get(file_path, &streams, *index).await
+        }
+        _ => None,
+    };
+    let offset = vod_offset(
+        is_queue,
+        params.start,
+        offset_ms as f64 / 1000.0 + asked.elapsed().as_secs_f64(),
+        media_duration,
+    );
+    if media_duration > 0.1 && offset >= media_duration {
+        return Ok(nothing_left());
+    }
+
     // #131: an HDR source is tone-mapped to SDR, which also means a
     // transcode. Without the filters for it, the stream goes out as before.
     let hdr_source = is_hdr(&streams);
@@ -737,7 +771,9 @@ pub async fn stream_channel(
     //
     // Text subs (ASS/SRT): use `-vf subtitles=path:si=N` for full ASS
     // rendering with embedded fonts, styling, and positioning. The subtitles=
-    // filter opens the file independently via libass. To avoid path escaping
+    // filter opens the file independently via libass, and reads all of it
+    // before the first picture (#353): the track's own small file, or the
+    // video where that could not be made. To avoid path escaping
     // nightmares (apostrophes, brackets, spaces, colons — all common in
     // anime filenames), we create a temp symlink with a clean name and point
     // the filter at that instead.
@@ -766,7 +802,10 @@ pub async fn stream_channel(
             // Windows has no user-level symlinks; the Err arm falls back to
             // the overlay strategy exactly as a failed symlink does.
             #[cfg(unix)]
-            let created = std::os::unix::fs::symlink(file_path, &link_path);
+            let created = std::os::unix::fs::symlink(
+                subtitle_file.as_deref().unwrap_or(file_path),
+                &link_path,
+            );
             #[cfg(not(unix))]
             let created: std::io::Result<()> = Err(std::io::Error::other(
                 "symlink unsupported on this platform",
@@ -785,7 +824,10 @@ pub async fn stream_channel(
         if is_bitmap_subtitle(codec) {
             SubStrategy::OverlayComplex(format!("[0:v:0][0:{}]overlay[vout]", abs_idx))
         } else if let Some(ref link) = sub_symlink {
-            let si = subtitle_relative_index(&streams, *abs_idx);
+            let si = match &subtitle_file {
+                Some(_) => 0,
+                None => subtitle_relative_index(&streams, *abs_idx),
+            };
             SubStrategy::TextFilter(format!("subtitles={}:si={}", link.to_string_lossy(), si))
         } else {
             // Symlink failed — fall back to overlay (basic rendering)
